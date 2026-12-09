@@ -1,0 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Leviora Studio
+import Link from "next/link";
+import { requireUser } from "@/lib/auth";
+import { accessibleCashbooks } from "@/lib/cashbook/access";
+export default async function CashbookIndex() { const user = await requireUser(); const books = await accessibleCashbooks(user); return <div className="mx-auto max-w-6xl space-y-6"><h1 className="text-2xl font-bold text-primary">Kassenbuch</h1><div className="grid gap-4 sm:grid-cols-2">{books.map(book => <Link href={`/intern/kassenbuch/${book.id}`} key={book.id} className="card space-y-2 p-5 hover:border-neutral-300"><h2 className="text-base font-semibold text-primary">{book.name}</h2><p className="text-sm font-medium text-brand-700">Kalenderjahr {book.year}</p><p className="text-sm text-slate-500">{book.permission === "office" ? "Büroablauf" : book.permission === "read" ? "Lesender Zugriff" : "Schreibender Zugriff"}</p></Link>)}</div>{!books.length && <p className="text-slate-500">Dir ist noch kein Kassenbuch freigegeben.</p>}{user.role === "admin" && <p className="text-sm text-slate-500">Neue Kassenbücher entstehen in der <Link href="/admin/jahre" className="text-link hover:underline">Jahre-Übersicht</Link> je Konto und Haushaltsjahr.</p>}</div>; }

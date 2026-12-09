@@ -1,0 +1,262 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Leviora Studio
+
+import { Breadcrumbs } from "@/components/ui/Breadcrumbs";
+import { Icon } from "@/components/ui/Icon";
+import { ArrowRight } from "lucide-react";
+import { DeleteConfirm } from "@/components/DeleteConfirm";
+import Link from "next/link";
+import { notFound } from "next/navigation";
+import { publicBaseUrl } from "@/lib/public-api";
+import { canEditInventoryBoard, requireInventoryBoardAccess } from "@/lib/inventory";
+import { getInventoryItemById } from "@/lib/inventory-items";
+import {
+  getAddableGroupUnits,
+  getConfirmedQuantity,
+  getLoanById,
+  getLoanItems,
+  getLoanCardProgress,
+} from "@/lib/inventory-loans";
+import { listLoanAttachments } from "@/lib/inventory-attachments";
+import {
+  loanStageClass,
+  loanStageLabel,
+} from "@/lib/inventory-loan-stage";
+import { SubmitButton } from "@/components/SubmitButton";
+import { LoanContractUpload } from "@/components/inventory/LoanContractUpload";
+import { BorrowerNoteForm } from "@/components/inventory/BorrowerNoteForm";
+import { LoanQuantityEditor } from "@/components/inventory/LoanQuantityEditor";
+import { LoanColumnSelect } from "@/components/inventory/LoanColumnSelect";
+import {
+  approveLoanAction,
+  deleteLoanConfirmedAction,
+  rejectLoanAction,
+  returnLoanAction,
+} from "../../item/[itemId]/actions";
+
+const PENDING = ["requested", "contract_provided", "contract_signed"];
+
+function fmtDate(s: string | null): string | null {
+  if (!s) return null;
+  const [datePart, timePart] = s.split("T");
+  const [y, m, d] = datePart.split("-");
+  const date = d ? `${d}.${m}.${y}` : datePart;
+  return timePart ? `${date}, ${timePart} Uhr` : date;
+}
+
+export default async function InventoryLoanPage({
+  params,
+}: {
+  params: Promise<{ loanId: string }>;
+}) {
+  const { loanId } = await params;
+  const loan = await getLoanById(Number(loanId));
+  if (!loan) notFound();
+  const item = await getInventoryItemById(loan.itemId);
+  if (!item) notFound();
+  const { user, board } = await requireInventoryBoardAccess(item.boardId);
+  const canEdit = await canEditInventoryBoard(user, board);
+
+  const allDocs = await listLoanAttachments(loan.id);
+  // Studierendenausweis (öffentliche Anfrage) getrennt ausweisen — er ist ein
+  // Ausweisdokument und wird NICHT im Vertrags-Bereich geführt.
+  const studentCards = allDocs.filter((d) => d.kind === "student_card");
+  const docs = allDocs.filter((d) => d.kind !== "student_card");
+  const loanItems = await getLoanItems(loan.id);
+  const confirmedQty = await getConfirmedQuantity(loan.id);
+  // Stückzahl-Vorgang (Gruppe): angefragte vs. bestätigte Menge + Anpassung.
+  const isGroupLoan = item.groupName != null;
+  // Mengen-Gegenstand (eine Nummer, mehrere Einheiten): feste Menge, kein Editor.
+  const isBulkLoan = !isGroupLoan && item.quantity > 1;
+  const addableUnits = isGroupLoan ? await getAddableGroupUnits(loan.id) : [];
+  const confirmedLabel =
+    loan.status === "active" || loan.status === "returned"
+      ? "Bestätigte Stückzahl"
+      : "Zugeordnete Stückzahl";
+  // Aufgabentracking: verknüpfte Karte → Aktionen laufen über das Kanban-Board.
+  const cardProgress = loan.cardId
+    ? await getLoanCardProgress(loan.cardId)
+    : null;
+  const pending = PENDING.includes(loan.status);
+  const from = fmtDate(loan.startDate);
+  const to = fmtDate(loan.endDate);
+  // Öffentlicher Status-Link der Anfrage (nur bei öffentlichen Anfragen mit Token).
+  const statusLink = loan.token
+    ? `${publicBaseUrl()}/inventar/status/${loan.token}`
+    : null;
+
+  const detail: { label: string; value: string }[] = [
+    { label: "Entleiher", value: loan.borrower },
+  ];
+  if (loan.borrowerEmail)
+    detail.push({ label: "E-Mail", value: loan.borrowerEmail });
+  if (from || to)
+    detail.push({ label: "Zeitraum", value: `${from ?? "?"} – ${to ?? "?"}` });
+  if (loan.purpose)
+    detail.push({ label: "Verwendungsort / Zweck", value: loan.purpose });
+  if (isBulkLoan)
+    detail.push({ label: "Menge", value: `${loan.requestedQuantity} Stück` });
+
+  return (
+    <div className="mx-auto max-w-3xl space-y-5">
+      <div>
+        <Breadcrumbs className="mb-2" items={[{ label: "Inventar", href: "/intern/inventar" }, { label: board.name, href: `/intern/inventar/${board.id}` }, { label: item.name || "Gegenstand", href: `/intern/inventar/item/${item.id}` }, { label: `Vorgang: ${loan.borrower}` }]} />
+        <h1 className="flex flex-wrap items-center gap-2.5 text-2xl font-bold text-primary">
+          Vorgang: {loan.borrower}
+          <span
+            className={`inline-flex h-6 items-center rounded-full px-2.5 text-xs font-medium ${loanStageClass(loan.status)}`}
+          >
+            {loanStageLabel(loan.status)}
+          </span>
+        </h1>
+      </div>
+
+      <div className="card p-5">
+        <dl className="grid gap-x-6 gap-y-3 sm:grid-cols-2">
+          {detail.map((d) => (
+            <div key={d.label}>
+              <dt className="text-xs font-medium text-muted">
+                {d.label}
+              </dt>
+              <dd className="mt-0.5 text-sm text-primary">{d.value}</dd>
+            </div>
+          ))}
+        </dl>
+
+        {canEdit && statusLink && (
+          <div className="mt-3 border-t border-slate-100 pt-3">
+            <dt className="text-xs text-muted">
+              Status-Link (öffentlich)
+            </dt>
+            <dd>
+              <a
+                href={statusLink}
+                target="_blank"
+                rel="noopener"
+                className="break-all text-sm text-brand-600 hover:underline"
+              >
+                {statusLink}
+              </a>
+            </dd>
+          </div>
+        )}
+
+        {/* Aufgabentracking: verknüpfte Karte → Spalte direkt hier umstellen
+            (Schalter) ODER auf dem Board per Drag&Drop verschieben. */}
+        {cardProgress && loan.cardId && (
+          <div className="mt-4 flex flex-wrap items-end justify-between gap-3 border-t border-slate-100 pt-4">
+            <div className="text-sm">
+              <span className="text-xs text-muted">
+                Aktuelle Spalte
+              </span>
+              <div className="mt-1">
+                {canEdit ? <LoanColumnSelect
+                  cardId={loan.cardId}
+                  columns={cardProgress.columns}
+                  current={cardProgress.currentStatusId}
+                /> : <span>{cardProgress.columns.find(c => c.id === cardProgress.currentStatusId)?.name}</span>}
+              </div>
+            </div>
+            <Link
+              href={`/intern/board/${cardProgress.boardId}`}
+              className="btn-secondary"
+            >
+              Auf dem Board bearbeiten <Icon icon={ArrowRight} />
+            </Link>
+          </div>
+        )}
+
+        {/* Aktionen je nach Status — nur ohne Aufgabentracking (sonst Board) */}
+        <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-slate-100 pt-4">
+          {canEdit && !cardProgress && pending && (
+            <>
+              {loan.status === "contract_signed" ? (
+                <form action={approveLoanAction}>
+                  <input type="hidden" name="loanId" value={loan.id} />
+                  <SubmitButton className="btn-primary">Annehmen</SubmitButton>
+                </form>
+              ) : (
+                <span className="text-sm text-slate-500">
+                  Annehmen ist möglich, sobald der unterschriebene Vertrag
+                  vorliegt.
+                </span>
+              )}
+              <form action={rejectLoanAction}>
+                <input type="hidden" name="loanId" value={loan.id} />
+                <SubmitButton className="btn-secondary text-red-600">
+                  Ablehnen
+                </SubmitButton>
+              </form>
+            </>
+          )}
+          {canEdit && !cardProgress && loan.status === "active" && (
+            <form action={returnLoanAction}>
+              <input type="hidden" name="loanId" value={loan.id} />
+              <SubmitButton className="btn-secondary">
+                Rückgabe erfolgt
+              </SubmitButton>
+            </form>
+          )}
+          {canEdit && <DeleteConfirm action={deleteLoanConfirmedAction.bind(null,loan.id)} wordInModal recycleBin={false} compact buttonLabel="Vorgang löschen" buttonClassName="text-sm text-slate-400 hover:text-red-600" title="Leihvorgang endgültig löschen" message="Der Leihvorgang und seine Tracking-Karte werden endgültig gelöscht. Diese Aktion kann nicht rückgängig gemacht werden."/>}
+        </div>
+      </div>
+
+      {/* Stückzahl-Vorgang: angefragte vs. bestätigte Menge + Anpassung */}
+      {isGroupLoan && (
+        <LoanQuantityEditor
+            canEdit={canEdit}
+          loanId={loan.id}
+          requested={loan.requestedQuantity}
+          confirmed={confirmedQty}
+          confirmedLabel={confirmedLabel}
+          items={loanItems}
+          addable={addableUnits}
+        />
+      )}
+
+      {/* Studierendenausweis der öffentlichen Anfrage — rein intern, nie über
+          den öffentlichen Status-Token abrufbar. */}
+      {studentCards.length > 0 && (
+        <div className="card p-5">
+          <h2 className="mb-1 font-semibold">Studierendenausweis</h2>
+          <p className="mb-2 text-sm text-slate-500">
+            Vom Entleiher mit der Anfrage eingereicht. Nur intern sichtbar — über
+            den öffentlichen Status-Link nicht abrufbar.
+          </p>
+          <ul className="space-y-1">
+            {studentCards.map((d) => (
+              <li key={d.id}>
+                <a
+                  href={`/api/inventory/attachment/${d.id}`}
+                  target="_blank"
+                  rel="noopener"
+                  className="text-sm font-medium text-brand-600 hover:underline"
+                >
+                  Studierendenausweis ({d.filename})
+                </a>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
+      {/* Hinweise für den Entleiher (über den Status-Link sichtbar) */}
+      {canEdit ? <BorrowerNoteForm loanId={loan.id} initial={loan.borrowerNote ?? ""} /> : <section className="card p-5"><h2 className="text-base font-semibold text-primary">Hinweise für den Entleiher</h2><p className="whitespace-pre-wrap text-sm">{loan.borrowerNote || "—"}</p></section>}
+
+      {/* Dokumente des Vorgangs (Leihvertrag/-antrag) */}
+      <div className="card p-5">
+        <h2 className="mb-1 font-semibold">Dokumente</h2>
+        <p className="mb-2 text-sm text-slate-500">
+          Leihvertrag/-antrag für diesen Vorgang. Der bereitgestellte Vertrag
+          erscheint auf der öffentlichen Statusseite zum Unterschreiben.
+        </p>
+        <LoanContractUpload
+          canEdit={canEdit}
+          loanId={loan.id}
+          docs={docs}
+          hasCert={!!user.certSubject}
+        />
+      </div>
+    </div>
+  );
+}

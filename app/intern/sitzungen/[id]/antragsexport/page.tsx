@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Leviora Studio
+import { BackLink } from "@/components/ui/BackLink";
+import { requireUser } from "@/lib/auth";
+import { requireMeeting } from "@/lib/meetings/access";
+import { ReportBuilder } from "@/components/reports/ReportBuilder";
+export default async function MeetingApplicationsPage({params}:{params:Promise<{id:string}>}){const meeting=await requireMeeting(await requireUser(),Number((await params).id));return <div className="mx-auto max-w-7xl space-y-6"><BackLink href={`/intern/sitzungen/${meeting.id}`}>{meeting.title}</BackLink><header><p className="text-sm font-medium text-brand-700">Sitzungsunterlagen</p><h1 className="mt-2 text-2xl font-bold">Finanzanträge exportieren</h1><p className="mt-3 text-slate-600">Alle eingeplanten Anträge mit professioneller Übersicht, Anlagen und optionalem Ergebnisprotokoll.</p></header><ReportBuilder endpoint={`/intern/sitzungen/${meeting.id}/antragsexport/pdf`} note="Anträge folgen der Tagesordnungsreihenfolge. Studierendenausweise werden nur bei freigegebenem Dateifeld exportiert." initialModules={[{id:"applications",title:"Finanzanträge und Anlagen",description:"Übersicht je Antrag, Finanzantrag, Anlage A, Anlage B und Studierendenausweis, soweit vorhanden.",selected:true},{id:"protocols",title:"Ergebnisprotokoll",description:"Das aktuelle hochgeladene Ergebnisprotokoll der Sitzung."}]}/></div>;}

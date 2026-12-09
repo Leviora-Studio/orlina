@@ -1,0 +1,288 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* ---------------------------------------------------------------------------
+   Schriften (DESIGN.md §3.4) — System-Schrift wie vor dem Redesign (auf dem Mac
+   SF Pro, unter Windows Segoe UI). IBM Plex bleibt nur in erzeugten PDFs
+   eingebettet (lib/pdf-render), weil Chromium im Container keine verlässliche
+   System-Schrift hat.
+   --------------------------------------------------------------------------- */
+
+/* ---------------------------------------------------------------------------
+   Design-Tokens (DESIGN.md §3). Komponenten verwenden die semantischen Namen
+   (bg-surface, text-secondary, border-subtle …) über tailwind.config.ts.
+   --------------------------------------------------------------------------- */
+:root {
+  color-scheme: light;
+
+  --font-sans: ui-sans-serif, system-ui, sans-serif, "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol", "Noto Color Emoji";
+  --font-mono: var(--font-sans); /* bewusst keine Monospace-Schrift: Kennungen nutzen die System-Schrift mit tabular-nums */
+
+  /* Flächen */
+  --bg-app: #f8fafc;
+  --bg-surface: #ffffff;
+  --bg-surface-hover: #f8fafc;
+  --bg-sunken: #f1f5f9;
+  --bg-sidebar: #f1f5f9;
+  --bg-selected: #eef3fc;
+  --bg-overlay: rgba(15, 23, 42, 0.45);
+
+  /* Linien */
+  --border-subtle: #e2e8f0;
+  --border-default: #d9e0ea;
+  --border-strong: #cbd5e1;
+  --border-focus: #3a6ad3;
+
+  /* Text */
+  --text-primary: #0f172a;
+  --text-secondary: #475569;
+  --text-muted: #64748b;
+  --text-disabled: #94a3b8;
+  --text-inverse: #ffffff;
+  --text-link: #2858c4;
+  --text-link-hover: #2147a3;
+
+  /* Aktion */
+  --action-primary: #2858c4;
+  --action-primary-hover: #2147a3;
+  --action-primary-active: #1d3580;
+  --action-danger: #dc2626;
+  --action-danger-hover: #b91c1c;
+
+  /* Fokus */
+  --focus-ring: 0 0 0 3px rgba(58, 106, 211, 0.28);
+  --focus-ring-danger: 0 0 0 3px rgba(220, 38, 38, 0.22);
+
+  /* Schatten: flach wie vor dem Redesign (Tailwind shadow-sm für Karten),
+     tiefere Stufen nur für Popover und Dialoge. */
+  --shadow-xs: 0 1px 2px rgba(15, 23, 42, 0.05);
+  --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.06);
+  --shadow-md: 0 4px 10px -2px rgba(15, 23, 42, 0.08), 0 2px 4px -2px rgba(15, 23, 42, 0.05);
+  --shadow-lg: 0 12px 24px -6px rgba(15, 23, 42, 0.12), 0 4px 8px -4px rgba(15, 23, 42, 0.06);
+  --shadow-xl: 0 24px 48px -12px rgba(15, 23, 42, 0.22);
+
+  /* Bewegung */
+  --duration-fast: 120ms;
+  --duration-base: 180ms;
+  --duration-slow: 260ms;
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-in: cubic-bezier(0.4, 0, 1, 1);
+}
+
+@layer base {
+  body {
+    @apply bg-app font-sans text-sm text-primary antialiased;
+    text-rendering: optimizeLegibility;
+  }
+
+  /* Browser-Oberflächen aus der Palette (DESIGN.md §10). */
+  ::selection {
+    background: #dce6f9;
+    color: var(--text-primary);
+  }
+  input,
+  textarea,
+  [contenteditable="true"] {
+    caret-color: var(--action-primary);
+  }
+  :root {
+    accent-color: var(--action-primary);
+  }
+  /* Fokusrahmen nur bei Tastaturbedienung (DESIGN.md §10): Mausklicks und
+     programmatischer Fokus nach Klicks zeigen keinen Browser-Rahmen. */
+  :focus:not(:focus-visible) {
+    outline: none;
+  }
+  /* Überschriften leicht enger gesetzt — ruhiger, hochwertiger Satz. */
+  h1,
+  h2,
+  h3 {
+    letter-spacing: -0.011em;
+  }
+  a {
+    text-underline-offset: 3px;
+    text-decoration-thickness: 1px;
+  }
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--border-strong) transparent;
+  }
+  ::-webkit-scrollbar {
+    width: 8px;
+    height: 8px;
+  }
+  ::-webkit-scrollbar-track {
+    background: transparent;
+  }
+  ::-webkit-scrollbar-thumb {
+    background: var(--border-strong);
+    border-radius: 9999px;
+    border: 2px solid transparent;
+    background-clip: padding-box;
+  }
+  ::-webkit-scrollbar-thumb:hover {
+    background-color: #94a3b8;
+  }
+}
+
+@layer components {
+  /* Einheitliche Höhe (h-9, 36 px) für alle Buttons — verhindert unruhige Größen.
+     Varianten gemäß DESIGN.md §6.1; die Klassennamen bleiben für die
+     schrittweise Migration erhalten. */
+  .btn {
+    @apply inline-flex h-9 items-center justify-center gap-1.5 whitespace-nowrap rounded-md px-3.5 text-sm font-medium transition-[color,background-color,border-color,box-shadow] duration-fast ease-out focus:outline-none focus-visible:shadow-focus disabled:cursor-not-allowed disabled:opacity-50;
+  }
+  .btn-primary {
+    @apply btn bg-brand-600 text-white shadow-sm hover:bg-brand-700 active:bg-brand-800;
+  }
+  .btn-secondary {
+    @apply btn border border-strong bg-surface text-neutral-700 shadow-sm hover:bg-neutral-50 hover:text-primary active:bg-neutral-100;
+  }
+  .btn-ghost {
+    @apply btn text-secondary hover:bg-neutral-100 hover:text-primary active:bg-neutral-150;
+  }
+  .btn-danger {
+    @apply btn bg-danger-600 text-white shadow-sm hover:bg-danger-700 active:bg-danger-800;
+  }
+  .btn-danger-outline {
+    @apply btn border border-danger-200 bg-surface text-danger-700 hover:bg-danger-50;
+  }
+  /* Die Variante „success“ entfällt fachlich (DESIGN.md §6.1) und entspricht
+     jetzt der Primäraktion. */
+  .btn-success {
+    @apply btn-primary;
+  }
+  /* Nach den Varianten definiert, damit die kleine Größe tatsächlich greift. */
+  .btn-sm {
+    @apply h-7 gap-1 px-2.5 text-small;
+  }
+
+  /* Eingaben/Selects mit gleicher Höhe wie Buttons für saubere Reihen. */
+  .input {
+    @apply w-full rounded-md border border-strong bg-surface px-2.5 py-1.5 text-sm text-primary shadow-sm transition-[border-color,box-shadow] duration-fast ease-out placeholder:text-disabled focus:border-brand-500 focus:outline-none disabled:cursor-not-allowed disabled:border-subtle disabled:bg-neutral-50 disabled:text-secondary aria-[invalid=true]:border-danger-600 aria-[invalid=true]:focus:border-danger-600;
+  }
+  .label {
+    @apply mb-1 block text-small font-medium text-neutral-700;
+  }
+  .card {
+    @apply rounded-lg border border-subtle bg-surface shadow-sm;
+  }
+  /* Schalter für An/Aus-Einstellungen (DESIGN.md §6.3). Bleibt ein natives
+     Checkbox-Element: gleiche Formularwerte, Rolle und Tastaturbedienung. */
+  .switch {
+    @apply relative inline-block h-5 w-9 shrink-0 cursor-pointer appearance-none rounded-full bg-neutral-300 transition-colors duration-fast ease-out focus:outline-none focus-visible:shadow-focus disabled:cursor-not-allowed disabled:opacity-50;
+  }
+  .switch::before {
+    content: "";
+    @apply absolute left-0.5 top-0.5 h-4 w-4 rounded-full bg-white shadow-sm transition-transform duration-fast ease-out;
+  }
+  .switch:checked {
+    @apply bg-brand-600;
+  }
+  .switch:checked::before {
+    transform: translateX(1rem);
+  }
+}
+
+/* Eingaben/Selects so hoch wie Buttons. Bewusst außerhalb von @layer: Tailwind
+   würde die Regel sonst mit Varianten kombinieren (z. B. aus dem Code-Text
+   „enabled:input“), was einen ungültigen Selektor erzeugt. */
+select.input,
+input.input:not([type="file"]) {
+  height: 2.25rem;
+}
+
+/* Horizontal scrollbare Leisten (Reiter, Segmente, Chips) ohne sichtbaren Balken. */
+.scrollbar-none {
+  scrollbar-width: none;
+}
+.scrollbar-none::-webkit-scrollbar {
+  display: none;
+}
+
+/* Ausklappbare Settings-Blöcke (<details class="collapsible">) */
+details.collapsible > summary {
+  list-style: none;
+}
+details.collapsible > summary::-webkit-details-marker {
+  display: none;
+}
+details.collapsible[open] > summary .chev {
+  transform: rotate(180deg);
+}
+
+/* iOS Safari zoomt beim Fokussieren von Feldern mit Schriftgröße < 16px
+   automatisch hinein — in der installierten App bleibt die Ansicht danach
+   „reingezoomt". Auf kleinen Screens daher alle Formularfelder ≥ 16px; das
+   unterbindet den Auto-Zoom, lässt Pinch-Zoom aber erlaubt. Unlayered →
+   gewinnt gegen Tailwinds text-sm ohne !important. Desktop bleibt unberührt. */
+@media (max-width: 640px) {
+  input:not([type="checkbox"]):not([type="radio"]),
+  select,
+  textarea {
+    font-size: 16px;
+  }
+}
+
+/* Reduzierte Bewegung (DESIGN.md §3.8): Transitionen und Animationen aus. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* App-Seitenleiste (DESIGN.md §4.1): 56-px-Icon-Leiste oder 224 px ausgeklappt.
+   data-sidebar="auto" (keine gespeicherte Wahl) klappt erst ab xl aus. Beschriftungen
+   bleiben eingeklappt als sr-only im Barrierefreiheitsbaum. */
+.app-sidebar {
+  width: 3.5rem;
+  transition: width var(--duration-slow) var(--ease-out);
+}
+.app-sidebar[data-sidebar="expanded"] {
+  width: 14rem;
+}
+.app-sidebar[data-sidebar="collapsed"] .sb-label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border-width: 0;
+}
+.app-sidebar[data-sidebar="collapsed"] .sb-expanded-only,
+.app-sidebar[data-sidebar="expanded"] .sb-collapsed-only {
+  display: none !important;
+}
+@media (min-width: 1280px) {
+  .app-sidebar[data-sidebar="auto"] {
+    width: 14rem;
+  }
+  .app-sidebar[data-sidebar="auto"] .sb-collapsed-only {
+    display: none !important;
+  }
+}
+@media (max-width: 1279.98px) {
+  .app-sidebar[data-sidebar="auto"] .sb-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    padding: 0;
+    margin: -1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    border-width: 0;
+  }
+  .app-sidebar[data-sidebar="auto"] .sb-expanded-only {
+    display: none !important;
+  }
+}

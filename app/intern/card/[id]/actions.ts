@@ -1,0 +1,621 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Leviora Studio
+
+"use server";
+
+import { bookedFinalStatusError } from "@/lib/card-final-status";
+import { moveToTrash, TrashError } from "@/lib/trash";
+import { stageAttachmentTrash } from "@/lib/attachment-trash";
+import { activeRows } from "@/lib/trash-visibility";
+import { and as trashAnd } from "drizzle-orm";
+import { effectiveDoneStatusId } from "@/lib/board-trigger-policy";
+import { moveCardAction } from "@/app/intern/board/actions";
+import { redirect } from "next/navigation";
+import { emailAddressSchema } from "@/lib/email-validation";
+import { revalidatePath } from "next/cache";
+import { notFound } from "next/navigation";
+import { and, eq, isNull, max } from "drizzle-orm";
+import { db } from "@/lib/db";
+import {
+  cards,
+  attachments,
+  boardCardFields,
+  boardStatuses,
+  cardComments,
+  cardActivity,
+  accounts,
+  priorities,
+} from "@/lib/db/schema";
+import { requireUser } from "@/lib/auth";
+import {
+  canAccessBoard,
+  canEditBoard,
+  canManageBoard,
+  getBoardById,
+  getBoardMemberUsers,
+} from "@/lib/authz";
+import {
+  AUSWEIS_MIME,
+  CARD_FIELD_LABELS,
+  PDF_MIME,
+  type AttachmentKind,
+} from "@/lib/constants";
+import { deleteStoredFile, saveAntragFile, validateUpload } from "@/lib/attachments";
+import { sanitizeMultiLine, sanitizeSingleLine } from "@/lib/text";
+import { maybeArchive } from "@/lib/archive";
+import {
+  assigneeActivityDetail,
+  deadlineActivityDetail,
+  logActivity,
+} from "@/lib/activity";
+import { setCardAssignees } from "@/lib/assignees";
+import { parseEuroToCents } from "@/lib/money";
+import { applyStatusTriggerAssignments } from "@/lib/trigger-assignments";
+import {
+  CARD_ATTACHMENT_FIELD,
+  isCardAttachmentVisible,
+} from "@/lib/card-attachment-visibility";
+import { doneSinceForStatus } from "@/lib/done-archive";
+import { syncLoanFromCard } from "@/lib/inventory-loans";
+import { BudgetValidationError, guardBudgetCardUpdate, writeBudgetPositions, loadBudgetSnapshot } from "@/lib/card-budget-db";
+import { AMOUNT_KEYS, BUDGET_FIELDS } from "@/lib/card-budget";
+import { isPortalCard, lockedSubmissionKeys, PORTAL_SUBMISSION_LOCKED_MESSAGE, PORTAL_SUBMISSION_VALUE_KEYS } from "@/lib/application-portal/locked-fields";
+
+export type State = { error?: string; success?: string };
+
+async function loadCard(cardId: number, write = true) {
+  const user = await requireUser();
+  // Manipulierte RPC-Argumente (z. B. String statt Int) dürfen keinen
+  // pg-Fehler/500 auslösen — wie ein nicht gefundener Datensatz behandeln.
+  if (
+    !Number.isSafeInteger(cardId) ||
+    cardId < 1 ||
+    cardId > 2_147_483_647
+  ) {
+    notFound();
+  }
+  const [card] = await db.select().from(cards).where(trashAnd(activeRows.cards, eq(cards.id, cardId))).limit(1);
+  if (!card) notFound();
+  const board = await getBoardById(card.boardId);
+  if (!board || !(await (write ? canEditBoard(user, board) : canAccessBoard(user, board)))) notFound();
+  if (write && card.lockedAt) throw new Error("Diese Karte ist dauerhaft gesperrt.");
+  return { user, board, card };
+}
+
+async function visibleFields(boardId: number): Promise<Set<string>> {
+  const rows = await db
+    .select()
+    .from(boardCardFields)
+    .where(and(eq(boardCardFields.boardId, boardId), eq(boardCardFields.visible, true)));
+  const visible = new Set(rows.map((r) => r.fieldKey));
+  const board = await getBoardById(boardId);
+  if (board && (board.attachmentFields == null || board.attachmentFields.includes("receipts"))) visible.add("receipts");
+  return visible;
+}
+
+const dateRe = /^\d{4}-\d{2}-\d{2}$/;
+
+/** Echtes Datum (nicht nur Format) — weist z. B. 2026-99-99 / 2026-13-01 ab. */
+function isValidDate(s: string): boolean {
+  if (!dateRe.test(s)) return false;
+  const d = new Date(s + "T00:00:00Z");
+  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === s;
+}
+
+export type CardValues = {
+  title: string;
+  applicant: string;
+  submitterEmail: string | null;
+  budgetTitle: string | null;
+  number: string | null;
+  creatorUserId: number | null;
+  assigneeUserIds: number[];
+  deadline: string | null;
+  meeting: string | null;
+  eventDate: string | null;
+  decisionRef: string | null;
+  instructionDate: string | null;
+  transferDate: string | null;
+  requestedAmount: string | null; // Euro-Eingabe (Rohstring)
+  approvedAmount: string | null; // Euro-Eingabe (Rohstring)
+  actualAmount: string | null; // Euro-Eingabe (Rohstring)
+  priorityId: number | null;
+  accountId: number | null;
+  notes: string | null;
+  applicantNote: string | null;
+};
+
+/** Auto-Speichern: nur sichtbare Felder werden übernommen (Titel immer). */
+export async function saveCardAction(
+  cardId: number,
+  values: Partial<CardValues>,
+): Promise<{ ok: boolean; error?: string }> {
+  const { user, board, card } = await loadCard(cardId);
+  const visible = await visibleFields(board.id);
+  const update: Partial<typeof cards.$inferInsert> = { updatedAt: new Date() };
+  if (lockedSubmissionKeys(values, PORTAL_SUBMISSION_VALUE_KEYS).length && await isPortalCard(card.id))
+    return { ok: false, error: PORTAL_SUBMISSION_LOCKED_MESSAGE };
+
+  // Freie Texte laufen — wie REST-API und öffentliches Formular — durch die
+  // Eingangsbereinigung (`lib/text.ts`): NUL lehnt PostgreSQL ab (das Auto-
+  // Speichern endete sonst in einem generischen Fehler), TAB/CR sprengen den
+  // WinAnsi-Encoder der PDF-Bestätigung.
+  if (typeof values.title === "string") {
+    const t = sanitizeSingleLine(values.title);
+    // Leeren Titel ignorieren — jede Karte muss einen Titel behalten.
+    if (t) update.title = t.slice(0, 200);
+  }
+  if (visible.has("applicant") && typeof values.applicant === "string") {
+    update.applicant = sanitizeSingleLine(values.applicant).slice(0, 200);
+  }
+  if (visible.has("submitter_email") && "submitterEmail" in values) {
+    const value = values.submitterEmail;
+    if (value === null || (typeof value === "string" && !value.trim())) {
+      update.submitterEmail = null;
+    } else {
+      const parsed = emailAddressSchema.safeParse(value);
+      if (!parsed.success) return { ok: false, error: "Bitte eine gültige E-Mail-Adresse angeben." };
+      update.submitterEmail = parsed.data;
+    }
+  }
+  if (visible.has("budget_title") && "budgetTitle" in values) {
+    const v = sanitizeSingleLine(values.budgetTitle);
+    // Auf 60 begrenzt wie der Plan-haushaltstitel — sonst könnte ein Karten-
+    // Haushaltstitel > 60 Zeichen nie auf eine Planzeile matchen.
+    update.budgetTitle = v ? v.slice(0, 60) : null;
+  }
+  // Die manuelle Antragsnummer verändert den automatischen Zähler nicht; der
+  // erhöht sich nur bei der automatischen Vergabe.
+  if (visible.has("number") && "number" in values) {
+    const v = sanitizeSingleLine(values.number);
+    update.number = v ? v.slice(0, 100) : null;
+  }
+
+  const members = await getBoardMemberUsers(board);
+  const memberIds = new Set(members.map((m) => m.id));
+  if (visible.has("creator") && "creatorUserId" in values) {
+    const v = values.creatorUserId ?? null;
+    update.creatorUserId = v && memberIds.has(v) ? v : null;
+  }
+  // Zuweisungen (mehrere) liegen in card_assignees, nicht in der cards-Spalte —
+  // nach dem Karten-Update separat synchronisieren (s. unten).
+  let targetAssignees: number[] | null = null;
+  if (visible.has("assignee") && "assigneeUserIds" in values) {
+    targetAssignees = Array.isArray(values.assigneeUserIds)
+      ? [
+          ...new Set(
+            values.assigneeUserIds.filter(
+              (n) => Number.isInteger(n) && memberIds.has(n),
+            ),
+          ),
+        ]
+      : [];
+  }
+  // Datums-/Betragsfelder: eine NICHT-leere, aber ungültige Eingabe wird NICHT
+  // still zu null geschrieben (sonst löscht ein Tippfehler heimlich einen Wert
+  // und meldet „Gespeichert"). Stattdessen Fehler zurückgeben — analog zum
+  // Finanz-Plan-Editor.
+  if (visible.has("deadline") && "deadline" in values) {
+    if (values.deadline && !isValidDate(values.deadline))
+      return { ok: false, error: "Deadline ist kein gültiges Datum (JJJJ-MM-TT)." };
+    update.deadline = values.deadline || null;
+  }
+  if (visible.has("event_date") && "eventDate" in values) {
+    if (values.eventDate && !isValidDate(values.eventDate))
+      return { ok: false, error: "Veranstaltungsdatum ist kein gültiges Datum (JJJJ-MM-TT)." };
+    update.eventDate = values.eventDate || null;
+  }
+  if (board.isApplicationBoard && "meeting" in values) return {ok:false,error:"Bitte eine Sitzung aus dem Sitzungsbereich verknüpfen."};
+  if (visible.has("meeting") && "meeting" in values) {
+    if (values.meeting && !isValidDate(values.meeting))
+      return { ok: false, error: "Sitzungsdatum ist kein gültiges Datum (JJJJ-MM-TT)." };
+    update.meeting = values.meeting || null;
+  }
+  if (visible.has("decision_ref") && "decisionRef" in values) {
+    const v = sanitizeSingleLine(values.decisionRef);
+    update.decisionRef = v ? v.slice(0, 200) : null;
+  }
+  if (
+    visible.has("instruction_date") &&
+    "instructionDate" in values
+  ) {
+    if (values.instructionDate && !isValidDate(values.instructionDate))
+      return {
+        ok: false,
+        error: "Anweisungsdatum ist kein gültiges Datum (JJJJ-MM-TT).",
+      };
+    update.instructionDate = values.instructionDate || null;
+  }
+  if (
+    visible.has("transfer_date") &&
+    "transferDate" in values
+  ) {
+    if (values.transferDate && !isValidDate(values.transferDate))
+      return {
+        ok: false,
+        error: "Überweisungsdatum ist kein gültiges Datum (JJJJ-MM-TT).",
+      };
+    update.transferDate = values.transferDate || null;
+  }
+  if (visible.has("requested_amount") && "requestedAmount" in values) {
+    const cents = values.requestedAmount
+      ? parseEuroToCents(values.requestedAmount)
+      : null;
+    if (values.requestedAmount && cents === null)
+      return {
+        ok: false,
+        error: "Beantragter Betrag ist ungültig oder zu groß (max. 20.000.000,00 €).",
+      };
+    update.requestedAmount = cents;
+  }
+  if (visible.has("approved_amount") && "approvedAmount" in values) {
+    const cents = values.approvedAmount
+      ? parseEuroToCents(values.approvedAmount)
+      : null;
+    if (values.approvedAmount && cents === null)
+      return {
+        ok: false,
+        error: "Genehmigter Betrag ist ungültig oder zu groß (max. 20.000.000,00 €).",
+      };
+    update.approvedAmount = cents;
+  }
+  if (visible.has("actual_amount") && "actualAmount" in values) {
+    const cents = values.actualAmount
+      ? parseEuroToCents(values.actualAmount)
+      : null;
+    if (values.actualAmount && cents === null)
+      return {
+        ok: false,
+        error: "Tatsächliche Ausgaben sind ungültig oder zu groß (max. 20.000.000,00 €).",
+      };
+    update.actualAmount = cents;
+  }
+  if (visible.has("priority") && "priorityId" in values) {
+    const v = values.priorityId ?? null;
+    if (v && Number.isInteger(v)) {
+      const [p] = await db
+        .select({ id: priorities.id })
+        .from(priorities)
+        .where(trashAnd(activeRows.priorities, eq(priorities.id, v)))
+        .limit(1);
+      update.priorityId = p ? v : null;
+    } else {
+      update.priorityId = null;
+    }
+  }
+  if (visible.has("account") && "accountId" in values) {
+    const v = values.accountId ?? null;
+    if (v && Number.isInteger(v)) {
+      const [acc] = await db
+        .select({ id: accounts.id })
+        .from(accounts)
+        .where(trashAnd(activeRows.accounts, eq(accounts.id, v)))
+        .limit(1);
+      update.accountId = acc ? v : null;
+    } else {
+      update.accountId = null;
+    }
+  }
+  if (visible.has("notes") && "notes" in values) {
+    // Mehrzeilig: innere Umbrüche bleiben erhalten (sanitizeMultiLine).
+    const v = sanitizeMultiLine(values.notes);
+    update.notes = v ? v.slice(0, 20000) : null;
+  }
+  if (visible.has("applicant_note") && "applicantNote" in values) {
+    // Öffentlich sichtbarer Hinweis (Statusseite) → gleiche Bereinigung.
+    const v = sanitizeMultiLine(values.applicantNote);
+    update.applicantNote = v ? v.slice(0, 20000) : null;
+  }
+
+  try {
+    await db.transaction(async (tx) => {
+      await guardBudgetCardUpdate(tx, card.id, update);
+      await tx.update(cards).set(update).where(eq(cards.id, card.id));
+    });
+  } catch (e) {
+    if (e instanceof BudgetValidationError) return { ok: false, error: e.message };
+    throw e;
+  }
+
+  if (targetAssignees) {
+    const { added, removed } = await setCardAssignees(card.id, targetAssignees);
+    const nameOf = (id: number) =>
+      members.find((m) => m.id === id)?.username ?? "?";
+    const detail = assigneeActivityDetail(added.map(nameOf), removed.map(nameOf));
+    if (detail) await logActivity(card.id, user.id, "assignee", detail);
+  }
+
+  if ("deadline" in update && (update.deadline ?? null) !== (card.deadline ?? null)) {
+    await logActivity(
+      card.id,
+      user.id,
+      "deadline",
+      deadlineActivityDetail(card.deadline, update.deadline ?? null),
+    );
+  }
+
+  revalidatePath(`/intern/card/${card.id}`);
+  revalidatePath(`/intern/board/${board.id}`);
+  return { ok: true };
+}
+
+export async function saveBudgetPositionsAction(cardId: number, rows: unknown, revision: number) {
+  const { card, board } = await loadCard(cardId);
+  if (await isPortalCard(card.id)) return { ok: false as const, error: PORTAL_SUBMISSION_LOCKED_MESSAGE };
+  const visible = await visibleFields(board.id);
+  try {
+    const result = await db.transaction(async (tx) => {
+      const [fresh] = await tx.select().from(cards).where(trashAnd(activeRows.cards, eq(cards.id, card.id))).for("update");
+      if (!fresh) throw new BudgetValidationError("Karte nicht gefunden.");
+      return writeBudgetPositions(tx, fresh, rows, revision, visible);
+    });
+    revalidatePath(`/intern/card/${card.id}`);
+    revalidatePath(`/intern/board/${board.id}`);
+    return { ok: true as const, ...result,
+      rows: result.rows.map((row) => ({ ...row, ...Object.fromEntries(AMOUNT_KEYS.filter((key) => !visible.has(BUDGET_FIELDS[key])).map((key) => [key, null])) })),
+      totals: { ...result.totals, ...Object.fromEntries(AMOUNT_KEYS.filter((key) => !visible.has(BUDGET_FIELDS[key])).map((key) => [key, null])) },
+    };
+  } catch (e) {
+    return { ok: false as const, error: e instanceof BudgetValidationError ? e.message : "Haushaltspositionen konnten nicht gespeichert werden. Der Entwurf bleibt erhalten." };
+  }
+}
+
+export async function getBudgetSnapshotAction(cardId: number) {
+  const { board } = await loadCard(cardId, false);
+  const visible = await visibleFields(board.id);
+  if (!["budget_title", "account"].every((k) => visible.has(k))) notFound();
+  const { card, rows } = await loadBudgetSnapshot(cardId);
+  const masked = Object.fromEntries(AMOUNT_KEYS.filter((key) => !visible.has(BUDGET_FIELDS[key])).map((key) => [key, null]));
+  return { card: { budgetTitle: card.budgetTitle, accountId: card.accountId, requestedAmount: card.requestedAmount, approvedAmount: card.approvedAmount, actualAmount: card.actualAmount, ...masked }, rows: rows.map((row) => ({ ...row, ...masked })), revision: card.budgetRevision, defaultAccountId: board.defaultAccountId };
+}
+
+export async function setCardStatusAction(
+  cardId: number,
+  statusId: number,
+): Promise<void> {
+  if (!Number.isInteger(statusId)) return;
+  const { user, board, card } = await loadCard(cardId, false);
+  if (!(await canEditBoard(user, board))) {
+    await moveCardAction(cardId, statusId, []);
+    revalidatePath(`/intern/card/${cardId}`);
+    return;
+  }
+  const [target] = await db
+    .select({ id: boardStatuses.id, name: boardStatuses.name })
+    .from(boardStatuses)
+    .where(trashAnd(activeRows.boardStatuses, and(eq(boardStatuses.id, statusId), eq(boardStatuses.boardId, board.id))))
+    .limit(1);
+  if (!target) return;
+  const statusChanged = card.statusId !== statusId;
+  const finalError = statusChanged ? await bookedFinalStatusError(card.id, board, statusId) : null;
+  if (finalError) throw new Error(finalError);
+  // Bei Statuswechsel die Karte ans Ende der Zielspalte setzen (sonst landet
+  // sie nach (position,id) an willkürlicher Stelle) — wie moveCardAction/REST.
+  let newPosition = card.position;
+  if (statusChanged) {
+    const [posRow] = await db
+      .select({ m: max(cards.position) })
+      .from(cards)
+      .where(
+        trashAnd(activeRows.cards, and(
+          eq(cards.boardId, board.id),
+          eq(cards.statusId, statusId),
+          isNull(cards.archivedAt),
+        )),
+      );
+    newPosition = (posRow?.m ?? -1) + 1;
+  }
+  await db
+    .update(cards)
+    // Statuswechsel hebt die „Nachgereicht"-Markierung auf.
+    .set({
+      statusId,
+      updatedAt: new Date(),
+      ...(statusChanged
+        ? {
+            position: newPosition,
+            ...(card.lockedAt ? {} : { resubmittedAt: null }),
+            // Eine archivierte Karte wird durch den Statuswechsel wieder aktiv
+            // (sonst „Phantom"-Karte mit neuem Status, die ausgeblendet bleibt).
+            ...(card.lockedAt ? {} : { archivedAt: null }),
+            doneSince: doneSinceForStatus(
+              effectiveDoneStatusId(board),
+              statusId,
+              card.doneSince,
+            ),
+          }
+        : {}),
+    })
+    .where(eq(cards.id, card.id));
+  if (statusChanged) {
+    const [old] = await db
+      .select({ name: boardStatuses.name })
+      .from(boardStatuses)
+      .where(trashAnd(activeRows.boardStatuses, eq(boardStatuses.id, card.statusId)))
+      .limit(1);
+    await logActivity(
+      card.id,
+      user.id,
+      "status",
+      `${old?.name ?? "?"} → ${target.name}`,
+    );
+
+    await applyStatusTriggerAssignments(card.id, statusId);
+    // Aufgabentracking: nur auf System-/Leihboards den verknüpften Vorgang aus
+    // der Kartenspalte ableiten (wie moveCardAction) — spart auf normalen Boards
+    // die Transaktion/Advisory-Lock/Query.
+    if (board.inventoryBoardId != null) {
+      await syncLoanFromCard(card.id, statusId);
+    }
+  }
+  await maybeArchive(card.id);
+  revalidatePath(`/intern/card/${card.id}`);
+  revalidatePath(`/intern/board/${board.id}`);
+}
+
+export async function uploadAttachmentAction(
+  cardId: number,
+  kind: AttachmentKind,
+  _prev: State,
+  formData: FormData,
+): Promise<State> {
+  const { user, board, card } = await loadCard(cardId);
+  const visible = await visibleFields(board.id);
+  if (!visible.has(CARD_ATTACHMENT_FIELD[kind])) {
+    return { error: "Dieses Feld ist auf dem Board nicht aktiviert." };
+  }
+
+  const file = formData.get("file");
+  if (!(file instanceof File)) return { error: "Keine Datei ausgewählt." };
+  const allowed = kind === "student_card" ? AUSWEIS_MIME : PDF_MIME;
+  const err = validateUpload(file, allowed);
+  if (err) return { error: err };
+
+  const saved = await saveAntragFile(card.id, file);
+  const label =
+    CARD_FIELD_LABELS[
+      CARD_ATTACHMENT_FIELD[kind] as keyof typeof CARD_FIELD_LABELS
+    ];
+
+  // Replaced slot files share the same 30-day recycle bin as manual deletions.
+  try {
+    await db.transaction(async (tx) => {
+      // Alle Datei-Erstellungen derselben Karte serialisieren. Das stellt auch
+      // sicher, dass ein manueller Upload `Anweisung 2.pdf` bei der nächsten
+      // automatischen Nummerierung unmittelbar berücksichtigt wird.
+      await tx
+        .select({ id: cards.id })
+        .from(cards)
+        .where(trashAnd(activeRows.cards, eq(cards.id, card.id)))
+        .for("update");
+      let folderId: number | null = null;
+      if (kind !== "other") {
+        const existing = await tx
+          .select()
+          .from(attachments)
+          .where(trashAnd(activeRows.attachments, and(eq(attachments.cardId, card.id), eq(attachments.kind, kind))));
+        for (const ex of existing) {
+          folderId = ex.folderId;
+          await stageAttachmentTrash(tx, card.id, ex.id, user.id);
+        }
+      }
+      await tx.insert(attachments).values({
+        cardId: card.id,
+        kind,
+        filename: saved.filename,
+        folderId,
+        path: saved.relPath,
+        mime: saved.mime,
+        size: saved.size,
+        uploadedBy: user.id,
+      });
+      await tx.update(cards).set({ updatedAt: new Date() }).where(eq(cards.id, card.id));
+      await tx.insert(cardActivity).values({
+        cardId: card.id,
+        userId: user.id,
+        type: "attachment_added",
+        detail: `Datei hinzugefügt: ${saved.filename} (${label})`,
+      });
+    });
+  } catch (e) {
+    // Transaktion gescheitert → frisch geschriebene Datei wieder entfernen.
+    await deleteStoredFile(saved.relPath);
+    if ((e as { code?: string }).code === "23505") {
+      return {
+        error: "In diesen Slot wird gerade eine Datei hochgeladen. Bitte erneut versuchen.",
+      };
+    }
+    return { error: "Upload fehlgeschlagen. Bitte erneut versuchen." };
+  }
+
+  revalidatePath(`/intern/card/${card.id}`);
+  revalidatePath(`/intern/board/${board.id}/papierkorb`);
+  return { success: "Datei hochgeladen." };
+}
+
+export async function deleteAttachmentAction(
+  cardId: number,
+  attachmentId: number,
+): Promise<void> {
+  if (
+    !Number.isSafeInteger(attachmentId) ||
+    attachmentId < 1 ||
+    attachmentId > 2_147_483_647
+  ) {
+    return;
+  }
+  const { user, board, card } = await loadCard(cardId);
+  const [att] = await db
+    .select()
+    .from(attachments)
+    .where(trashAnd(activeRows.attachments, and(eq(attachments.id, attachmentId), eq(attachments.cardId, card.id))))
+    .limit(1);
+  if (!att) return;
+  const visible = await visibleFields(board.id);
+  if (!isCardAttachmentVisible(att, visible)) return;
+  await db.transaction(async tx => { await stageAttachmentTrash(tx, card.id, att.id, user.id); });
+  revalidatePath(`/intern/board/${board.id}/papierkorb`);
+  revalidatePath(`/intern/card/${card.id}`);
+}
+
+async function removeCard(cardId: number, confirmation: unknown) {
+  const {user,board}=await loadCard(cardId);
+  await moveToTrash(user,"card",cardId,confirmation);
+  revalidatePath(`/intern/board/${board.id}`);
+  revalidatePath(`/intern/board/${board.id}/papierkorb`);
+  revalidatePath(`/intern/card/${cardId}`);
+  return board.id;
+}
+export async function deleteCardAction(cardId: number, confirmation?: unknown): Promise<{error?:string}|void> {
+  let boardId:number;
+  try { boardId=await removeCard(cardId,confirmation); }
+  catch(error){if(error instanceof TrashError)return {error:error.message};throw error;}
+  redirect(`/intern/board/${boardId}`);
+}
+/** A new, autosaved card is retained in the bin when explicitly discarded. */
+export async function discardCardAction(cardId: number, confirmation?: unknown): Promise<{error?:string}|void> {
+  try { await removeCard(cardId,confirmation); }
+  catch(error){if(error instanceof TrashError)return {error:error.message};throw error;}
+}
+
+// ---------------------------------------------------------------------------
+// Kommentare (rein intern)
+// ---------------------------------------------------------------------------
+export async function addCommentAction(
+  cardId: number,
+  _prev: State,
+  formData: FormData,
+): Promise<State> {
+  const { user, card } = await loadCard(cardId);
+  // Mehrzeilig bereinigen wie Notizen: NUL lehnt PostgreSQL ab (500), innere
+  // Umbrüche bleiben erhalten.
+  const body = sanitizeMultiLine(formData.get("body"));
+  if (!body) return { error: "Kommentar darf nicht leer sein." };
+  await db.insert(cardComments).values({
+    cardId: card.id,
+    userId: user.id,
+    body: body.slice(0, 5000),
+  });
+  revalidatePath(`/intern/card/${card.id}`);
+  return { success: "Kommentar hinzugefügt." };
+}
+
+/** Löschen darf der Autor selbst oder ein Board-Verwalter (Eigentümer/Admin). */
+export async function deleteCommentAction(
+  cardId: number,
+  commentId: number,
+): Promise<void> {
+  const { user, board, card } = await loadCard(cardId);
+  // Manipulierte RPC-Argumente dürfen keinen pg-Fehler/500 auslösen
+  // (gleiches Muster wie deleteAttachmentAction).
+  if (!Number.isInteger(commentId)) return;
+  const [c] = await db
+    .select()
+    .from(cardComments)
+    .where(and(eq(cardComments.id, commentId), eq(cardComments.cardId, card.id)))
+    .limit(1);
+  if (!c) return;
+  if (c.userId !== user.id && !(await canManageBoard(user, board))) return;
+  await db.delete(cardComments).where(eq(cardComments.id, c.id));
+  revalidatePath(`/intern/card/${card.id}`);
+}

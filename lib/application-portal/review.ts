@@ -1,0 +1,220 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Leviora Studio
+
+// Interne Bearbeitung eingereichter Anträge (docs/ANTRAGSPORTAL_PLAN.md, Phasen 6–7):
+// genehmigte Beträge je Position, Antragsbescheid (Annahme/Ablehnung) und die
+// Voraussetzungen der Kartensperre.
+import { createHash } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { PDFDocument } from "pdf-lib";
+import { and, eq, inArray, or } from "drizzle-orm";
+import { db } from "@/lib/db";
+import {
+  applicationItems, applicationReplacements, applicationVersions, attachments, cardActivity, cards, decisionHashes, sealCertificates,
+  type Board, type Card, type User,
+} from "@/lib/db/schema";
+import { canAccessBoard, canEditBoard, getBoardById } from "@/lib/authz";
+import { absPath, deleteStoredFile, saveAntragBuffer } from "@/lib/attachments";
+import { activeRows } from "@/lib/trash-visibility";
+import { documentHasSignatures } from "@/lib/pdf-incremental";
+import { getReceiptBranding } from "@/lib/receipt-branding";
+import { renderDecisionPdf } from "@/lib/application-portal/pdf";
+import { cardVersions, currentVersion, decisionFingerprint, itemTotals, versionItems, versionPayload } from "@/lib/application-portal/versions";
+
+type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+type Reader = Pick<typeof db, "select">;
+export class ReviewError extends Error {}
+
+export async function isPortalApplicationPdf(attachmentId: number, reader: Reader = db): Promise<boolean> {
+  const [row] = await reader.select({ id: applicationVersions.id }).from(applicationVersions).where(eq(applicationVersions.pdfAttachmentId, attachmentId)).limit(1);
+  return !!row;
+}
+
+export async function recordDecisionHash(cardId: number, attachmentId: number, bytes: Buffer, writer: Pick<typeof db, "insert"> = db) {
+  await writer.insert(decisionHashes).values({ cardId, attachmentId, sha256: createHash("sha256").update(bytes).digest("hex"), length: bytes.length });
+}
+
+async function decisionAttachment(cardId: number, reader: Reader = db) {
+  const [row] = await reader.select().from(attachments).where(and(eq(attachments.cardId, cardId), eq(attachments.kind, "decision")));
+  return row ?? null;
+}
+
+async function pdfSigned(path: string): Promise<boolean> {
+  try { return documentHasSignatures(await PDFDocument.load(await readFile(absPath(path)), { ignoreEncryption: true, updateMetadata: false })); }
+  catch { return false; }
+}
+
+/** Ist der Bescheid veraltet (andere Entscheidung, Fassung, Beträge oder Hinweis)? */
+export async function decisionStale(card: Pick<Card, "id" | "applicationDecision" | "decisionDataHash" | "applicantNote">, reader: Reader = db): Promise<boolean> {
+  if (!card.applicationDecision || !card.decisionDataHash) return false;
+  const version = await currentVersion(card.id, reader);
+  if (!version) return false;
+  const items = await versionItems(version.id, reader);
+  return decisionFingerprint({ decision: card.applicationDecision, versionId: version.id, items, applicantNote: card.applicantNote }) !== card.decisionDataHash;
+}
+
+export type ReviewData = Awaited<ReturnType<typeof loadReview>>;
+
+/**
+ * Alles, was die Kartenansicht für einen Portal-Antrag braucht. Verknüpfte Ersatzanträge
+ * erscheinen nur, wenn die Person deren Board lesen darf (sie können auf einem anderen
+ * Board liegen).
+ */
+export async function loadReview(user: User, card: Card) {
+  const version = await currentVersion(card.id);
+  if (!version) return null;
+  const items = await versionItems(version.id);
+  const versions = await cardVersions(card.id);
+  const payload = versionPayload(version);
+  const pdfIds = versions.map((row) => row.pdfAttachmentId).filter((id): id is number => id != null);
+  const pdfs = pdfIds.length ? await db.select({ id: attachments.id, filename: attachments.filename, kind: attachments.kind }).from(attachments).where(inArray(attachments.id, pdfIds)) : [];
+  const certificateIds = versions.map((row) => row.sealCertificateId).filter((id): id is number => id != null);
+  const certificates = certificateIds.length ? await db.select({ id: sealCertificates.id, subject: sealCertificates.subject, fingerprint: sealCertificates.fingerprintSha256, compromisedAt: sealCertificates.compromisedAt }).from(sealCertificates).where(inArray(sealCertificates.id, certificateIds)) : [];
+  const sealInfo = (id: number | null) => { const cert = certificates.find((row) => row.id === id); return cert ? { ...cert, compromisedAt: cert.compromisedAt?.toISOString() ?? null } : null; };
+  const decision = await decisionAttachment(card.id);
+  const replacements = await db.select({ oldCardId: applicationReplacements.oldCardId, newCardId: applicationReplacements.newCardId }).from(applicationReplacements)
+    .where(or(eq(applicationReplacements.oldCardId, card.id), eq(applicationReplacements.newCardId, card.id)));
+  const linkedIds = replacements.map((row) => row.oldCardId === card.id ? row.newCardId : row.oldCardId);
+  const linkedRows = linkedIds.length ? await db.select({ id: cards.id, number: cards.number, title: cards.title, boardId: cards.boardId }).from(cards).where(and(activeRows.cards, inArray(cards.id, linkedIds))) : [];
+  const linked: { id: number; number: string | null; title: string }[] = [];
+  for (const row of linkedRows) {
+    const linkedBoard = row.boardId === card.boardId ? true : await getBoardById(row.boardId).then((board) => !!board && canAccessBoard(user, board));
+    if (linkedBoard) linked.push({ id: row.id, number: row.number, title: row.title });
+  }
+  return {
+    version: { id: version.id, number: version.version, submittedAt: version.submittedAt, pdfState: version.pdfState, pdfSha256: version.pdfSha256 },
+    payload, items, totals: itemTotals(items),
+    versions: versions.map((row) => ({ id: row.id, number: row.version, submittedAt: row.submittedAt, supersededAt: row.supersededAt, pdfState: row.pdfState, pdf: pdfs.find((pdf) => pdf.id === row.pdfAttachmentId) ?? null, seal: sealInfo(row.sealCertificateId) })),
+    decision: decision ? { id: decision.id, filename: decision.filename, mime: decision.mime, signed: await pdfSigned(decision.path), stale: await decisionStale(card) } : null,
+    replacedBy: replacements.filter((row) => row.oldCardId === card.id).map((row) => linked.find((entry) => entry.id === row.newCardId)).filter(Boolean),
+    replaces: replacements.filter((row) => row.newCardId === card.id).map((row) => linked.find((entry) => entry.id === row.oldCardId)).filter(Boolean),
+  };
+}
+
+async function editableCard(user: User, cardId: number, tx: Tx): Promise<{ card: Card; board: Board }> {
+  const [card] = await tx.select().from(cards).where(and(activeRows.cards, eq(cards.id, cardId))).for("update");
+  if (!card) throw new ReviewError("Karte nicht gefunden.");
+  const board = await getBoardById(card.boardId);
+  if (!board || !board.isApplicationBoard || !(await canEditBoard(user, board))) throw new ReviewError("Kein Schreibzugriff auf dieses Antragsboard.");
+  if (card.lockedAt) throw new ReviewError("Diese Karte ist dauerhaft gesperrt.");
+  return { card, board };
+}
+
+/** Genehmigten Betrag einer Position der aktuellen Fassung setzen (leer = noch offen). */
+export async function setApprovedAmount(user: User, cardId: number, itemId: number, cents: number | null) {
+  if (cents != null && (!Number.isSafeInteger(cents) || cents < 0 || cents > 100_000_000)) throw new ReviewError("Bitte einen Betrag zwischen 0 € und 1.000.000 € eingeben.");
+  return db.transaction(async (tx) => {
+    await editableCard(user, cardId, tx);
+    const version = await currentVersion(cardId, tx);
+    if (!version) throw new ReviewError("Für diese Karte gibt es keinen Antrag aus dem Antragsportal.");
+    const [item] = await tx.update(applicationItems).set({ approvedCents: cents }).where(and(eq(applicationItems.id, itemId), eq(applicationItems.versionId, version.id))).returning();
+    if (!item) throw new ReviewError("Die Position gehört nicht zur aktuellen Fassung. Bitte neu laden.");
+    await tx.update(cards).set({ updatedAt: new Date() }).where(eq(cards.id, cardId));
+    return itemTotals(await versionItems(version.id, tx));
+  });
+}
+
+/** „Alle beantragten Beträge übernehmen“: leere Felder immer, befüllte nur mit overwrite. */
+export async function fillApprovedAmounts(user: User, cardId: number, overwrite: boolean) {
+  return db.transaction(async (tx) => {
+    const { card } = await editableCard(user, cardId, tx);
+    const version = await currentVersion(cardId, tx);
+    if (!version) throw new ReviewError("Für diese Karte gibt es keinen Antrag aus dem Antragsportal.");
+    const items = await versionItems(version.id, tx);
+    let changed = 0;
+    for (const item of items) {
+      if (item.approvedCents != null && !overwrite) continue;
+      if (item.approvedCents === item.requestedCents) continue;
+      await tx.update(applicationItems).set({ approvedCents: item.requestedCents }).where(eq(applicationItems.id, item.id));
+      changed++;
+    }
+    if (changed) {
+      await tx.update(cards).set({ updatedAt: new Date() }).where(eq(cards.id, card.id));
+      await tx.insert(cardActivity).values({ cardId, userId: user.id, type: "approved_amounts", detail: `Beantragte Beträge als genehmigt übernommen (${changed} Position(en))` });
+    }
+    return { changed };
+  });
+}
+
+export async function markAmendmentSeen(user: User, cardId: number) {
+  const [card] = await db.select().from(cards).where(and(activeRows.cards, eq(cards.id, cardId)));
+  if (!card) throw new ReviewError("Karte nicht gefunden.");
+  const board = await getBoardById(card.boardId);
+  if (!board || !(await canEditBoard(user, board))) throw new ReviewError("Kein Schreibzugriff auf dieses Board.");
+  await db.update(cards).set({ amendmentSeenAt: new Date() }).where(eq(cards.id, cardId));
+}
+
+export function decisionFileName(number: string | null, decision: "approved" | "rejected") {
+  return `${number ? `${number}_` : ""}${decision === "approved" ? "Antragsannahme" : "Antragsablehnung"}.pdf`;
+}
+
+/**
+ * Antragsbescheid erzeugen. Ein vorhandener Bescheid wird nur mit `replace`
+ * ersetzt; die alte Datei wird endgültig gelöscht (sie lässt sich jederzeit neu erzeugen).
+ */
+export async function generateDecision(user: User, cardId: number, decision: "approved" | "rejected", replace: boolean) {
+  if (decision !== "approved" && decision !== "rejected") throw new ReviewError("Ungültige Entscheidung.");
+  if (!Number.isSafeInteger(cardId) || cardId < 1 || cardId > 2147483647) throw new ReviewError("Karte nicht gefunden.");
+  const [preview] = await db.select().from(cards).where(and(activeRows.cards, eq(cards.id, cardId)));
+  if (!preview) throw new ReviewError("Karte nicht gefunden.");
+  // Berechtigung vor dem Rendern: sonst könnten Personen ohne Schreibzugriff Chromium
+  // auslösen und an den Meldungen den Stand fremder Anträge ablesen.
+  const previewBoard = await getBoardById(preview.boardId);
+  if (!previewBoard || !previewBoard.isApplicationBoard || !(await canEditBoard(user, previewBoard))) throw new ReviewError("Kein Schreibzugriff auf dieses Antragsboard.");
+  if (preview.lockedAt) throw new ReviewError("Diese Karte ist dauerhaft gesperrt.");
+  const version = await currentVersion(cardId);
+  if (!version) throw new ReviewError("Für diese Karte gibt es keinen Antrag aus dem Antragsportal.");
+  if (preview.withdrawnAt) throw new ReviewError("Der Antrag wurde zurückgezogen.");
+  const items = await versionItems(version.id);
+  if (decision === "approved" && items.some((item) => item.approvedCents == null)) throw new ReviewError("Bitte zuerst für alle Positionen einen genehmigten Betrag eintragen (0 € = nicht genehmigt).");
+  const payload = versionPayload(version);
+  const decidedAt = new Date();
+  const bytes = Buffer.from(await renderDecisionPdf({
+    decision, number: preview.number, title: preview.title, applicant: payload.applicant.name, decidedAt,
+    items: items.map((item) => ({ position: item.position, annex: item.annex, label: item.label, productName: item.productName, requestedCents: item.requestedCents, approvedCents: item.approvedCents, productUrl: item.productUrl, offers: item.offers, offerReason: item.offerReason })),
+    applicantNote: preview.applicantNote, branding: await getReceiptBranding(payload.locationId != null ? { kind: "location", id: payload.locationId } : undefined),
+  }));
+  const saved = await saveAntragBuffer(cardId, decisionFileName(preview.number, decision), bytes, "application/pdf");
+  let removedPath: string | null = null;
+  try {
+    await db.transaction(async (tx) => {
+      const { card } = await editableCard(user, cardId, tx);
+      if (card.withdrawnAt) throw new ReviewError("Der Antrag wurde zurückgezogen.");
+      const fresh = await currentVersion(cardId, tx);
+      if (!fresh || fresh.id !== version.id) throw new ReviewError("Inzwischen ist eine neue Fassung eingegangen. Bitte neu laden.");
+      const freshItems = await versionItems(version.id, tx);
+      if (freshItems.some((item, index) => item.approvedCents !== items[index]?.approvedCents) || card.applicantNote !== preview.applicantNote) throw new ReviewError("Die genehmigten Beträge oder der Hinweis haben sich gerade geändert. Bitte erneut erzeugen.");
+      const existing = await decisionAttachment(cardId, tx);
+      if (existing && !replace) throw new ReviewError("Es gibt bereits einen Bescheid. Bitte das Ersetzen bestätigen.");
+      if (existing) { await tx.delete(attachments).where(eq(attachments.id, existing.id)); removedPath = existing.path; }
+      const [attachment] = await tx.insert(attachments).values({ cardId, kind: "decision", filename: saved.filename, path: saved.relPath, mime: "application/pdf", size: saved.size, uploadedBy: user.id }).returning({ id: attachments.id });
+      await recordDecisionHash(cardId, attachment.id, bytes, tx);
+      await tx.update(cards).set({ applicationDecision: decision, decidedAt, decidedBy: user.id, decisionDataHash: decisionFingerprint({ decision, versionId: version.id, items: freshItems, applicantNote: card.applicantNote }), updatedAt: decidedAt }).where(eq(cards.id, cardId));
+      await tx.insert(cardActivity).values({ cardId, userId: user.id, type: "decision", detail: existing ? `Antragsbescheid ersetzt: ${decision === "approved" ? "Antragsannahme" : "Antragsablehnung"} (bisheriger Bescheid endgültig gelöscht)` : `Antragsbescheid erzeugt: ${decision === "approved" ? "Antragsannahme" : "Antragsablehnung"}` });
+    });
+  } catch (error) { await deleteStoredFile(saved.relPath); throw error; }
+  if (removedPath) await deleteStoredFile(removedPath);
+}
+
+export type LockGate = { blocking: string[]; unsigned: boolean };
+
+/** Voraussetzungen der Kartensperre für Portal-Anträge (aktueller Bescheid, fertiges PDF). */
+export async function portalLockGate(card: Pick<Card, "id" | "applicationDecision" | "decisionDataHash" | "applicantNote">, reader: Reader = db): Promise<LockGate | null> {
+  const version = await currentVersion(card.id, reader);
+  if (!version) return null;
+  const blocking: string[] = [];
+  if (version.pdfState !== "ready") blocking.push("Das Antrags-PDF wird noch erzeugt. Bitte kurz warten.");
+  const decision = await decisionAttachment(card.id, reader);
+  if (!decision) blocking.push("Bitte zuerst den Antragsbescheid erzeugen (Antrag annehmen oder ablehnen).");
+  else if (await decisionStale(card, reader)) blocking.push("Der Antragsbescheid ist veraltet. Bitte neu erzeugen.");
+  return { blocking, unsigned: !!decision && !(await pdfSigned(decision.path)) };
+}
+
+/** Bei der Sperre: endgültige Prüfsumme des Bescheids festhalten (Prüffunktion). */
+export async function recordFinalDecisionHash(tx: Tx, cardId: number) {
+  const decision = await decisionAttachment(cardId, tx);
+  if (!decision) return;
+  const bytes = await readFile(absPath(decision.path));
+  await recordDecisionHash(cardId, decision.id, bytes, tx);
+}
+

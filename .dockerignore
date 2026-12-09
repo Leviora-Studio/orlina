@@ -1,0 +1,22 @@
+node_modules
+.venv-protocol-pdf
+__pycache__
+.next
+.git
+.idea
+data
+uploads
+pgdata
+*.db
+*.db-journal
+*.sqlite
+*.sqlite3
+.env
+.env*.local
+docker/local-test/.env.local
+npm-debug.log*
+Dockerfile
+.dockerignore
+README.md
+# Markenpaket (Quelle); die App nutzt die Kopien in public/ und app/
+orlina-assets

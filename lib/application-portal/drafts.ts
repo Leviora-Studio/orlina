@@ -1,0 +1,158 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Leviora Studio
+
+// Entwürfe des Antragsassistenten (docs/ANTRAGSPORTAL_PLAN.md, Phase 4). Ein Entwurf
+// ist nur über seinen Entwurfslink erreichbar; gespeichert wird ausschließlich der
+// Hash des Tokens. Jede Änderung verlängert die Aufbewahrung auf 30 Tage.
+import { createHash, randomUUID } from "node:crypto";
+import { copyFile, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import { and, eq, gte, lte, sql } from "drizzle-orm";
+import { db } from "@/lib/db";
+import { applicationDrafts, attachments, cards, type ApplicationDraft, type ApplicationDraftMode } from "@/lib/db/schema";
+import { AUSWEIS_MIME, MAX_UPLOAD_BYTES } from "@/lib/constants";
+import { absPath, displayFileName, resolveMime, validateUpload } from "@/lib/attachments";
+import { clientIpHmac } from "@/lib/client-ip";
+import { deriveKey } from "@/lib/crypto";
+import { generateToken } from "@/lib/token";
+import { activeRows } from "@/lib/trash-visibility";
+import { DRAFT_RETENTION_DAYS, MAX_DRAFTS_PER_DAY, emptyDraft, normalizeDraft, type DraftData } from "@/lib/application-portal/model";
+
+export class DraftError extends Error {}
+
+const CLIENT_KEY = deriveKey("application-draft-client");
+export const hashDraftToken = (token: string) => createHash("sha256").update(`draft:${token}`).digest("hex");
+/** Pseudonyme Client-Kennung (HMAC der IP). Außerhalb eines Requests (Hintergrundjobs, Tests) „local“. */
+export async function draftClientHash(): Promise<string> {
+  try { return await clientIpHmac(CLIENT_KEY); } catch { return "local"; }
+}
+const expiry = (from = new Date()) => new Date(from.getTime() + DRAFT_RETENTION_DAYS * 24 * 60 * 60 * 1000);
+const TOKEN_PATTERN = /^[A-Za-z0-9_-]{20,64}$/;
+
+/** Token aus einem eingefügten Entwurfslink oder dem reinen Token. */
+export function draftTokenFromInput(input: string): string | null {
+  const value = input.trim();
+  const match = value.match(/\/antrag\/entwurf\/([A-Za-z0-9_-]+)/);
+  const token = match ? match[1] : value;
+  return TOKEN_PATTERN.test(token) ? token : null;
+}
+
+async function saveDraftFile(bytes: Buffer, name: string): Promise<string> {
+  const rel = join("drafts", randomUUID(), `${randomUUID()}-${displayFileName(name).replace(/[\\/]/g, "_")}`);
+  const abs = absPath(rel);
+  await mkdir(dirname(abs), { recursive: true });
+  await writeFile(abs, bytes, { flag: "wx" });
+  return rel;
+}
+
+async function removeDraftFile(rel: string | null) {
+  if (!rel || !rel.startsWith("drafts/")) return;
+  await rm(dirname(absPath(rel)), { recursive: true, force: true }).catch(() => undefined);
+}
+
+type PreparedCard = { path: string; name: string; mime: string; size: number; sha256: string };
+async function prepareStudentCard(file: File): Promise<PreparedCard> {
+  const error = validateUpload(file, AUSWEIS_MIME);
+  if (error) throw new DraftError(error);
+  if (file.size > MAX_UPLOAD_BYTES) throw new DraftError("Die Datei ist zu groß.");
+  const bytes = Buffer.from(await file.arrayBuffer());
+  const path = await saveDraftFile(bytes, file.name);
+  return { path, name: displayFileName(file.name), mime: resolveMime(file), size: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex") };
+}
+
+async function insertDraft(input: { mode: ApplicationDraftMode; sourceCardId: number | null; locationId: number | null; data: DraftData; card: PreparedCard | null }): Promise<string> {
+  const clientHash = await draftClientHash();
+  const since = new Date(Date.now() - 24 * 60 * 60 * 1000);
+  const [count] = await db.select({ value: sql<number>`count(*)::int` }).from(applicationDrafts).where(and(eq(applicationDrafts.clientHash, clientHash), gte(applicationDrafts.createdAt, since)));
+  if ((count?.value ?? 0) >= MAX_DRAFTS_PER_DAY) {
+    await removeDraftFile(input.card?.path ?? null);
+    throw new DraftError("Von deinem Netzwerk wurden heute bereits sehr viele Entwürfe angelegt. Bitte versuche es morgen erneut oder setze einen vorhandenen Entwurf fort.");
+  }
+  const token = generateToken();
+  try {
+    await db.insert(applicationDrafts).values({
+      tokenHash: hashDraftToken(token), mode: input.mode, sourceCardId: input.sourceCardId, locationId: input.locationId, data: input.data,
+      studentCardPath: input.card?.path ?? null, studentCardName: input.card?.name ?? null, studentCardMime: input.card?.mime ?? null,
+      studentCardSize: input.card?.size ?? null, studentCardSha256: input.card?.sha256 ?? null, clientHash, expiresAt: expiry(),
+    });
+  } catch (error) { await removeDraftFile(input.card?.path ?? null); throw error; }
+  return token;
+}
+
+/** Neuer Entwurf: entsteht erst mit dem hochgeladenen Studierendenausweis. */
+export async function createDraft(file: File): Promise<string> {
+  const card = await prepareStudentCard(file);
+  return insertDraft({ mode: "new", sourceCardId: null, locationId: null, data: emptyDraft(), card });
+}
+
+export async function loadDraft(token: string): Promise<ApplicationDraft | null> {
+  if (!TOKEN_PATTERN.test(token)) return null;
+  const [draft] = await db.select().from(applicationDrafts).where(eq(applicationDrafts.tokenHash, hashDraftToken(token)));
+  if (!draft || draft.expiresAt.getTime() <= Date.now()) return null;
+  return draft;
+}
+
+export async function requireDraft(token: string): Promise<ApplicationDraft> {
+  const draft = await loadDraft(token);
+  if (!draft) throw new DraftError("Dieser Entwurf existiert nicht mehr. Entwürfe werden 30 Tage nach der letzten Änderung gelöscht.");
+  return draft;
+}
+
+/** Speichert Entwurfsdaten; die Revision verhindert, dass sich zwei Tabs überschreiben. */
+export async function saveDraft(token: string, revision: number, raw: unknown, locationId: number | null): Promise<{ revision: number; data: DraftData }> {
+  const draft = await requireDraft(token);
+  const data = normalizeDraft(raw);
+  if (!data.holderTouched) data.payee.holder = data.applicant.name;
+  const [row] = await db.update(applicationDrafts).set({ data, locationId, revision: sql`${applicationDrafts.revision} + 1`, updatedAt: new Date(), expiresAt: expiry() })
+    .where(and(eq(applicationDrafts.id, draft.id), eq(applicationDrafts.revision, revision))).returning({ revision: applicationDrafts.revision });
+  if (!row) throw new DraftError("Der Entwurf wurde inzwischen in einem anderen Fenster geändert. Bitte lade die Seite neu.");
+  return { revision: row.revision, data };
+}
+
+export async function replaceDraftStudentCard(token: string, file: File): Promise<void> {
+  const draft = await requireDraft(token);
+  const card = await prepareStudentCard(file);
+  const [row] = await db.update(applicationDrafts).set({ studentCardPath: card.path, studentCardName: card.name, studentCardMime: card.mime, studentCardSize: card.size, studentCardSha256: card.sha256, revision: sql`${applicationDrafts.revision} + 1`, updatedAt: new Date(), expiresAt: expiry() })
+    .where(eq(applicationDrafts.id, draft.id)).returning({ id: applicationDrafts.id });
+  if (!row) { await removeDraftFile(card.path); throw new DraftError("Der Entwurf existiert nicht mehr."); }
+  await removeDraftFile(draft.studentCardPath);
+}
+
+export async function draftStudentCardBytes(draft: ApplicationDraft): Promise<Buffer | null> {
+  if (!draft.studentCardPath) return null;
+  try { return await readFile(absPath(draft.studentCardPath)); } catch { return null; }
+}
+
+/** Entwurf nach erfolgreicher Einreichung entfernen (Datei nach dem Commit). */
+export async function deleteDraft(draft: Pick<ApplicationDraft, "id" | "studentCardPath">, options: { keepFile?: boolean } = {}) {
+  await db.delete(applicationDrafts).where(eq(applicationDrafts.id, draft.id));
+  if (!options.keepFile) await removeDraftFile(draft.studentCardPath);
+}
+
+/** Täglicher Wartungslauf: abgelaufene Entwürfe samt Ausweisdatei endgültig löschen. */
+export async function purgeExpiredDrafts(now = new Date()): Promise<number> {
+  const rows = await db.delete(applicationDrafts).where(lte(applicationDrafts.expiresAt, now)).returning({ path: applicationDrafts.studentCardPath });
+  for (const row of rows) await removeDraftFile(row.path);
+  return rows.length;
+}
+
+/**
+ * Vorausgefüllter Entwurf aus der aktuellen Fassung eines Antrags: als neue Fassung
+ * (Änderung) oder als komplett neuer Antrag (Zurückziehen und neu stellen).
+ * Der Studierendenausweis wird als eigene Kopie übernommen.
+ */
+export async function createDraftFromCard(cardId: number, mode: "amendment" | "replacement", data: DraftData, locationId: number | null): Promise<string> {
+  const [card] = await db.select({ id: cards.id }).from(cards).where(and(activeRows.cards, eq(cards.id, cardId)));
+  if (!card) throw new DraftError("Antrag nicht gefunden.");
+  const [studentCard] = await db.select().from(attachments).where(and(eq(attachments.cardId, cardId), eq(attachments.kind, "student_card")));
+  let prepared: PreparedCard | null = null;
+  if (studentCard) {
+    const rel = join("drafts", randomUUID(), `${randomUUID()}-${studentCard.filename.replace(/[\\/]/g, "_")}`);
+    await mkdir(dirname(absPath(rel)), { recursive: true });
+    await copyFile(absPath(studentCard.path), absPath(rel));
+    const bytes = await readFile(absPath(rel));
+    prepared = { path: rel, name: studentCard.filename, mime: studentCard.mime, size: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex") };
+  }
+  return insertDraft({ mode, sourceCardId: cardId, locationId, data: { ...data, invoiceChosen: true, receiptConfirmed: true }, card: prepared });
+}
+
