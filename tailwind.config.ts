@@ -4,94 +4,103 @@
 import type { Config } from "tailwindcss";
 
 /**
- * Design-Tokens gemäß DESIGN.md §3. Die Rohpaletten (neutral, brand, success,
- * warning, danger, locked) sind die einzige Farbquelle; semantische Namen
- * (surface, sunken, text-primary …) zeigen auf CSS-Variablen in globals.css.
+ * Orlina Studio — Warm Architectural Paper + Executive Ink Design System.
  *
- * Übergang: Die bisher verwendeten Tailwind-Paletten slate/green/emerald/
- * amber/red/blue werden auf die Orlina-Paletten abgebildet, damit noch nicht
- * migrierter Code sofort im neuen Farbsystem erscheint (DESIGN.md §11.2).
+ * Warme Naturstein-/Papier-Neutrals, tiefes Orlina-Executive-Navy als
+ * Navigationsanker, leuchtendes Royal Cobalt als Aktionsfarbe und harmonisierte
+ * redaktionelle Semantiktöne (Waldgrün, Ocker, Terrakotta-Karmin).
+ *
+ * Übergangs-Aliase (slate/green/emerald/amber/red/blue) bilden bestehenden Code
+ * direkt auf das neue System ab.
  */
 const neutral = {
-  // Tailwind-Slate wie vor dem Redesign (kühles, leicht bläuliches Grau);
-  // 25 und 150 sind Zwischenstufen.
   0: "#ffffff",
-  25: "#fbfcfe",
-  50: "#f8fafc",
-  100: "#f1f5f9",
-  150: "#e9eef5",
-  200: "#e2e8f0",
-  300: "#cbd5e1",
-  400: "#94a3b8",
-  500: "#64748b",
-  600: "#475569",
-  700: "#334155",
-  800: "#1e293b",
-  900: "#0f172a",
-  950: "#020617",
+  25: "#fdfcfa",
+  50: "#f5f2eb",
+  100: "#ece7dd",
+  150: "#e3ddd0",
+  200: "#d9d2c5",
+  300: "#c5bcb0",
+  400: "#9b9285",
+  500: "#665f55",
+  600: "#4f4940",
+  700: "#37322c",
+  800: "#24201b",
+  900: "#171411",
+  950: "#0d0b09",
 };
 
-// Orlina-Blau: aus den Markenfarben abgeleitet (DESIGN.md §3.1). 600 = „Claim Royal“
-// #2858C4 als Aktionsfarbe, 800 = „Royal Indigo“ #1D3580, 950 = „Brand Navy“ #0B1D3A.
 const brand = {
-  50: "#eef3fc",
-  100: "#dce6f9",
-  200: "#bdd0f3",
-  300: "#8eaee8",
-  400: "#5c87dc",
-  500: "#3a6ad3",
-  600: "#2858c4",
-  700: "#2147a3",
-  800: "#1d3580",
-  900: "#142a5e",
-  950: "#0b1d3a",
+  50: "#eef4ff",
+  100: "#dbe8fe",
+  200: "#bbd3fd",
+  300: "#8bb4fa",
+  400: "#568bf5",
+  500: "#336ae6",
+  600: "#204ec4",
+  700: "#193da0",
+  800: "#162f7a",
+  900: "#112257",
+  950: "#0a1636",
 };
 
 const success = {
-  50: "#ecfdf5",
-  100: "#d1fae5",
-  200: "#a7f3d0",
-  300: "#6ee7b7",
-  400: "#34d399",
-  500: "#10b981",
-  600: "#059669",
-  700: "#047857",
-  800: "#065f46",
-  900: "#064e3b",
-  950: "#022c22",
+  50: "#edf8f3",
+  100: "#d4f0e3",
+  200: "#a8e0c7",
+  300: "#6fc9a4",
+  400: "#36ad80",
+  500: "#179266",
+  600: "#0e7c56",
+  700: "#0b6345",
+  800: "#0b4f38",
+  900: "#09412f",
+  950: "#04241a",
 };
 
 const warning = {
-  50: "#fffbeb",
-  100: "#fef3c7",
-  200: "#fde68a",
-  300: "#fcd34d",
-  400: "#fbbf24",
-  500: "#f59e0b",
-  600: "#d97706",
-  700: "#b45309",
-  800: "#92400e",
-  900: "#78350f",
-  950: "#451a03",
+  50: "#fef9ec",
+  100: "#fdefcd",
+  200: "#fadc95",
+  300: "#f5c259",
+  400: "#efa62c",
+  500: "#df8a12",
+  600: "#c26f0a",
+  700: "#9b540a",
+  800: "#7e430f",
+  900: "#683710",
+  950: "#3b1b05",
 };
 
 const danger = {
-  50: "#fef2f2",
-  100: "#fee2e2",
-  200: "#fecaca",
-  300: "#fca5a5",
-  400: "#f87171",
-  500: "#ef4444",
-  600: "#dc2626",
-  700: "#b91c1c",
-  800: "#991b1b",
-  900: "#7f1d1d",
-  950: "#450a0a",
+  50: "#fef3f2",
+  100: "#fde3e1",
+  200: "#fccac7",
+  300: "#f8a49f",
+  400: "#f07069",
+  500: "#e04840",
+  600: "#c8322b",
+  700: "#a4231d",
+  800: "#87201b",
+  900: "#701f1b",
+  950: "#3d0d0b",
 };
 
-// Dauerhaft gesperrt erscheint wie vor dem Redesign grün (bestätigt,
-// eingefroren); das Schloss-Icon unterscheidet es von Erfolgsmeldungen.
+// Dauerhaft gesperrt bleibt in Waldgrün (bestätigt, eingefroren) mit Schloss-Icon.
 const locked = success;
+
+// Tiefes Executive Navy für Navigationsleiste, Login-Fassade und dunkle Akzente.
+const chrome = {
+  bg: "var(--chrome-bg)",
+  deep: "var(--chrome-bg-deep)",
+  elevated: "var(--chrome-bg-elevated)",
+  hover: "var(--chrome-hover)",
+  active: "var(--chrome-active)",
+  border: "var(--chrome-border)",
+  text: "var(--chrome-text)",
+  muted: "var(--chrome-text-muted)",
+  accent: "var(--chrome-accent)",
+};
 
 const config: Config = {
   content: [
@@ -108,7 +117,8 @@ const config: Config = {
         warning,
         danger,
         locked,
-        // Übergangs-Aliase für Bestandscode (später durch Tokens ersetzt).
+        chrome,
+        // Übergangs-Aliase für Bestandscode.
         slate: neutral,
         green: success,
         emerald: success,
@@ -150,15 +160,15 @@ const config: Config = {
         mono: ["var(--font-mono)"],
       },
       fontSize: {
-        "2xs": ["0.6875rem", { lineHeight: "0.875rem", letterSpacing: "0.02em" }],
-        xs: ["0.75rem", { lineHeight: "1rem" }],
-        small: ["0.8125rem", { lineHeight: "1.125rem" }],
-        sm: ["0.875rem", { lineHeight: "1.375rem" }],
-        base: ["1rem", { lineHeight: "1.5rem" }],
-        lg: ["1.125rem", { lineHeight: "1.625rem", letterSpacing: "-0.01em" }],
-        xl: ["1.25rem", { lineHeight: "1.75rem", letterSpacing: "-0.01em" }],
-        "2xl": ["1.5rem", { lineHeight: "2rem", letterSpacing: "-0.015em" }],
-        "3xl": ["1.875rem", { lineHeight: "2.25rem", letterSpacing: "-0.02em" }],
+        "2xs": ["0.6875rem", { lineHeight: "0.9375rem", letterSpacing: "0.02em" }],
+        xs: ["0.75rem", { lineHeight: "1.05rem" }],
+        small: ["0.8125rem", { lineHeight: "1.1875rem" }],
+        sm: ["0.875rem", { lineHeight: "1.4rem" }],
+        base: ["1rem", { lineHeight: "1.55rem" }],
+        lg: ["1.125rem", { lineHeight: "1.625rem", letterSpacing: "-0.014em" }],
+        xl: ["1.25rem", { lineHeight: "1.75rem", letterSpacing: "-0.018em" }],
+        "2xl": ["1.625rem", { lineHeight: "2.05rem", letterSpacing: "-0.025em" }],
+        "3xl": ["2rem", { lineHeight: "2.35rem", letterSpacing: "-0.03em" }],
       },
       boxShadow: {
         xs: "var(--shadow-xs)",
@@ -171,9 +181,9 @@ const config: Config = {
         "focus-danger": "var(--focus-ring-danger)",
       },
       transitionDuration: {
-        fast: "120ms",
-        base: "180ms",
-        slow: "260ms",
+        fast: "130ms",
+        base: "200ms",
+        slow: "280ms",
       },
       transitionTimingFunction: {
         out: "cubic-bezier(0.16, 1, 0.3, 1)",
@@ -182,7 +192,7 @@ const config: Config = {
       keyframes: {
         "fade-in": { from: { opacity: "0" }, to: { opacity: "1" } },
         "dialog-in": {
-          from: { opacity: "0", transform: "translateY(8px) scale(0.98)" },
+          from: { opacity: "0", transform: "translateY(10px) scale(0.975)" },
           to: { opacity: "1", transform: "translateY(0) scale(1)" },
         },
         "sheet-in": { from: { transform: "translateY(100%)" }, to: { transform: "translateY(0)" } },
@@ -193,14 +203,14 @@ const config: Config = {
         "rise-in": { from: { opacity: "0", transform: "translateY(12px)" }, to: { opacity: "1", transform: "translateY(0)" } },
         "skeleton-pulse": { "0%, 100%": { opacity: "1" }, "50%": { opacity: "0.55" } },
         "ring-fade": {
-          from: { boxShadow: "0 0 0 3px rgba(143, 184, 251, 0.9)" },
-          to: { boxShadow: "0 0 0 3px rgba(143, 184, 251, 0)" },
+          from: { boxShadow: "0 0 0 3px rgba(86, 139, 245, 0.75)" },
+          to: { boxShadow: "0 0 0 3px rgba(86, 139, 245, 0)" },
         },
       },
       animation: {
         "fade-in": "fade-in 180ms cubic-bezier(0.16, 1, 0.3, 1)",
         "dialog-in": "dialog-in 260ms cubic-bezier(0.16, 1, 0.3, 1)",
-        "sheet-in": "sheet-in 260ms cubic-bezier(0.16, 1, 0.3, 1)",
+        "sheet-in": "sheet-in 280ms cubic-bezier(0.16, 1, 0.3, 1)",
         "pop-in": "pop-in 180ms cubic-bezier(0.16, 1, 0.3, 1)",
         "rise-in": "rise-in 260ms cubic-bezier(0.16, 1, 0.3, 1)",
         "skeleton-pulse": "skeleton-pulse 1.4s ease-in-out infinite",
@@ -208,10 +218,10 @@ const config: Config = {
       },
       maxWidth: {
         form: "40rem",
-        public: "45rem",
-        settings: "64rem",
-        detail: "72rem",
-        wide: "90rem",
+        public: "46rem",
+        settings: "66rem",
+        detail: "74rem",
+        wide: "92rem",
       },
       zIndex: {
         topbar: "30",

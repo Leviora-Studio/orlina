@@ -15,7 +15,7 @@ export function MobileSearchButton() {
       onClick={() => window.dispatchEvent(new Event(OPEN_SEARCH_EVENT))}
       aria-label="Suchen"
       title="Suchen"
-      className="flex h-10 w-10 items-center justify-center rounded-md text-secondary hover:bg-neutral-100 hover:text-primary focus-visible:shadow-focus focus-visible:outline-none"
+      className="flex h-10 w-10 items-center justify-center rounded-lg text-[#CBD6EA] transition-colors duration-fast hover:bg-white/10 hover:text-white focus-visible:shadow-focus focus-visible:outline-none"
     >
       <Icon icon={Search} size={20} />
     </button>

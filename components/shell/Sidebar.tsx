@@ -20,10 +20,9 @@ const WIDE = "(min-width: 1280px)";
 type Tip = { text: string; top: number };
 
 /**
- * Desktop navigation (md+), DESIGN.md §4.1: a sticky sidebar with logo, quick
- * search, the grouped areas and the account menu. It collapses to a 56 px icon
- * rail with tooltips; the choice is kept in a cookie so the server renders the
- * right width. Labels stay in the accessibility tree in both states.
+ * Executive-Navy-Seitenleiste (md+): fester dunkler Navigationsanker, der die
+ * warme Papier-Arbeitsfläche rahmt. Klappt auf eine 60-px-Icon-Leiste mit
+ * Tooltips ein; die Wahl bleibt im Cookie gespeichert.
  */
 export function Sidebar({
   context,
@@ -55,7 +54,6 @@ export function Sidebar({
 
   function showTip(target: EventTarget | null, keyboard = false) {
     const element = target instanceof Element ? target.closest<HTMLElement>("[data-sidebar-tip]") : null;
-    // No tooltip while the element's own menu is open, or for pointer-focus.
     if (!element || !collapsedNow() || element.getAttribute("aria-expanded") === "true" || (keyboard && !element.matches(":focus-visible"))) return setTip(null);
     const rect = element.getBoundingClientRect();
     setTip({ text: element.dataset.sidebarTip ?? "", top: rect.top + rect.height / 2 });
@@ -64,44 +62,44 @@ export function Sidebar({
   return (
     <aside
       data-sidebar={mode}
-      className="app-sidebar sticky top-0 z-sidebar hidden h-screen shrink-0 flex-col overflow-hidden border-r border-subtle bg-surface md:flex"
+      className="app-sidebar bg-executive-navy sticky top-0 z-sidebar hidden h-screen shrink-0 flex-col overflow-hidden border-r border-white/10 text-chrome-text shadow-[2px_0_16px_rgba(9,18,36,0.12)] md:flex"
       onPointerOver={(event) => showTip(event.target)}
       onPointerLeave={() => setTip(null)}
       onPointerDown={() => setTip(null)}
       onFocus={(event) => showTip(event.target, true)}
       onBlur={() => setTip(null)}
     >
-      <div className="flex h-14 shrink-0 items-center px-2">
+      <div className="flex h-16 shrink-0 items-center px-2.5">
         <Link
           href="/intern"
           data-sidebar-tip="Orlina"
-          className="flex h-10 min-w-0 items-center gap-1.5 rounded-md px-1 focus-visible:shadow-focus focus-visible:outline-none"
+          className="flex h-10 min-w-0 items-center gap-2 rounded-lg px-1 transition-opacity duration-fast hover:opacity-95 focus-visible:shadow-focus focus-visible:outline-none"
         >
           {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img src="/brand/orlina-mark.svg" alt="" className="h-8 w-8 shrink-0" />
+          <img src="/brand/orlina-mark-dark.svg" alt="" className="h-8 w-8 shrink-0" />
           {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img src="/brand/orlina-wordmark.svg" alt="Orlina" className="sb-label h-[26px] w-auto" />
+          <img src="/brand/orlina-wordmark-dark.svg" alt="Orlina" className="sb-label h-[24px] w-auto" />
         </Link>
       </div>
 
-      <div className="shrink-0 px-2 pb-2">{search}</div>
+      <div className="shrink-0 px-2.5 pb-3">{search}</div>
 
-      <nav aria-label="Hauptnavigation" className="scrollbar-none min-h-0 flex-1 overflow-y-auto overflow-x-hidden px-2 pb-3">
+      <nav aria-label="Hauptnavigation" className="scrollbar-none min-h-0 flex-1 overflow-y-auto overflow-x-hidden px-2.5 pb-4">
         {navGroups(context).map((group, index) => (
-          <div key={group.label ?? "start"} className={index ? "mt-3" : undefined}>
+          <div key={group.label ?? "start"} className={index ? "mt-4" : undefined}>
             {group.label && (
               <>
-                <div className="sb-expanded-only truncate px-2.5 pb-1 text-xs font-medium text-muted">{group.label}</div>
-                <div className="sb-collapsed-only mx-2.5 mb-3 h-px bg-neutral-150" aria-hidden />
+                <div className="sb-expanded-only truncate px-2.5 pb-1.5 text-2xs font-semibold uppercase tracking-[0.08em] text-[#839AC0]">
+                  {group.label}
+                </div>
+                <div className="sb-collapsed-only mx-2.5 mb-3 h-px bg-white/10" aria-hidden />
               </>
             )}
-            <ul>
+            <ul className="space-y-0.5">
               {group.items.map((item) => {
                 const active = isNavActive(item.key, pathname);
                 return (
                   <li key={item.key}>
-                    {/* The link covers the full row incl. the 1 px spacing above and below, so the
-                        cursor never crosses a non-clickable gap between entries (no arrow/hand flicker). */}
                     <Link
                       href={item.href}
                       aria-current={active ? "page" : undefined}
@@ -110,11 +108,26 @@ export function Sidebar({
                     >
                       <span
                         className={clsx(
-                          "flex h-9 items-center gap-3 whitespace-nowrap rounded-md px-[11px] text-sm font-medium transition-colors duration-fast group-focus-visible:shadow-focus",
-                          active ? "bg-selected text-brand-700" : "text-neutral-700 group-hover:bg-neutral-100 group-hover:text-primary",
+                          "relative flex h-9 items-center gap-3 whitespace-nowrap rounded-lg px-[11px] text-sm transition-[color,background-color] duration-fast group-focus-visible:shadow-focus",
+                          active
+                            ? "bg-chrome-active font-semibold text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]"
+                            : "font-medium text-[#CBD6EA] group-hover:bg-chrome-hover group-hover:text-white",
                         )}
                       >
-                        <NavIcon navKey={item.key} size={18} className={active ? "text-brand-600" : "text-muted"} />
+                        {active && (
+                          <span
+                            className="absolute bottom-1.5 left-0 top-1.5 w-[3px] rounded-r-full bg-[#7DB4FF]"
+                            aria-hidden
+                          />
+                        )}
+                        <NavIcon
+                          navKey={item.key}
+                          size={18}
+                          className={clsx(
+                            "transition-colors duration-fast",
+                            active ? "text-[#7DB4FF]" : "text-[#839AC0] group-hover:text-[#CBD6EA]",
+                          )}
+                        />
                         <span className="sb-label truncate">{item.label}</span>
                       </span>
                     </Link>
@@ -126,19 +139,19 @@ export function Sidebar({
         ))}
       </nav>
 
-      <div className="shrink-0 border-t border-subtle p-2">
+      <div className="shrink-0 space-y-1 border-t border-white/10 bg-black/15 p-2.5">
         <button
           type="button"
           onClick={toggle}
           data-sidebar-tip="Seitenleiste ausklappen"
-          className="flex h-9 w-full items-center gap-3 whitespace-nowrap rounded-md px-[11px] text-sm font-medium text-secondary transition-colors duration-fast hover:bg-neutral-100 hover:text-primary focus-visible:shadow-focus focus-visible:outline-none"
+          className="flex h-9 w-full items-center gap-3 whitespace-nowrap rounded-lg px-[11px] text-sm font-medium text-[#9DB0D1] transition-colors duration-fast hover:bg-chrome-hover hover:text-white focus-visible:shadow-focus focus-visible:outline-none"
         >
           <span className="sb-collapsed-only flex items-center">
-            <Icon icon={PanelLeftOpen} size={18} className="text-muted" />
+            <Icon icon={PanelLeftOpen} size={18} className="text-[#839AC0]" />
             <span className="sr-only">Seitenleiste ausklappen</span>
           </span>
           <span className="sb-expanded-only flex min-w-0 items-center gap-3">
-            <Icon icon={PanelLeftClose} size={18} className="text-muted" />
+            <Icon icon={PanelLeftClose} size={18} className="text-[#839AC0]" />
             <span className="truncate">Einklappen</span>
           </span>
         </button>
@@ -148,7 +161,7 @@ export function Sidebar({
       {tip && (
         <div
           role="tooltip"
-          className="pointer-events-none fixed left-[calc(3.5rem+0.375rem)] z-popover -translate-y-1/2 whitespace-nowrap rounded-md bg-neutral-900 px-2 py-1 text-xs font-medium text-white shadow-lg"
+          className="pointer-events-none fixed left-[calc(3.75rem+0.5rem)] z-popover -translate-y-1/2 whitespace-nowrap rounded-lg border border-white/15 bg-[#091224] px-2.5 py-1.5 text-xs font-medium text-white shadow-lg"
           style={{ top: tip.top }}
         >
           {tip.text}
@@ -202,11 +215,14 @@ function AccountMenu({
     if (open) return setPosition(null);
     const rect = buttonRef.current?.getBoundingClientRect();
     if (!rect) return;
-    // Rail: open to the right of the avatar; expanded: open above the button.
-    setPosition(collapsedNow() ? { left: rect.right + 8, bottom: window.innerHeight - rect.bottom } : { left: rect.left, bottom: window.innerHeight - rect.top + 6 });
+    setPosition(
+      collapsedNow()
+        ? { left: rect.right + 10, bottom: window.innerHeight - rect.bottom }
+        : { left: rect.left, bottom: window.innerHeight - rect.top + 8 },
+    );
   }
 
-  const item = "flex h-9 items-center gap-2.5 rounded-md px-2.5 text-sm";
+  const item = "flex h-9 items-center gap-2.5 rounded-lg px-2.5 text-sm transition-colors duration-fast";
   return (
     <>
       <button
@@ -217,29 +233,29 @@ function AccountMenu({
         aria-haspopup="menu"
         aria-label={`Konto: ${displayName}`}
         data-sidebar-tip={displayName}
-        className="flex h-10 w-full items-center gap-2.5 whitespace-nowrap rounded-md px-1.5 text-left text-sm font-medium text-neutral-700 transition-colors duration-fast hover:bg-neutral-100 hover:text-primary focus-visible:shadow-focus focus-visible:outline-none"
+        className="flex h-10 w-full items-center gap-2.5 whitespace-nowrap rounded-lg bg-white/[0.04] px-1.5 text-left text-sm font-medium text-[#E8EFFB] transition-colors duration-fast hover:bg-white/[0.1] hover:text-white focus-visible:shadow-focus focus-visible:outline-none"
       >
-        <Avatar username={displayName} src={avatarSrc} size={28} />
+        <Avatar username={displayName} src={avatarSrc} size={28} className="ring-1 ring-white/20" />
         <span className="sb-expanded-only min-w-0 flex-1 truncate">{displayName}</span>
-        <Icon icon={ChevronsUpDown} size={14} className="sb-expanded-only text-muted" />
+        <Icon icon={ChevronsUpDown} size={14} className="sb-expanded-only text-[#839AC0]" />
       </button>
       {position && (
         <div
           ref={menuRef}
           role="menu"
-          className="fixed z-popover w-56 animate-fade-in rounded-xl border border-subtle bg-surface p-1 shadow-lg"
+          className="fixed z-popover w-56 animate-pop-in rounded-xl border border-subtle bg-surface p-1.5 text-primary shadow-xl"
           style={{ left: position.left, bottom: position.bottom }}
         >
-          <div className="truncate px-2.5 pb-1.5 pt-1 text-xs text-muted">{displayName}</div>
-          <Link role="menuitem" href="/intern/konto" className={`${item} text-primary hover:bg-neutral-100`}>
+          <div className="truncate px-2.5 pb-1.5 pt-1 text-xs font-medium text-muted">{displayName}</div>
+          <Link role="menuitem" href="/intern/konto" className={`${item} text-primary hover:bg-neutral-50`}>
             <Icon icon={UserRound} className="text-muted" />
             Mein Konto
           </Link>
-          <Link role="menuitem" href="/intern/konto/verbindungen" className={`${item} text-primary hover:bg-neutral-100`}>
+          <Link role="menuitem" href="/intern/konto/verbindungen" className={`${item} text-primary hover:bg-neutral-50`}>
             <Icon icon={Plug} className="text-muted" />
             Verbindungen
           </Link>
-          <div className="my-1 h-px bg-neutral-150" />
+          <div className="my-1.5 h-px bg-neutral-150" />
           <form action={logoutAction}>
             <button role="menuitem" type="submit" className={`${item} w-full text-left text-danger-700 hover:bg-danger-50`}>
               <Icon icon={LogOut} />

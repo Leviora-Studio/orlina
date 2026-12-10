@@ -8,6 +8,7 @@ import { ChevronRight, TriangleAlert } from "lucide-react";
 import { Fragment, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import type { InventoryItemView } from "@/lib/inventory-items";
+import { segmentClass, segmentedGroupClass } from "@/components/ui/Segmented";
 import { Select } from "@/components/Select";
 import { AvailabilityBadge } from "./AvailabilityBadge";
 import {
@@ -159,7 +160,7 @@ export function InventoryBoardView({
   return (
     <div className="space-y-4">
       {/* Filterleiste */}
-      <div data-live-refresh-filter className="flex flex-wrap items-center gap-2">
+      <div data-live-refresh-filter className="card flex flex-wrap items-center gap-2.5 p-3.5">
         <input
           value={query}
           onChange={(e) => setQuery(e.target.value)}
@@ -198,26 +199,20 @@ export function InventoryBoardView({
         )}
         <div className="ml-auto flex items-center gap-2">
           {hasGroups && (
-            <div className="flex overflow-hidden rounded-md border border-slate-300">
+            <div className={segmentedGroupClass} role="group" aria-label="Darstellung">
               <button
                 type="button"
+                aria-pressed={grouped}
                 onClick={() => setGrouped(true)}
-                className={`px-3 py-1.5 text-sm ${
-                  grouped
-                    ? "bg-brand-50 font-medium text-brand-700"
-                    : "bg-white text-slate-600 hover:bg-slate-50"
-                }`}
+                className={segmentClass(grouped)}
               >
                 Nach Obergruppe
               </button>
               <button
                 type="button"
+                aria-pressed={!grouped}
                 onClick={() => setGrouped(false)}
-                className={`border-l border-slate-300 px-3 py-1.5 text-sm ${
-                  grouped
-                    ? "bg-white text-slate-600 hover:bg-slate-50"
-                    : "bg-brand-50 font-medium text-brand-700"
-                }`}
+                className={segmentClass(!grouped)}
               >
                 Liste
               </button>

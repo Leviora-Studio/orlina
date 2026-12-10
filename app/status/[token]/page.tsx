@@ -63,15 +63,15 @@ export default async function StatusPage({
           Antrag nicht wieder (kein Mailversand). Deshalb ganz oben. */}
       <StatusLinkBox link={link} pdfHref={`/status/${token}/pdf`} />
 
-      <h1 className="mt-8 text-2xl font-bold text-primary">Status deines Antrags</h1>
+      <h1 className="mt-8 text-2xl font-bold tracking-tight text-primary">Status deines Antrags</h1>
 
-      <div className="card mt-6 space-y-4 p-6">
+      <div className="card mt-5 space-y-4 p-6">
         {antrag.number && (
           <div>
             <div className="text-xs font-medium text-muted">
               Antragsnummer
             </div>
-            <div className="tabular-nums text-lg font-medium text-primary">
+            <div className="mt-0.5 inline-flex items-center rounded-md bg-brand-50 px-2 py-0.5 tabular-nums text-base font-semibold text-brand-800 ring-1 ring-inset ring-brand-200/80">
               {antrag.number}
             </div>
           </div>

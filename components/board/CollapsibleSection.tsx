@@ -43,31 +43,33 @@ export function CollapsibleSection({
       data-settings-section={title}
       data-settings-group={group}
       data-settings-hint={hint != null ? String(hint) : undefined}
-      className={`collapsible card scroll-mt-20 md:scroll-mt-6 ${tone === "danger" ? "border-danger-200" : ""} ${className ?? ""}`}
+      className={`collapsible card scroll-mt-20 transition-[border-color,box-shadow] duration-fast open:border-strong md:scroll-mt-6 ${tone === "danger" ? "border-danger-200 open:border-danger-300" : ""} ${className ?? ""}`}
       {...(defaultOpen ? { open: true } : {})}
     >
       {/* Padding liegt auf dem summary → die ganze (eingeklappte) Box ist klickbar. */}
-      <summary className="flex cursor-pointer select-none items-center justify-between gap-3 rounded-lg px-5 py-4 transition-colors duration-fast hover:bg-surface-hover focus-visible:shadow-focus focus-visible:outline-none">
+      <summary className="group flex cursor-pointer select-none items-center justify-between gap-3 rounded-xl px-5 py-4 transition-colors duration-fast hover:bg-surface-hover focus-visible:shadow-focus focus-visible:outline-none">
         <span className="min-w-0">
           <span className={`block text-base font-semibold ${tone === "danger" ? "text-danger-800" : "text-primary"}`}>{title}</span>
           {description && <span className="mt-0.5 block text-small font-normal text-muted">{description}</span>}
         </span>
         <span className="flex shrink-0 items-center gap-3">
           {status}
-          <svg
-            className="chev h-5 w-5 shrink-0 text-muted transition-transform duration-base"
-            viewBox="0 0 20 20"
-            fill="none"
-            aria-hidden
-          >
-            <path
-              d="M6 8l4 4 4-4"
-              stroke="currentColor"
-              strokeWidth="1.75"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            />
-          </svg>
+          <span className="flex h-7 w-7 items-center justify-center rounded-full bg-neutral-50 text-muted ring-1 ring-inset ring-subtle transition-colors duration-fast group-hover:bg-neutral-100 group-hover:text-primary">
+            <svg
+              className="chev h-4 w-4 shrink-0 transition-transform duration-base"
+              viewBox="0 0 20 20"
+              fill="none"
+              aria-hidden
+            >
+              <path
+                d="M6 8l4 4 4-4"
+                stroke="currentColor"
+                strokeWidth="1.75"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+            </svg>
+          </span>
         </span>
       </summary>
       <div className={`border-t border-subtle px-5 pb-5 pt-4 ${contentClassName ?? ""}`}>{children}</div>

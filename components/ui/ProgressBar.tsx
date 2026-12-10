@@ -18,11 +18,11 @@ export function ProgressBar({ value, max, marker, className, label }: { value: n
       aria-valuemin={0}
       aria-valuemax={Math.max(max, 0)}
       aria-valuenow={Math.max(value, 0)}
-      className={clsx("relative h-2 w-full overflow-hidden rounded-full bg-neutral-100", className)}
+      className={clsx("relative h-2.5 w-full overflow-hidden rounded-full bg-sunken", className)}
     >
       <div className={clsx("h-full rounded-full transition-[width] duration-slow ease-out", color)} style={{ width: `${width}%` }} />
       {marker != null && marker >= 0 && marker <= 1 && (
-        <span className="absolute top-1/2 h-3 w-0.5 -translate-y-1/2 rounded-full bg-neutral-900/60" style={{ left: `${marker * 100}%` }} title={`Zeitanteil ${Math.round(marker * 100)} %`} />
+        <span className="absolute top-1/2 h-3.5 w-0.5 -translate-y-1/2 rounded-full bg-chrome-bg/75" style={{ left: `${marker * 100}%` }} title={`Zeitanteil ${Math.round(marker * 100)} %`} />
       )}
     </div>
   );

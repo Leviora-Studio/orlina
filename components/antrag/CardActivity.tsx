@@ -10,7 +10,7 @@ type Activity = { id: number; type: string; detail: string | null; createdAt: Da
 function PlanningSnapshot({ lines, label }: { lines: string[]; label: string }) {
   return <div className="min-w-0 space-y-2">
     <h4 className="text-xs font-medium text-muted">{label}</h4>
-    {lines.length ? <ol className="space-y-2">{lines.map((line,index)=><li key={index} className="break-words rounded-lg border border-subtle bg-white p-3 text-sm leading-relaxed text-secondary">{line.split(" · ").map((part,i)=><span key={i} className={`block ${i===0?"font-medium text-primary":"text-muted"}`}>{part}</span>)}</li>)}</ol> : <p className="rounded-lg border border-dashed border-subtle p-3 text-sm text-muted">Keine Einplanung</p>}
+    {lines.length ? <ol className="space-y-2">{lines.map((line,index)=><li key={index} className="break-words rounded-xl border border-subtle bg-surface p-3 text-sm leading-relaxed text-secondary">{line.split(" · ").map((part,i)=><span key={i} className={`block ${i===0?"font-medium text-primary":"text-muted"}`}>{part}</span>)}</li>)}</ol> : <p className="rounded-xl border border-dashed border-subtle p-3 text-sm text-muted">Keine Einplanung</p>}
   </div>;
 }
 

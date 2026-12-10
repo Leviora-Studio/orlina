@@ -69,7 +69,7 @@ export function AdminTabs() {
   const pathname = usePathname() ?? "";
   const isActive = (item: { href: string; exact?: boolean }) => (item.exact ? pathname === item.href : pathname.startsWith(item.href));
   return (
-    <nav aria-label="Admin-Bereiche" className="lg:sticky lg:top-6">
+    <nav aria-label="Admin-Bereiche" className="lg:sticky lg:top-7">
       <div className="scrollbar-none -mx-4 flex gap-2 overflow-x-auto px-4 pb-1 lg:hidden">
         {groups.flatMap((group) => group.items).map((item) => {
           const active = isActive(item);
@@ -79,8 +79,10 @@ export function AdminTabs() {
               href={item.href}
               aria-current={active ? "page" : undefined}
               className={clsx(
-                "inline-flex h-7 shrink-0 items-center rounded-md border px-2.5 text-small font-medium",
-                active ? "border-brand-600 bg-brand-600 text-white" : "border-strong bg-surface text-neutral-700",
+                "inline-flex h-8 shrink-0 items-center rounded-lg border px-3 text-small font-medium transition-colors duration-fast",
+                active
+                  ? "border-chrome-bg bg-chrome-bg text-white shadow-xs"
+                  : "border-subtle bg-surface text-neutral-700 hover:border-strong",
               )}
             >
               {item.label}
@@ -88,11 +90,11 @@ export function AdminTabs() {
           );
         })}
       </div>
-      <div className="hidden space-y-4 lg:block">
+      <div className="hidden space-y-4 rounded-xl border border-subtle bg-surface p-3 shadow-xs lg:block">
         {groups.map((group) => (
           <div key={group.label}>
-            <div className="mb-0.5 px-2.5 text-xs font-medium text-muted">{group.label}</div>
-            <ul>
+            <div className="mb-1 px-2.5 text-2xs font-semibold uppercase tracking-[0.06em] text-muted">{group.label}</div>
+            <ul className="space-y-0.5">
               {group.items.map((item) => {
                 const active = isActive(item);
                 return (
@@ -101,8 +103,10 @@ export function AdminTabs() {
                       href={item.href}
                       aria-current={active ? "page" : undefined}
                       className={clsx(
-                        "flex h-8 items-center rounded-md px-2.5 text-sm transition-colors duration-fast",
-                        active ? "bg-brand-50 font-semibold text-brand-700" : "font-medium text-neutral-700 hover:bg-neutral-100 hover:text-primary",
+                        "relative flex h-8 items-center rounded-lg px-2.5 text-sm transition-colors duration-fast",
+                        active
+                          ? "bg-selected font-semibold text-brand-800 before:absolute before:bottom-1.5 before:left-0 before:top-1.5 before:w-[3px] before:rounded-r-full before:bg-brand-600"
+                          : "font-medium text-neutral-700 hover:bg-neutral-50 hover:text-primary",
                       )}
                     >
                       {item.label}

@@ -192,9 +192,9 @@ export function BoardViews({ view, cards, statuses, visible, priorities, prefere
         const items = cards.filter(c => c.statusId === status.id);
         const open = !effectiveCollapsed.includes(status.id);
         return <section key={status.id} className="card overflow-hidden">
-          <h2><button type="button" className="flex w-full items-center gap-2 border-b border-subtle bg-neutral-25 px-4 py-3 text-left text-sm font-semibold text-primary transition-colors duration-fast hover:bg-neutral-50" aria-expanded={open}
+          <h2><button type="button" className="flex w-full items-center gap-2 border-b border-subtle bg-sunken/55 px-4 py-3 text-left text-sm font-semibold text-primary transition-colors duration-fast hover:bg-sunken/80" aria-expanded={open}
             aria-controls={`board-status-${status.id}`} onClick={() => collapseGroups(open ? [...effectiveCollapsed, status.id] : effectiveCollapsed.filter(id => id !== status.id))}>
-            <Icon icon={open ? ChevronDown : ChevronRight} className="text-muted" />{status.name}{searchActive && hiddenGroups.includes(status.id) && <span className="text-xs font-normal text-muted">Durch Suche/Filter eingeblendet</span>}<span className="ml-auto inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-neutral-150 px-1.5 text-2xs font-semibold tabular-nums text-secondary">{items.length}</span>
+            <Icon icon={open ? ChevronDown : ChevronRight} className="text-muted" />{status.name}{searchActive && hiddenGroups.includes(status.id) && <span className="text-xs font-normal text-muted">Durch Suche/Filter eingeblendet</span>}<span className="ml-auto inline-flex h-5 min-w-6 items-center justify-center rounded-full bg-surface px-1.5 text-2xs font-semibold tabular-nums text-secondary ring-1 ring-inset ring-subtle">{items.length}</span>
           </button></h2>
           <div id={`board-status-${status.id}`} hidden={!open}>
             {items.length === 0 ? empty : <ul className="divide-y divide-subtle">{items.map(card => <li key={card.id} className={`flex flex-wrap items-center justify-between gap-3 px-4 py-3 transition-colors duration-fast hover:bg-surface-hover ${card.pendingLock?"bg-danger-50 ring-1 ring-inset ring-danger-200":""}`}>
@@ -232,7 +232,7 @@ export function BoardViews({ view, cards, statuses, visible, priorities, prefere
       <div className="mb-2 flex flex-wrap items-center justify-between gap-2"><p className="text-xs text-muted">{cards.length} Karten · Überschrift zum Sortieren anklicken, Griff zum Verschieben ziehen.</p><DensityToggle value={density} onChange={setDensity} /></div>
       <DndContext id="board-table-columns" sensors={columnSensors} collisionDetection={closestCenter} onDragEnd={moveColumn}>
       <div ref={tableViewport} className="card overflow-x-auto"><table className="w-full text-left text-sm">
-        <thead className="border-b border-default bg-neutral-50"><tr><SortableContext items={tableColumns} strategy={horizontalListSortingStrategy}>
+        <thead className="border-b border-default bg-sunken/65"><tr><SortableContext items={tableColumns} strategy={horizontalListSortingStrategy}>
           {tableColumns.map(key => <SortableColumnHeader key={key} columnKey={key} label={columnLabel(key)} sortDirection={effectiveSort === key ? descending ? "descending" : "ascending" : "none"}
             onSort={() => { setDescending(effectiveSort === key ? !descending : false); setSort(key); }} />)}
         </SortableContext></tr></thead>

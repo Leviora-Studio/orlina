@@ -87,14 +87,14 @@ export function AntraegeTable({ rows }: { rows: AntragRow[] }) {
         </span>
       </div>
 
-      <div className="overflow-x-auto">
+      <div className="overflow-x-auto rounded-xl border border-subtle">
         <table className="w-full text-sm">
-          <thead>
-            <tr className="border-b border-slate-200 text-left text-xs text-muted">
+          <thead className="bg-sunken/65">
+            <tr className="border-b border-default text-left text-xs font-semibold text-secondary">
               {COLUMNS.map((col) => (
                 <th
                   key={col.key}
-                  className={`py-2 pr-3 ${col.right ? "text-right" : ""}`}
+                  className={`px-3 py-2.5 ${col.right ? "text-right" : ""}`}
                 >
                   <button
                     type="button"

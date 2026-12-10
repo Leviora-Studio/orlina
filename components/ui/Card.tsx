@@ -65,7 +65,7 @@ export function CardBody({ className, children }: { className?: string; children
 
 export function CardFooter({ className, children }: { className?: string; children: ReactNode }) {
   return (
-    <div className={clsx("flex flex-wrap items-center justify-end gap-2 rounded-b-lg border-t border-subtle bg-neutral-50 px-5 py-3", className)}>
+    <div className={clsx("flex flex-wrap items-center justify-end gap-2 rounded-b-xl border-t border-subtle bg-neutral-50/75 px-5 py-3.5", className)}>
       {children}
     </div>
   );

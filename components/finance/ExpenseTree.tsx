@@ -89,23 +89,25 @@ export function ExpenseTree({
   return (
     <div className="space-y-4">
       {/* Budget-Leiste: Plan, Ausgaben, Rest und Gesamtauslastung */}
-      <div className="card grid gap-4 px-5 py-4 sm:grid-cols-3">
-        <div>
-          <div className="text-xs font-medium text-muted">Geplant</div>
-          <div className="mt-0.5 text-xl font-semibold tabular-nums text-primary">{formatCents(plannedTotal)}</div>
-        </div>
-        <div>
-          <div className="text-xs font-medium text-muted">Ausgegeben</div>
-          <div className="mt-0.5 text-xl font-semibold tabular-nums text-primary">{formatCents(spentTotal)}</div>
-        </div>
-        <div>
-          <div className="text-xs font-medium text-muted">Rest</div>
-          <div className={`mt-0.5 text-xl font-semibold tabular-nums ${restClass(plannedTotal - spentTotal)}`}>{formatCents(plannedTotal - spentTotal)}</div>
+      <div className="card overflow-hidden">
+        <div className="grid divide-y divide-subtle sm:grid-cols-3 sm:divide-x sm:divide-y-0">
+          <div className="px-5 py-4">
+            <div className="text-xs font-semibold uppercase tracking-[0.05em] text-muted">Geplant</div>
+            <div className="mt-1 text-2xl font-bold tabular-nums text-primary">{formatCents(plannedTotal)}</div>
+          </div>
+          <div className="px-5 py-4">
+            <div className="text-xs font-semibold uppercase tracking-[0.05em] text-muted">Ausgegeben</div>
+            <div className="mt-1 text-2xl font-bold tabular-nums text-primary">{formatCents(spentTotal)}</div>
+          </div>
+          <div className="px-5 py-4">
+            <div className="text-xs font-semibold uppercase tracking-[0.05em] text-muted">Rest</div>
+            <div className={`mt-1 text-2xl font-bold tabular-nums ${restClass(plannedTotal - spentTotal)}`}>{formatCents(plannedTotal - spentTotal)}</div>
+          </div>
         </div>
         {plannedTotal > 0 && (
-          <div className="flex items-center gap-3 sm:col-span-3">
+          <div className="flex items-center gap-3 border-t border-subtle bg-surface-hover px-5 py-3">
             <ProgressBar value={spentTotal} max={plannedTotal} className="flex-1" label="Gesamtauslastung" />
-            <span className="text-small font-medium tabular-nums text-secondary">{Math.round((spentTotal / plannedTotal) * 100)} %</span>
+            <span className="text-small font-semibold tabular-nums text-primary">{Math.round((spentTotal / plannedTotal) * 100)} %</span>
           </div>
         )}
       </div>
@@ -113,7 +115,7 @@ export function ExpenseTree({
       {/* Mobil: horizontal scrollbar mit Mindestbreite. */}
       <div className="card overflow-x-auto">
         <table className="w-full min-w-[34rem] text-sm">
-          <thead className="border-b border-default bg-neutral-50 text-xs font-medium text-secondary">
+          <thead className="border-b border-default bg-sunken/65 text-xs font-semibold text-secondary">
             <tr>
               <th scope="col" className="px-4 py-2.5 text-left font-medium">Haushaltstitel / Bezeichnung</th>
               <th scope="col" className="px-4 py-2.5 text-right font-medium">Geplant</th>
@@ -154,7 +156,7 @@ export function ExpenseTree({
 
           {/* Summe */}
           <tfoot>
-            <tr className="border-t-2 border-default bg-neutral-50 font-semibold text-primary">
+            <tr className="border-t-2 border-default bg-sunken/55 font-semibold text-primary">
               <td className="px-4 py-3">Summe</td>
               <td className={num}>{formatCents(plannedTotal)}</td>
               <td className={num}>{formatCents(spentTotal)}</td>

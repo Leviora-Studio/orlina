@@ -87,7 +87,7 @@ export function BudgetPlanEditor({ cardId, initial, revision, readOnly, locked, 
   const comparison = (planned:number) => approvedTotal == null ? null : <p className="flex flex-wrap gap-x-4 gap-y-1 text-sm"><span className="text-secondary">Genehmigt gesamt: <strong className="tabular-nums text-primary">{formatCents(approvedTotal)}</strong></span><span className={planned !== approvedTotal ? "font-semibold text-red-700" : "text-secondary"}>Eingeplant gesamt: <strong className="tabular-nums">{formatCents(planned)}</strong>{planned !== approvedTotal ? " – weicht vom genehmigten Betrag ab" : ""}</span></p>;
   const editor = <fieldset disabled={saving} className="min-w-0 space-y-4">
     {comparison(draftTotal)}
-    {rows.map((row,index)=><div key={index} className="min-w-0 space-y-4 rounded-lg border border-subtle bg-white p-4">
+    {rows.map((row,index)=><div key={index} className="min-w-0 space-y-4 rounded-xl border border-subtle bg-surface p-4 shadow-xs">
       <div className="flex items-center justify-between gap-3">
         <h4 className="text-sm font-semibold">Position {index+1}</h4>
         <button type="button" className="text-sm text-muted hover:text-red-700" aria-label={`Haushaltstitel ${index+1} entfernen`} onClick={()=>setRemoveIndex(index)}>Entfernen</button>

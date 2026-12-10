@@ -53,29 +53,29 @@ export default async function AdminOverview() {
         </div>
       </section>
       <section className="card overflow-hidden">
-        <div className="px-5 pb-3 pt-5">
+        <div className="border-b border-subtle bg-surface-hover px-5 py-4">
           <h2 className="text-base font-semibold text-primary">Bestand</h2>
           <p className="mt-0.5 text-small text-muted">Anzahl der Einträge je Bereich, einschließlich Einträgen im Papierkorb.</p>
         </div>
-        <ul className="divide-y divide-subtle border-t border-subtle">
+        <ul className="divide-y divide-subtle">
           {stats.map((s) => {
             const inner = (
               <>
-                <span className="text-sm text-primary">{s.label}</span>
+                <span className="text-sm font-medium text-primary">{s.label}</span>
                 <span className="flex items-center gap-3">
-                  <span className="text-sm font-semibold tabular-nums text-primary">{s.value.toLocaleString("de-DE")}</span>
-                  {s.href && <Icon icon={ChevronRight} className="text-disabled" />}
+                  <span className="inline-flex min-w-8 items-center justify-center rounded-full bg-sunken px-2.5 py-0.5 text-xs font-semibold tabular-nums text-primary">{s.value.toLocaleString("de-DE")}</span>
+                  {s.href && <Icon icon={ChevronRight} className="text-disabled transition-transform duration-fast group-hover:translate-x-0.5 group-hover:text-secondary" />}
                 </span>
               </>
             );
             return (
               <li key={s.label}>
                 {s.href ? (
-                  <Link href={s.href} className="flex items-center justify-between gap-4 px-5 py-3 transition-colors duration-fast hover:bg-surface-hover" aria-label={`${s.label}: ${label(s.value, "Eintrag", "Einträge")}`}>
+                  <Link href={s.href} className="group flex items-center justify-between gap-4 px-5 py-3.5 transition-colors duration-fast hover:bg-surface-hover" aria-label={`${s.label}: ${label(s.value, "Eintrag", "Einträge")}`}>
                     {inner}
                   </Link>
                 ) : (
-                  <div className="flex items-center justify-between gap-4 px-5 py-3">{inner}</div>
+                  <div className="flex items-center justify-between gap-4 px-5 py-3.5">{inner}</div>
                 )}
               </li>
             );

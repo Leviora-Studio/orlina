@@ -79,7 +79,7 @@ function SortableLedgerColumn({ columnKey, label, checked, onToggle }: {
   const { attributes, listeners, setNodeRef, setActivatorNodeRef, transform, transition, isDragging } = useSortable({ id: columnKey });
   return <li ref={setNodeRef} data-live-refresh-block={isDragging}
     style={{ transform: CSS.Transform.toString(transform), transition, position: "relative", zIndex: isDragging ? 1 : undefined }}
-    className={`flex items-center gap-3 rounded-lg border px-3 py-2 ${isDragging ? "border-brand-300 bg-brand-50 shadow-md" : "border-slate-200 bg-white"}`}
+    className={`flex items-center gap-3 rounded-xl border px-3 py-2 ${isDragging ? "border-brand-300 bg-brand-50 shadow-md" : "border-subtle bg-surface"}`}
   >
     <button ref={setActivatorNodeRef} type="button" {...attributes} {...listeners} aria-label={`${label} verschieben`}
       className="flex h-8 w-8 shrink-0 cursor-grab touch-none items-center justify-center rounded text-muted outline-none hover:bg-slate-100 hover:text-slate-700 focus-visible:ring-2 focus-visible:ring-brand-500 active:cursor-grabbing"
@@ -154,13 +154,13 @@ export function LedgerTable({ bookId, rows, userId, invalidTitleIds = [] }: { bo
       </div>
       <div className="flex flex-wrap items-center gap-3"><ExportControls endpoint={`/intern/kassenbuch/${bookId}/export`} columns={exportColumns({title:"Kassenbuch",columns:cashbookExportColumns,rows:[]})}/><DensityToggle value={density} onChange={setDensity} /><button type="button" className="btn-secondary" onClick={() => setSettingsOpen(true)}>Ansicht einstellen</button></div>
     </div>
-    <div className="border-y border-subtle bg-neutral-25 px-5 py-2 text-xs text-muted" aria-live="polite">
-      Sortiert nach <span className="font-medium text-slate-700">{sortLabel}</span>, {view.sort.direction === 1 ? "aufsteigend" : "absteigend"}
+    <div className="border-y border-subtle bg-sunken/45 px-5 py-2 text-xs text-muted" aria-live="polite">
+      Sortiert nach <span className="font-medium text-primary">{sortLabel}</span>, {view.sort.direction === 1 ? "aufsteigend" : "absteigend"}
     </div>
     {visible.length ? <div className="overflow-x-auto">
       <table className="w-full border-collapse text-left text-sm">
         <caption className="sr-only">Gebuchte Anweisungen. Spaltenüberschriften anklicken, um die Sortierung zu ändern.</caption>
-        <thead className="sticky top-0 z-10 bg-neutral-50">
+        <thead className="sticky top-0 z-10 bg-sunken/70">
           <tr>{visible.map(key => <th key={key} scope="col"
             aria-sort={view.sort.key === key ? view.sort.direction === 1 ? "ascending" : "descending" : "none"}
             className={`border-b border-default px-5 py-2.5 text-xs font-medium ${key === "amount" ? "text-right" : "text-left"}`}

@@ -279,10 +279,10 @@ export function TaskOverview({
         <div className="space-y-4">
           {boardGroups.map((g) => (
             <section key={g.board.id} className="card overflow-hidden" aria-label={g.board.name}>
-              <div className="flex items-center gap-2 border-b border-subtle bg-neutral-25 px-4 py-2.5">
-                <Icon icon={Columns3} className="text-muted" />
+              <div className="flex items-center gap-2.5 border-b border-subtle bg-sunken/55 px-4 py-2.5">
+                <Icon icon={Columns3} size={16} className="text-brand-600" />
                 <span className="truncate text-sm font-semibold text-primary">{g.board.name}</span>
-                <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-neutral-150 px-1.5 text-2xs font-semibold tabular-nums text-secondary">{g.items.length}</span>
+                <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-surface px-1.5 text-2xs font-semibold tabular-nums text-secondary ring-1 ring-inset ring-subtle">{g.items.length}</span>
               </div>
               <div className="divide-y divide-subtle">{g.items.map(renderCard)}</div>
             </section>

@@ -79,17 +79,15 @@ export function StatusLinkBox({
   }
 
   return (
-    <div className="card overflow-hidden border-brand-200">
-      <div className="bg-brand-50 px-4 py-4 sm:px-5">
-        <p className="flex items-center gap-2 text-sm font-semibold text-brand-900">
-          <KeyIcon />
+    <div className="card overflow-hidden border-chrome-bg/15 shadow-md">
+      <div className="bg-executive-navy flex items-center gap-2.5 px-4 py-3 text-white sm:px-5">
+        <KeyIcon />
+        <p className="text-sm font-semibold tracking-tight">
           Bitte speichere diesen Link:
         </p>
-
-        {/* Der Link bekommt die volle Kastenbreite — er ist lang, und je weniger
-            er umbricht, desto leichter lässt er sich lesen und markieren. Nur das
-            Kopiericon steht daneben. */}
-        <div className="mt-2.5 flex items-start gap-2 rounded-lg border border-brand-200 bg-surface p-2.5">
+      </div>
+      <div className="bg-surface px-4 py-4 sm:px-5">
+        <div className="flex items-start gap-2 rounded-xl border border-subtle bg-neutral-50 p-3">
           <a
             href={link}
             className="min-w-0 flex-1 break-all tabular-nums text-sm font-medium leading-relaxed text-primary underline decoration-brand-300 underline-offset-2 hover:decoration-brand-600"
@@ -101,7 +99,7 @@ export function StatusLinkBox({
             onClick={copy}
             aria-label={copied ? "Link kopiert" : "Link kopieren"}
             title={copied ? "Kopiert!" : "Link kopieren"}
-            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-strong bg-surface text-secondary transition-colors duration-fast hover:bg-neutral-50 hover:text-primary focus:outline-none focus-visible:shadow-focus"
+            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-strong bg-surface text-secondary shadow-xs transition-colors duration-fast hover:border-neutral-400 hover:bg-surface-hover hover:text-primary focus:outline-none focus-visible:shadow-focus"
           >
             {copied ? <CheckIcon /> : <CopyIcon />}
           </button>
@@ -123,8 +121,8 @@ export function StatusLinkBox({
 
       {/* Hinweistext und PDF-Button teilen sich die Fußzeile. flex-wrap: auf
           schmalen Bildschirmen rutscht der Button unter den Text. */}
-      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-3 border-t border-brand-200 px-4 py-3 sm:px-5">
-        <p className="min-w-[14rem] flex-1 text-small text-warning-800">
+      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-3 border-t border-subtle bg-warning-50/55 px-4 py-3 sm:px-5">
+        <p className="min-w-[14rem] flex-1 text-small font-medium text-warning-800">
           Ohne diesen Link kommst du nicht mehr an {subject} — er wird nicht per
           E-Mail verschickt.
         </p>
@@ -141,7 +139,7 @@ export function StatusLinkBox({
 
 function KeyIcon() {
   return (
-    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="text-brand-600">
+    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" className="text-[#7DB4FF]">
       <path d="m15.5 7.5 2.3 2.3a1 1 0 0 0 1.4 0l2.1-2.1a1 1 0 0 0 0-1.4L19 4" />
       <path d="m21 2-9.6 9.6" />
       <circle cx="7.5" cy="15.5" r="5.5" />

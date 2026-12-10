@@ -73,7 +73,7 @@ export function Modal({
   const content = (
     <div
       style={!open ? { display: "none" } : undefined}
-      className="fixed inset-0 z-modal flex items-end justify-center overflow-y-auto bg-overlay animate-fade-in sm:items-start sm:p-8"
+      className="fixed inset-0 z-modal flex items-end justify-center overflow-y-auto bg-overlay animate-fade-in backdrop-blur-[2px] sm:items-start sm:p-8"
       onClick={onClose}
     >
       <div
@@ -81,14 +81,14 @@ export function Modal({
         role="dialog"
         aria-modal={open ? "true" : undefined}
         aria-labelledby={titleId}
-        className={`w-full ${maxWidth} max-h-[92vh] animate-sheet-in overflow-hidden rounded-t-2xl bg-surface shadow-xl sm:max-h-none sm:animate-dialog-in sm:rounded-2xl`}
+        className={`w-full ${maxWidth} max-h-[92vh] animate-sheet-in overflow-hidden rounded-t-2xl border border-subtle bg-surface shadow-xl sm:max-h-none sm:animate-dialog-in sm:rounded-2xl`}
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex justify-center pt-2.5 sm:hidden" aria-hidden>
-          <span className="h-1 w-9 rounded-full bg-neutral-300" />
+          <span className="h-1 w-10 rounded-full bg-neutral-300" />
         </div>
-        <div className="flex items-start justify-between gap-3 px-6 pb-3 pt-4 sm:pt-5">
-          <h2 id={titleId} className="min-w-0 break-words pt-1 text-base font-semibold text-primary">{title}</h2>
+        <div className="flex items-start justify-between gap-3 border-b border-subtle bg-surface-hover/80 px-6 pb-3.5 pt-4 sm:pt-5">
+          <h2 id={titleId} className="min-w-0 break-words pt-0.5 text-base font-semibold text-primary">{title}</h2>
           <div className="flex shrink-0 items-center gap-2">
             {headerActions}
             {showCloseButton && (
@@ -103,7 +103,7 @@ export function Modal({
             )}
           </div>
         </div>
-        <div className="max-h-[calc(92vh-5rem)] overflow-y-auto px-6 pb-6 sm:max-h-[calc(100vh-10rem)]">{children}</div>
+        <div className="max-h-[calc(92vh-5rem)] overflow-y-auto px-6 pb-6 pt-5 sm:max-h-[calc(100vh-10rem)]">{children}</div>
       </div>
     </div>
   );

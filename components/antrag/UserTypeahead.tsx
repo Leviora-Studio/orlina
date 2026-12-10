@@ -150,7 +150,7 @@ export function UserTypeahead({
             onKeyDown={handleKey}
           />
           {open && results.length > 0 && (
-            <ul className="absolute z-10 mt-1 max-h-48 w-full overflow-auto rounded-md border border-subtle bg-white shadow-lg">
+            <ul className="absolute z-10 mt-1.5 max-h-48 w-full overflow-auto rounded-xl border border-subtle bg-surface p-1 shadow-lg">
               {results.map((u, idx) => (
                 <li key={u.id}>
                   <button

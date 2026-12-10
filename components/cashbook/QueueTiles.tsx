@@ -30,7 +30,7 @@ export function QueueTiles({ queues }: { queues: Queue[] }) {
   const current = queues.find((queue) => queue.title === open) ?? null;
 
   return (
-    <section aria-label="Arbeitskorb" className="grid gap-2 sm:grid-cols-2 xl:grid-cols-4">
+    <section aria-label="Arbeitskorb" className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
       {queues.map((queue) => {
         const flagged = queue.rows.filter((row) => row.flagged).length;
         return (
@@ -39,10 +39,10 @@ export function QueueTiles({ queues }: { queues: Queue[] }) {
             type="button"
             onClick={() => setOpen(queue.title)}
             aria-haspopup="dialog"
-            className={`card group flex min-w-0 items-center justify-between gap-3 px-3.5 py-2.5 text-left transition-colors duration-fast hover:border-neutral-300 focus-visible:shadow-focus focus-visible:outline-none ${flagged ? "border-danger-200 bg-danger-50/40" : ""}`}
+            className={`card group flex min-w-0 items-center justify-between gap-3 px-4 py-3 text-left transition-[border-color,box-shadow,transform] duration-fast hover:-translate-y-0.5 hover:border-brand-300/80 hover:shadow-md focus-visible:shadow-focus focus-visible:outline-none ${flagged ? "border-danger-200 bg-danger-50/55 hover:border-danger-300" : ""}`}
           >
             <span className="min-w-0">
-              <span className="block truncate text-sm font-semibold text-primary">{queue.title}</span>
+              <span className="block truncate text-sm font-semibold text-primary group-hover:text-brand-700">{queue.title}</span>
               {flagged > 0 && (
                 <span className="mt-0.5 flex items-center gap-1 text-small font-semibold text-red-800">
                   <Icon icon={TriangleAlert} size={14} />
@@ -51,10 +51,10 @@ export function QueueTiles({ queues }: { queues: Queue[] }) {
               )}
             </span>
             <span className="flex shrink-0 items-center gap-1.5">
-              <span className={`inline-flex h-6 min-w-6 items-center justify-center rounded-full px-1.5 text-xs font-semibold tabular-nums ${flagged ? "bg-danger-100 text-danger-800" : queue.rows.length ? "bg-brand-100 text-brand-800" : "bg-neutral-100 text-muted"}`}>
+              <span className={`inline-flex h-6 min-w-6 items-center justify-center rounded-full px-2 text-xs font-semibold tabular-nums ${flagged ? "bg-danger-100 text-danger-800 ring-1 ring-inset ring-danger-200" : queue.rows.length ? "bg-chrome-bg text-white shadow-xs" : "bg-neutral-100 text-muted"}`}>
                 {queue.rows.length}
               </span>
-              <Icon icon={ChevronRight} size={16} className="text-disabled transition-colors duration-fast group-hover:text-secondary" />
+              <Icon icon={ChevronRight} size={16} className="text-disabled transition-transform duration-fast group-hover:translate-x-0.5 group-hover:text-secondary" />
             </span>
           </button>
         );

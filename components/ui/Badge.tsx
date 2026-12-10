@@ -9,12 +9,12 @@ import { Icon } from "./Icon";
 export type Tone = "neutral" | "brand" | "success" | "warning" | "danger" | "locked";
 
 const BADGE_TONES: Record<Tone, string> = {
-  neutral: "bg-neutral-100 text-neutral-700",
-  brand: "bg-brand-50 text-brand-700",
-  success: "bg-success-50 text-success-700",
-  warning: "bg-warning-50 text-warning-800",
-  danger: "bg-danger-50 text-danger-700",
-  locked: "bg-locked-50 text-locked-700",
+  neutral: "bg-neutral-100 text-neutral-700 ring-1 ring-inset ring-neutral-200/80",
+  brand: "bg-brand-50 text-brand-800 ring-1 ring-inset ring-brand-200/80",
+  success: "bg-success-50 text-success-800 ring-1 ring-inset ring-success-200/80",
+  warning: "bg-warning-50 text-warning-800 ring-1 ring-inset ring-warning-200/90",
+  danger: "bg-danger-50 text-danger-800 ring-1 ring-inset ring-danger-200/80",
+  locked: "bg-locked-50 text-locked-800 ring-1 ring-inset ring-locked-200/80",
 };
 
 const DOT_TONES: Record<Tone, string> = {
@@ -44,7 +44,7 @@ export function Badge({
     <span
       title={title}
       className={clsx(
-        "inline-flex h-6 max-w-full items-center gap-1 whitespace-nowrap rounded px-2 text-xs font-medium",
+        "inline-flex h-6 max-w-full items-center gap-1 whitespace-nowrap rounded-md px-2 text-xs font-medium",
         BADGE_TONES[tone],
         className,
       )}
@@ -61,7 +61,7 @@ export function StatusPill({ tone = "neutral", children, className }: { tone?: T
     <span
       className={clsx(
         "inline-flex h-6 max-w-full items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 text-xs font-medium",
-        tone === "neutral" ? "bg-neutral-100 text-secondary" : BADGE_TONES[tone],
+        tone === "neutral" ? "bg-neutral-100 text-secondary ring-1 ring-inset ring-neutral-200/80" : BADGE_TONES[tone],
         className,
       )}
     >

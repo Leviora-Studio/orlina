@@ -214,34 +214,66 @@ export default async function InternHome() {
       )}
       <HomeDashboard
         today={(
-          <section aria-label="Heute" className="card px-5 py-4">
-        <h2 className="text-base font-semibold text-primary">Heute</h2>
-        {overdueCount === 0 && dueSoonCount === 0 ? (
-          <p className="mt-2 flex items-center gap-2 text-sm text-secondary">
-            <Icon icon={CircleCheckBig} className="text-success-600" />
-            Alles im Plan. Keine überfälligen oder bald fälligen Aufgaben.
-          </p>
-        ) : (
-          <ul className="mt-2 divide-y divide-subtle">
-            {overdueCount > 0 && (
-              <li>
-                <Link href="/intern/aufgaben" className="flex items-center gap-3 py-2 text-sm text-primary hover:text-brand-700">
-                  <Icon icon={Clock} className="text-danger-600" />
-                  <span className="flex-1"><strong className="font-semibold tabular-nums">{overdueCount}</strong> {overdueCount === 1 ? "Aufgabe ist" : "Aufgaben sind"} überfällig</span>
-                </Link>
-              </li>
-            )}
-            {dueSoonCount > 0 && (
-              <li>
-                <Link href="/intern/aufgaben" className="flex items-center gap-3 py-2 text-sm text-primary hover:text-brand-700">
-                  <Icon icon={CalendarClock} className="text-warning-600" />
-                  <span className="flex-1"><strong className="font-semibold tabular-nums">{dueSoonCount}</strong> {dueSoonCount === 1 ? "Aufgabe wird" : "Aufgaben werden"} in den nächsten 7 Tagen fällig</span>
-                </Link>
-              </li>
-            )}
-          </ul>
-        )}
-      </section>
+          <section aria-label="Heute" className="card overflow-hidden">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-subtle bg-surface-hover px-5 py-3">
+              <h2 className="text-sm font-semibold uppercase tracking-[0.06em] text-muted">Heute</h2>
+              {overdueCount === 0 && dueSoonCount === 0 && (
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-success-50 px-2.5 py-0.5 text-xs font-medium text-success-800 ring-1 ring-inset ring-success-200">
+                  <span className="h-1.5 w-1.5 rounded-full bg-success-600" aria-hidden />
+                  Alles im Plan
+                </span>
+              )}
+            </div>
+            <div className="p-4 sm:p-5">
+              {overdueCount === 0 && dueSoonCount === 0 ? (
+                <p className="flex items-center gap-3 text-sm text-secondary">
+                  <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-success-50 text-success-600 ring-1 ring-inset ring-success-200/70">
+                    <Icon icon={CircleCheckBig} size={18} />
+                  </span>
+                  <span>Alles im Plan. Keine überfälligen oder bald fälligen Aufgaben.</span>
+                </p>
+              ) : (
+                <ul className="grid gap-3 sm:grid-cols-2">
+                  {overdueCount > 0 && (
+                    <li>
+                      <Link
+                        href="/intern/aufgaben"
+                        className="group flex items-center gap-3.5 rounded-xl border border-danger-200/80 bg-danger-50/55 px-4 py-3 text-sm text-primary transition-[border-color,background-color,box-shadow] duration-fast hover:border-danger-300 hover:bg-danger-50 hover:shadow-xs"
+                      >
+                        <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-surface text-danger-600 shadow-xs ring-1 ring-inset ring-danger-200/70">
+                          <Icon icon={Clock} size={18} />
+                        </span>
+                        <span className="min-w-0 flex-1">
+                          <strong className="block text-lg font-bold leading-tight tabular-nums text-danger-800">{overdueCount}</strong>
+                          <span className="text-small text-danger-800/90 group-hover:underline">
+                            {overdueCount === 1 ? "Aufgabe ist" : "Aufgaben sind"} überfällig
+                          </span>
+                        </span>
+                      </Link>
+                    </li>
+                  )}
+                  {dueSoonCount > 0 && (
+                    <li>
+                      <Link
+                        href="/intern/aufgaben"
+                        className="group flex items-center gap-3.5 rounded-xl border border-warning-200/90 bg-warning-50/65 px-4 py-3 text-sm text-primary transition-[border-color,background-color,box-shadow] duration-fast hover:border-warning-300 hover:bg-warning-50 hover:shadow-xs"
+                      >
+                        <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-surface text-warning-600 shadow-xs ring-1 ring-inset ring-warning-200/80">
+                          <Icon icon={CalendarClock} size={18} />
+                        </span>
+                        <span className="min-w-0 flex-1">
+                          <strong className="block text-lg font-bold leading-tight tabular-nums text-warning-800">{dueSoonCount}</strong>
+                          <span className="text-small text-warning-800/90 group-hover:underline">
+                            {dueSoonCount === 1 ? "Aufgabe wird" : "Aufgaben werden"} in den nächsten 7 Tagen fällig
+                          </span>
+                        </span>
+                      </Link>
+                    </li>
+                  )}
+                </ul>
+              )}
+            </div>
+          </section>
         )}
         home={home}
         tasks={tasksNode}

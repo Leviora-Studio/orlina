@@ -84,8 +84,8 @@ export function BottomNav({
 
   const tabClass = (active: boolean) =>
     clsx(
-      "relative flex flex-1 flex-col items-center gap-0.5 pb-1.5 pt-2 text-2xs font-semibold transition-colors duration-fast",
-      active ? "text-brand-600" : "text-muted",
+      "relative flex flex-1 flex-col items-center gap-1 pb-2 pt-2 text-2xs font-semibold transition-colors duration-fast",
+      active ? "text-brand-700" : "text-muted hover:text-primary",
     );
 
   return (
@@ -93,17 +93,17 @@ export function BottomNav({
       {/* „Mehr"-Sheet */}
       {moreOpen && (
         <div className="fixed inset-0 z-modal" onClick={() => setMoreOpen(false)} role="presentation">
-          <div className="absolute inset-0 animate-fade-in bg-overlay" />
+          <div className="absolute inset-0 animate-fade-in bg-overlay backdrop-blur-[2px]" />
           <div
             role="dialog"
             aria-label="Weitere Bereiche"
-            className="absolute inset-x-0 bottom-0 max-h-[85vh] animate-sheet-in overflow-y-auto rounded-t-2xl bg-surface pb-[calc(0.5rem_+_env(safe-area-inset-bottom))] shadow-xl"
+            className="absolute inset-x-0 bottom-0 max-h-[85vh] animate-sheet-in overflow-y-auto rounded-t-2xl border-t border-subtle bg-surface pb-[calc(0.75rem_+_env(safe-area-inset-bottom))] shadow-xl"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex justify-center pb-1 pt-2.5" aria-hidden>
-              <span className="h-1 w-9 rounded-full bg-neutral-300" />
+            <div className="flex justify-center pb-1.5 pt-3" aria-hidden>
+              <span className="h-1 w-10 rounded-full bg-neutral-300" />
             </div>
-            <Link href="/intern/konto" className="mx-3 mt-1 flex items-center gap-3 rounded-xl px-3 py-3 hover:bg-neutral-50">
+            <Link href="/intern/konto" className="mx-3 mt-1 flex items-center gap-3 rounded-xl border border-subtle bg-neutral-50/70 px-3.5 py-3 transition-colors hover:bg-neutral-50">
               <Avatar username={displayName} src={avatarSrc} size={40} />
               <div className="min-w-0 flex-1">
                 <div className="truncate text-sm font-semibold text-primary">{displayName}</div>
@@ -112,8 +112,12 @@ export function BottomNav({
               <Icon icon={ChevronRight} className="text-disabled" />
             </Link>
             {moreGroups.map((group) => (
-              <div key={group.label ?? "root"} className="mt-2 border-t border-subtle px-3 pt-2">
-                {group.label && <div className="px-3 pb-1 pt-1 text-xs font-medium text-muted">{group.label}</div>}
+              <div key={group.label ?? "root"} className="mt-3 border-t border-subtle px-3 pt-2.5">
+                {group.label && (
+                  <div className="px-3 pb-1 pt-0.5 text-2xs font-semibold uppercase tracking-[0.06em] text-muted">
+                    {group.label}
+                  </div>
+                )}
                 {group.items.map((item) => {
                   const active = isNavActive(item.key, pathname);
                   return (
@@ -122,8 +126,8 @@ export function BottomNav({
                       href={item.href}
                       aria-current={active ? "page" : undefined}
                       className={clsx(
-                        "flex h-12 items-center gap-3 rounded-xl px-3 text-sm font-medium",
-                        active ? "bg-selected text-brand-800" : "text-primary hover:bg-neutral-50",
+                        "flex h-12 items-center gap-3 rounded-xl px-3 text-sm font-medium transition-colors",
+                        active ? "bg-selected font-semibold text-brand-800" : "text-primary hover:bg-neutral-50",
                       )}
                     >
                       <NavIcon navKey={item.key} size={20} className={active ? "text-brand-600" : "text-muted"} />
@@ -133,7 +137,7 @@ export function BottomNav({
                 })}
               </div>
             ))}
-            <form action={logoutAction} className="mt-2 border-t border-subtle px-3 pt-2">
+            <form action={logoutAction} className="mt-3 border-t border-subtle px-3 pt-2.5">
               <button
                 type="submit"
                 className="flex h-12 w-full items-center gap-3 rounded-xl px-3 text-left text-sm font-medium text-danger-700 hover:bg-danger-50"
@@ -150,17 +154,19 @@ export function BottomNav({
       <nav
         aria-label="Hauptnavigation"
         className={clsx(
-          "fixed inset-x-0 bottom-0 z-sidebar border-t border-subtle bg-surface/95 pb-[env(safe-area-inset-bottom)] backdrop-blur-sm",
+          "fixed inset-x-0 bottom-0 z-sidebar border-t border-subtle bg-surface/95 pb-[env(safe-area-inset-bottom)] shadow-[0_-6px_24px_rgba(14,26,48,0.08)] backdrop-blur-md",
           keyboardOpen && "hidden",
         )}
       >
-        <div className="flex">
+        <div className="flex px-1">
           {TABS.filter((tab) => hasFinance || tab.key !== "finance").map((tab) => {
             const active = isNavActive(tab.key, pathname);
             return (
               <Link key={tab.href} href={tab.href} aria-current={active ? "page" : undefined} className={tabClass(active)}>
-                {active && <span className="absolute top-0 h-[3px] w-6 rounded-full bg-brand-600" aria-hidden />}
-                <NavIcon navKey={tab.key} size={22} />
+                {active && <span className="absolute top-0 h-[3px] w-7 rounded-b-full bg-brand-600" aria-hidden />}
+                <span className={clsx("flex h-7 w-12 items-center justify-center rounded-full transition-colors", active && "bg-selected")}>
+                  <NavIcon navKey={tab.key} size={20} />
+                </span>
                 <span>{tab.label}</span>
               </Link>
             );
@@ -172,8 +178,10 @@ export function BottomNav({
             aria-expanded={moreOpen}
             className={tabClass(moreActive || moreOpen)}
           >
-            {(moreActive || moreOpen) && <span className="absolute top-0 h-[3px] w-6 rounded-full bg-brand-600" aria-hidden />}
-            <Icon icon={Ellipsis} size={22} />
+            {(moreActive || moreOpen) && <span className="absolute top-0 h-[3px] w-7 rounded-b-full bg-brand-600" aria-hidden />}
+            <span className={clsx("flex h-7 w-12 items-center justify-center rounded-full transition-colors", (moreActive || moreOpen) && "bg-selected")}>
+              <Icon icon={Ellipsis} size={20} />
+            </span>
             <span>Mehr</span>
           </button>
         </div>

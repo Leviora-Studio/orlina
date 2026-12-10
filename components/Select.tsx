@@ -122,10 +122,10 @@ export function Select({
     }
   }
 
-  const menu = <div ref={menuRef} id={menuId} className={`${portal ? "" : "absolute z-popover mt-1 "}w-full animate-pop-in rounded-xl border border-subtle bg-surface p-1 text-sm shadow-lg`} onKeyDown={e => { if (e.key === "Escape") { e.stopPropagation(); setOpen(false); ref.current?.querySelector("button")?.focus(); } }}>
-    {searchable && <div className="-mx-1 -mt-1 mb-1 border-b border-subtle p-1.5"><input ref={searchRef} autoFocus={portal} type="text" value={query} onChange={e => setQuery(e.target.value)} onKeyDown={handleKey} placeholder={searchPlaceholder} aria-label={searchPlaceholder} className="h-8 w-full rounded-md border border-strong bg-surface px-2.5 text-sm text-primary placeholder:text-disabled focus:border-brand-500 focus:outline-none" /></div>}
+  const menu = <div ref={menuRef} id={menuId} className={`${portal ? "" : "absolute z-popover mt-1.5 "}w-full animate-pop-in rounded-xl border border-subtle bg-surface p-1.5 text-sm shadow-lg`} onKeyDown={e => { if (e.key === "Escape") { e.stopPropagation(); setOpen(false); ref.current?.querySelector("button")?.focus(); } }}>
+    {searchable && <div className="-mx-1.5 -mt-1.5 mb-1.5 border-b border-subtle bg-surface-hover p-2"><input ref={searchRef} autoFocus={portal} type="text" value={query} onChange={e => setQuery(e.target.value)} onKeyDown={handleKey} placeholder={searchPlaceholder} aria-label={searchPlaceholder} className="h-8 w-full rounded-lg border border-strong bg-surface px-2.5 text-sm text-primary placeholder:text-disabled focus:border-brand-500 focus:outline-none" /></div>}
     <ul role="listbox" aria-label={ariaLabel} className="max-h-60 overflow-auto">
-      {visibleOptions.length === 0 ? <li className="px-2.5 py-2 text-small text-muted">Keine Treffer</li> : visibleOptions.map((o, idx) => <li key={o.value}><button ref={idx === active ? activeRef : null} type="button" role="option" aria-selected={o.value === current} onClick={() => choose(o.value)} onMouseEnter={() => setActive(idx)} className={clsx("flex min-h-9 w-full items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-left", idx === active && "bg-neutral-100", o.value === current ? "font-medium text-brand-700" : "text-primary")}><span className="min-w-0 break-words">{o.label}</span>{o.value === current && <Icon icon={Check} size={14} className="text-brand-600" />}</button></li>)}
+      {visibleOptions.length === 0 ? <li className="px-2.5 py-2 text-small text-muted">Keine Treffer</li> : visibleOptions.map((o, idx) => <li key={o.value}><button ref={idx === active ? activeRef : null} type="button" role="option" aria-selected={o.value === current} onClick={() => choose(o.value)} onMouseEnter={() => setActive(idx)} className={clsx("flex min-h-9 w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left transition-colors duration-fast", idx === active && "bg-neutral-50", o.value === current ? "bg-selected font-medium text-brand-800" : "text-primary")}><span className="min-w-0 break-words">{o.label}</span>{o.value === current && <Icon icon={Check} size={14} className="text-brand-600" />}</button></li>)}
     </ul>
   </div>;
   return (
@@ -160,8 +160,8 @@ export function Select({
           }
         }}
         className={clsx(
-          "flex h-9 w-full items-center justify-between gap-2 rounded-md border border-strong bg-surface px-2.5 text-left text-sm text-primary shadow-xs transition-[border-color,box-shadow] duration-fast hover:border-neutral-400 focus:outline-none focus-visible:border-brand-500 focus-visible:shadow-focus",
-          open && "border-neutral-400",
+          "flex h-9 w-full items-center justify-between gap-2 rounded-lg border border-strong bg-surface px-3 text-left text-sm text-primary shadow-xs transition-[border-color,box-shadow] duration-fast hover:border-neutral-400 focus:outline-none focus-visible:border-brand-500 focus-visible:shadow-focus",
+          open && "border-brand-500 shadow-focus",
           disabled && "cursor-not-allowed border-subtle bg-neutral-50 text-secondary hover:border-subtle",
         )}
       >

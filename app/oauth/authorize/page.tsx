@@ -21,11 +21,13 @@ export default async function AuthorizePage({
   const auth = await validateAuthorization(input);
   if (!auth)
     return (
-      <main className="mx-auto max-w-xl p-6">
-        <h1 className="text-xl font-bold">Ungültige Verbindungsanfrage</h1>
-        <p className="mt-3">
-          Bitte starte die Verbindung erneut aus deiner Anwendung.
-        </p>
+      <main className="flex min-h-screen items-center justify-center bg-app px-4 py-12">
+        <div className="card w-full max-w-md rounded-2xl p-8 text-center shadow-lg">
+          <h1 className="text-xl font-bold text-primary">Ungültige Verbindungsanfrage</h1>
+          <p className="mt-3 text-sm text-secondary">
+            Bitte starte die Verbindung erneut aus deiner Anwendung.
+          </p>
+        </div>
       </main>
     );
   const user = await getCurrentUser();
@@ -41,32 +43,36 @@ export default async function AuthorizePage({
   }));
   return (
     <main className="mx-auto max-w-xl px-4 py-10">
-      <div className="card space-y-6 p-6">
-        <div>
-          {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img src="/brand/orlina-mark.svg" alt="" className="mb-4 h-12 w-12" />
-          <h1 className="text-2xl font-bold text-primary">Mit Orlina verbinden</h1>
-          <p className="mt-3 break-words">
-            <strong>{auth.client.name}</strong> möchte auf dein Orlina-Konto
-            zugreifen.
-          </p>
-          <p className="mt-1 break-all text-sm text-slate-500">
-            Ziel: {new URL(auth.request.redirect_uri).origin}
-          </p>
-          <p className="mt-2 text-sm text-slate-500">
-            Angemeldet als {user.name ?? user.username}. Der Anwendungsname wird
-            vom Anbieter angegeben.
+      <div className="card overflow-hidden rounded-2xl shadow-lg">
+        <div className="bg-executive-navy px-6 py-5 text-white">
+          <div className="flex items-center gap-3">
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img src="/brand/orlina-mark-dark.svg" alt="" className="h-9 w-9" />
+            <h1 className="text-xl font-bold tracking-tight">Mit Orlina verbinden</h1>
+          </div>
+          <p className="mt-3 break-words text-sm text-[#D6E2F5]">
+            <strong className="font-semibold text-white">{auth.client.name}</strong> möchte auf dein Orlina-Konto zugreifen.
           </p>
         </div>
-        <McpConsent
-          boards={boards}
-          action={consentAction.bind(
-            null,
-            user.id,
-            Date.now() + 10 * 60_000,
-            auth.request,
-          )}
-        />
+        <div className="space-y-6 p-6">
+          <div className="rounded-xl border border-subtle bg-neutral-50 px-4 py-3 text-small">
+            <p className="break-all text-secondary">
+              Ziel: <span className="font-medium text-primary">{new URL(auth.request.redirect_uri).origin}</span>
+            </p>
+            <p className="mt-1 text-muted">
+              Angemeldet als {user.name ?? user.username}. Der Anwendungsname wird vom Anbieter angegeben.
+            </p>
+          </div>
+          <McpConsent
+            boards={boards}
+            action={consentAction.bind(
+              null,
+              user.id,
+              Date.now() + 10 * 60_000,
+              auth.request,
+            )}
+          />
+        </div>
       </div>
     </main>
   );

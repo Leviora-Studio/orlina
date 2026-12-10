@@ -36,8 +36,8 @@ export function Callout({
 }) {
   const t = TONES[tone];
   return (
-    <div role={role} className={clsx("flex gap-3 rounded-lg border px-4 py-3 text-sm", t.box, className)}>
-      <Icon icon={icon ?? t.glyph} className={clsx("mt-0.5", t.icon)} />
+    <div role={role} className={clsx("flex gap-3 rounded-xl border px-4 py-3.5 text-sm shadow-xs", t.box, className)}>
+      <Icon icon={icon ?? t.glyph} className={clsx("mt-0.5 shrink-0", t.icon)} />
       <div className="min-w-0 flex-1">
         {title && <div className="font-semibold">{title}</div>}
         {children && <div className={clsx("break-words", title && "mt-0.5")}>{children}</div>}

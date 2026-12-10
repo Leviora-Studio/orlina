@@ -3,69 +3,156 @@
 @tailwind utilities;
 
 /* ---------------------------------------------------------------------------
-   Schriften (DESIGN.md §3.4) — System-Schrift wie vor dem Redesign (auf dem Mac
-   SF Pro, unter Windows Segoe UI). IBM Plex bleibt nur in erzeugten PDFs
-   eingebettet (lib/pdf-render), weil Chromium im Container keine verlässliche
-   System-Schrift hat.
+   Selbst gehostete Hausschrift: IBM Plex Sans (SIL OFL 1.1, app/fonts/).
+   Verleiht der Oberfläche eine präzise, redaktionelle Architektur-Typografie.
    --------------------------------------------------------------------------- */
+@font-face {
+  font-family: "IBM Plex Sans";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("./fonts/ibm-plex-sans-latin-ext-400-normal.woff2") format("woff2");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+@font-face {
+  font-family: "IBM Plex Sans";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("./fonts/ibm-plex-sans-latin-400-normal.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: "IBM Plex Sans";
+  font-style: italic;
+  font-weight: 400;
+  font-display: swap;
+  src: url("./fonts/ibm-plex-sans-latin-ext-400-italic.woff2") format("woff2");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+@font-face {
+  font-family: "IBM Plex Sans";
+  font-style: italic;
+  font-weight: 400;
+  font-display: swap;
+  src: url("./fonts/ibm-plex-sans-latin-400-italic.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: "IBM Plex Sans";
+  font-style: normal;
+  font-weight: 500;
+  font-display: swap;
+  src: url("./fonts/ibm-plex-sans-latin-ext-500-normal.woff2") format("woff2");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+@font-face {
+  font-family: "IBM Plex Sans";
+  font-style: normal;
+  font-weight: 500;
+  font-display: swap;
+  src: url("./fonts/ibm-plex-sans-latin-500-normal.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: "IBM Plex Sans";
+  font-style: normal;
+  font-weight: 600;
+  font-display: swap;
+  src: url("./fonts/ibm-plex-sans-latin-ext-600-normal.woff2") format("woff2");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+@font-face {
+  font-family: "IBM Plex Sans";
+  font-style: normal;
+  font-weight: 600;
+  font-display: swap;
+  src: url("./fonts/ibm-plex-sans-latin-600-normal.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: "IBM Plex Sans";
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url("./fonts/ibm-plex-sans-latin-ext-700-normal.woff2") format("woff2");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+@font-face {
+  font-family: "IBM Plex Sans";
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url("./fonts/ibm-plex-sans-latin-700-normal.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
 
 /* ---------------------------------------------------------------------------
-   Design-Tokens (DESIGN.md §3). Komponenten verwenden die semantischen Namen
-   (bg-surface, text-secondary, border-subtle …) über tailwind.config.ts.
+   Orlina Studio Design-Tokens: Warmes Naturpapier + Executive-Ink-Navigation
    --------------------------------------------------------------------------- */
 :root {
   color-scheme: light;
 
-  --font-sans: ui-sans-serif, system-ui, sans-serif, "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol", "Noto Color Emoji";
-  --font-mono: var(--font-sans); /* bewusst keine Monospace-Schrift: Kennungen nutzen die System-Schrift mit tabular-nums */
+  --font-sans: "IBM Plex Sans", ui-sans-serif, system-ui, -apple-system, sans-serif, "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol", "Noto Color Emoji";
+  --font-mono: var(--font-sans);
 
-  /* Flächen */
-  --bg-app: #f8fafc;
+  /* Flächen (warmes Architekturpapier) */
+  --bg-app: #f5f2eb;
   --bg-surface: #ffffff;
-  --bg-surface-hover: #f8fafc;
-  --bg-sunken: #f1f5f9;
-  --bg-sidebar: #f1f5f9;
-  --bg-selected: #eef3fc;
-  --bg-overlay: rgba(15, 23, 42, 0.45);
+  --bg-surface-hover: #faf8f4;
+  --bg-sunken: #ece7dd;
+  --bg-sidebar: #0e1a30;
+  --bg-selected: #eef4ff;
+  --bg-overlay: rgba(11, 21, 40, 0.52);
 
-  /* Linien */
-  --border-subtle: #e2e8f0;
-  --border-default: #d9e0ea;
-  --border-strong: #cbd5e1;
-  --border-focus: #3a6ad3;
+  /* Dunkle Executive-Ink-Chrome-Flächen */
+  --chrome-bg: #0e1a30;
+  --chrome-bg-deep: #091224;
+  --chrome-bg-elevated: #162644;
+  --chrome-hover: rgba(255, 255, 255, 0.075);
+  --chrome-active: rgba(107, 166, 255, 0.16);
+  --chrome-border: rgba(255, 255, 255, 0.09);
+  --chrome-text: #f3f6fb;
+  --chrome-text-muted: #93a7c8;
+  --chrome-accent: #7db4ff;
 
-  /* Text */
-  --text-primary: #0f172a;
-  --text-secondary: #475569;
-  --text-muted: #64748b;
-  --text-disabled: #94a3b8;
+  /* Linien (warmer Stein) */
+  --border-subtle: #e2dcd0;
+  --border-default: #d5cec0;
+  --border-strong: #c2b9a9;
+  --border-focus: #336ae6;
+
+  /* Text (warme Tinte, hoher Kontrast auf Papier & Weiß) */
+  --text-primary: #171411;
+  --text-secondary: #4f4940;
+  --text-muted: #665f55;
+  --text-disabled: #9b9285;
   --text-inverse: #ffffff;
-  --text-link: #2858c4;
-  --text-link-hover: #2147a3;
+  --text-link: #204ec4;
+  --text-link-hover: #162f7a;
 
   /* Aktion */
-  --action-primary: #2858c4;
-  --action-primary-hover: #2147a3;
-  --action-primary-active: #1d3580;
-  --action-danger: #dc2626;
-  --action-danger-hover: #b91c1c;
+  --action-primary: #204ec4;
+  --action-primary-hover: #193da0;
+  --action-primary-active: #162f7a;
+  --action-danger: #c8322b;
+  --action-danger-hover: #a4231d;
 
   /* Fokus */
-  --focus-ring: 0 0 0 3px rgba(58, 106, 211, 0.28);
-  --focus-ring-danger: 0 0 0 3px rgba(220, 38, 38, 0.22);
+  --focus-ring: 0 0 0 3px rgba(51, 106, 230, 0.24);
+  --focus-ring-danger: 0 0 0 3px rgba(200, 50, 43, 0.22);
 
-  /* Schatten: flach wie vor dem Redesign (Tailwind shadow-sm für Karten),
-     tiefere Stufen nur für Popover und Dialoge. */
-  --shadow-xs: 0 1px 2px rgba(15, 23, 42, 0.05);
-  --shadow-sm: 0 1px 2px rgba(15, 23, 42, 0.06);
-  --shadow-md: 0 4px 10px -2px rgba(15, 23, 42, 0.08), 0 2px 4px -2px rgba(15, 23, 42, 0.05);
-  --shadow-lg: 0 12px 24px -6px rgba(15, 23, 42, 0.12), 0 4px 8px -4px rgba(15, 23, 42, 0.06);
-  --shadow-xl: 0 24px 48px -12px rgba(15, 23, 42, 0.22);
+  /* Taktile Papier-Schatten mit warmem Tinten-Schatten */
+  --shadow-xs: 0 1px 2px rgba(23, 20, 17, 0.045);
+  --shadow-sm: 0 1px 2px rgba(23, 20, 17, 0.05), 0 3px 10px -4px rgba(23, 20, 17, 0.055);
+  --shadow-md: 0 6px 16px -4px rgba(23, 20, 17, 0.09), 0 2px 5px -2px rgba(23, 20, 17, 0.05);
+  --shadow-lg: 0 16px 32px -8px rgba(14, 26, 48, 0.16), 0 4px 10px -4px rgba(14, 26, 48, 0.07);
+  --shadow-xl: 0 28px 56px -12px rgba(10, 20, 38, 0.28), 0 8px 20px -8px rgba(10, 20, 38, 0.12);
 
   /* Bewegung */
-  --duration-fast: 120ms;
-  --duration-base: 180ms;
-  --duration-slow: 260ms;
+  --duration-fast: 130ms;
+  --duration-base: 200ms;
+  --duration-slow: 280ms;
   --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
   --ease-in: cubic-bezier(0.4, 0, 1, 1);
 }
@@ -74,11 +161,11 @@
   body {
     @apply bg-app font-sans text-sm text-primary antialiased;
     text-rendering: optimizeLegibility;
+    font-feature-settings: "cv01" 1, "ss01" 1;
   }
 
-  /* Browser-Oberflächen aus der Palette (DESIGN.md §10). */
   ::selection {
-    background: #dce6f9;
+    background: #dbe8fe;
     color: var(--text-primary);
   }
   input,
@@ -89,16 +176,13 @@
   :root {
     accent-color: var(--action-primary);
   }
-  /* Fokusrahmen nur bei Tastaturbedienung (DESIGN.md §10): Mausklicks und
-     programmatischer Fokus nach Klicks zeigen keinen Browser-Rahmen. */
   :focus:not(:focus-visible) {
     outline: none;
   }
-  /* Überschriften leicht enger gesetzt — ruhiger, hochwertiger Satz. */
   h1,
   h2,
   h3 {
-    letter-spacing: -0.011em;
+    letter-spacing: -0.018em;
   }
   a {
     text-underline-offset: 3px;
@@ -122,60 +206,51 @@
     background-clip: padding-box;
   }
   ::-webkit-scrollbar-thumb:hover {
-    background-color: #94a3b8;
+    background-color: #9b9285;
   }
 }
 
 @layer components {
-  /* Einheitliche Höhe (h-9, 36 px) für alle Buttons — verhindert unruhige Größen.
-     Varianten gemäß DESIGN.md §6.1; die Klassennamen bleiben für die
-     schrittweise Migration erhalten. */
   .btn {
-    @apply inline-flex h-9 items-center justify-center gap-1.5 whitespace-nowrap rounded-md px-3.5 text-sm font-medium transition-[color,background-color,border-color,box-shadow] duration-fast ease-out focus:outline-none focus-visible:shadow-focus disabled:cursor-not-allowed disabled:opacity-50;
+    @apply inline-flex h-9 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg px-3.5 text-sm font-medium transition-[color,background-color,border-color,box-shadow,transform] duration-fast ease-out active:scale-[0.985] focus:outline-none focus-visible:shadow-focus disabled:cursor-not-allowed disabled:opacity-50 disabled:active:scale-100;
   }
   .btn-primary {
-    @apply btn bg-brand-600 text-white shadow-sm hover:bg-brand-700 active:bg-brand-800;
+    @apply btn bg-brand-600 text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.18),0_1px_2px_rgba(16,38,107,0.22)] hover:bg-brand-700 active:bg-brand-800;
   }
   .btn-secondary {
-    @apply btn border border-strong bg-surface text-neutral-700 shadow-sm hover:bg-neutral-50 hover:text-primary active:bg-neutral-100;
+    @apply btn border border-strong bg-surface text-neutral-800 shadow-xs hover:border-neutral-400 hover:bg-surface-hover hover:text-primary active:bg-neutral-100;
   }
   .btn-ghost {
     @apply btn text-secondary hover:bg-neutral-100 hover:text-primary active:bg-neutral-150;
   }
   .btn-danger {
-    @apply btn bg-danger-600 text-white shadow-sm hover:bg-danger-700 active:bg-danger-800;
+    @apply btn bg-danger-600 text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.16),0_1px_2px_rgba(135,32,27,0.22)] hover:bg-danger-700 active:bg-danger-800;
   }
   .btn-danger-outline {
-    @apply btn border border-danger-200 bg-surface text-danger-700 hover:bg-danger-50;
+    @apply btn border border-danger-200 bg-surface text-danger-700 shadow-xs hover:border-danger-300 hover:bg-danger-50;
   }
-  /* Die Variante „success“ entfällt fachlich (DESIGN.md §6.1) und entspricht
-     jetzt der Primäraktion. */
   .btn-success {
     @apply btn-primary;
   }
-  /* Nach den Varianten definiert, damit die kleine Größe tatsächlich greift. */
   .btn-sm {
-    @apply h-7 gap-1 px-2.5 text-small;
+    @apply h-[30px] gap-1 rounded-md px-2.5 text-small;
   }
 
-  /* Eingaben/Selects mit gleicher Höhe wie Buttons für saubere Reihen. */
   .input {
-    @apply w-full rounded-md border border-strong bg-surface px-2.5 py-1.5 text-sm text-primary shadow-sm transition-[border-color,box-shadow] duration-fast ease-out placeholder:text-disabled focus:border-brand-500 focus:outline-none disabled:cursor-not-allowed disabled:border-subtle disabled:bg-neutral-50 disabled:text-secondary aria-[invalid=true]:border-danger-600 aria-[invalid=true]:focus:border-danger-600;
+    @apply w-full rounded-lg border border-strong bg-surface px-3 py-1.5 text-sm text-primary shadow-xs transition-[border-color,box-shadow,background-color] duration-fast ease-out placeholder:text-disabled hover:border-neutral-400 focus:border-brand-500 focus:shadow-focus focus:outline-none disabled:cursor-not-allowed disabled:border-subtle disabled:bg-neutral-50 disabled:text-secondary aria-[invalid=true]:border-danger-600 aria-[invalid=true]:focus:border-danger-600 aria-[invalid=true]:focus:shadow-focus-danger;
   }
   .label {
-    @apply mb-1 block text-small font-medium text-neutral-700;
+    @apply mb-1.5 block text-small font-medium text-neutral-700;
   }
   .card {
-    @apply rounded-lg border border-subtle bg-surface shadow-sm;
+    @apply rounded-xl border border-subtle bg-surface shadow-sm;
   }
-  /* Schalter für An/Aus-Einstellungen (DESIGN.md §6.3). Bleibt ein natives
-     Checkbox-Element: gleiche Formularwerte, Rolle und Tastaturbedienung. */
   .switch {
     @apply relative inline-block h-5 w-9 shrink-0 cursor-pointer appearance-none rounded-full bg-neutral-300 transition-colors duration-fast ease-out focus:outline-none focus-visible:shadow-focus disabled:cursor-not-allowed disabled:opacity-50;
   }
   .switch::before {
     content: "";
-    @apply absolute left-0.5 top-0.5 h-4 w-4 rounded-full bg-white shadow-sm transition-transform duration-fast ease-out;
+    @apply absolute left-0.5 top-0.5 h-4 w-4 rounded-full bg-white shadow-xs transition-transform duration-fast ease-out;
   }
   .switch:checked {
     @apply bg-brand-600;
@@ -185,15 +260,27 @@
   }
 }
 
-/* Eingaben/Selects so hoch wie Buttons. Bewusst außerhalb von @layer: Tailwind
-   würde die Regel sonst mit Varianten kombinieren (z. B. aus dem Code-Text
-   „enabled:input“), was einen ungültigen Selektor erzeugt. */
+/* Subtiles architektonisches Raster für dunkle Executive-Navy-Flächen (Login, Banner). */
+.bg-executive-navy {
+  background-color: var(--chrome-bg);
+  background-image:
+    radial-gradient(circle at 18% 12%, rgba(86, 139, 245, 0.16), transparent 46%),
+    radial-gradient(circle at 86% 88%, rgba(20, 104, 172, 0.18), transparent 52%),
+    linear-gradient(180deg, #101f3a 0%, #091224 100%);
+}
+.bg-executive-grid {
+  background-image:
+    radial-gradient(rgba(255, 255, 255, 0.08) 1px, transparent 1px);
+  background-size: 24px 24px;
+}
+
+/* Eingaben/Selects so hoch wie Buttons. */
 select.input,
 input.input:not([type="file"]) {
   height: 2.25rem;
 }
 
-/* Horizontal scrollbare Leisten (Reiter, Segmente, Chips) ohne sichtbaren Balken. */
+/* Horizontal scrollbare Leisten ohne sichtbaren Balken. */
 .scrollbar-none {
   scrollbar-width: none;
 }
@@ -212,11 +299,7 @@ details.collapsible[open] > summary .chev {
   transform: rotate(180deg);
 }
 
-/* iOS Safari zoomt beim Fokussieren von Feldern mit Schriftgröße < 16px
-   automatisch hinein — in der installierten App bleibt die Ansicht danach
-   „reingezoomt". Auf kleinen Screens daher alle Formularfelder ≥ 16px; das
-   unterbindet den Auto-Zoom, lässt Pinch-Zoom aber erlaubt. Unlayered →
-   gewinnt gegen Tailwinds text-sm ohne !important. Desktop bleibt unberührt. */
+/* iOS Safari Auto-Zoom verhindern */
 @media (max-width: 640px) {
   input:not([type="checkbox"]):not([type="radio"]),
   select,
@@ -225,7 +308,7 @@ details.collapsible[open] > summary .chev {
   }
 }
 
-/* Reduzierte Bewegung (DESIGN.md §3.8): Transitionen und Animationen aus. */
+/* Reduzierte Bewegung */
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
@@ -237,15 +320,13 @@ details.collapsible[open] > summary .chev {
   }
 }
 
-/* App-Seitenleiste (DESIGN.md §4.1): 56-px-Icon-Leiste oder 224 px ausgeklappt.
-   data-sidebar="auto" (keine gespeicherte Wahl) klappt erst ab xl aus. Beschriftungen
-   bleiben eingeklappt als sr-only im Barrierefreiheitsbaum. */
+/* App-Seitenleiste: 60-px-Icon-Leiste oder 240 px ausgeklappt. */
 .app-sidebar {
-  width: 3.5rem;
+  width: 3.75rem;
   transition: width var(--duration-slow) var(--ease-out);
 }
 .app-sidebar[data-sidebar="expanded"] {
-  width: 14rem;
+  width: 15rem;
 }
 .app-sidebar[data-sidebar="collapsed"] .sb-label {
   position: absolute;
@@ -264,7 +345,7 @@ details.collapsible[open] > summary .chev {
 }
 @media (min-width: 1280px) {
   .app-sidebar[data-sidebar="auto"] {
-    width: 14rem;
+    width: 15rem;
   }
   .app-sidebar[data-sidebar="auto"] .sb-collapsed-only {
     display: none !important;

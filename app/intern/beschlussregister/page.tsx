@@ -27,15 +27,15 @@ export default async function InternalResolutionsPage() {
         description="Beschlüsse in den Unterregistern pflegen, für die du freigeschaltet bist. Das Gesamtregister zeigt alle öffentlichen Beschlüsse und zusätzlich die nicht öffentlichen aus deinen Unterregistern."
         badges={<Badge tone={isPublic ? "success" : "neutral"} icon={Globe}>{isPublic ? "öffentlich sichtbar" : "nicht öffentlich"}</Badge>}
       />
-      <Link href="/intern/beschlussregister/gesamt" className="card flex items-center justify-between gap-3 p-4 transition hover:border-neutral-300 hover:shadow-sm">
-        <span className="flex items-center gap-3">
-          <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md bg-brand-50 text-brand-600" aria-hidden><Icon icon={Landmark} size={20} /></span>
+      <Link href="/intern/beschlussregister/gesamt" className="card group flex items-center justify-between gap-3 p-4 transition-[border-color,box-shadow,transform] duration-fast hover:-translate-y-0.5 hover:border-brand-300/90 hover:shadow-md">
+        <span className="flex items-center gap-3.5">
+          <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-brand-50 text-brand-700 ring-1 ring-inset ring-brand-200/70" aria-hidden><Icon icon={Landmark} size={20} /></span>
           <span>
-            <span className="block font-semibold text-primary">Gesamtregister</span>
+            <span className="block font-semibold text-primary transition-colors group-hover:text-brand-700">Gesamtregister</span>
             <span className="block text-xs text-muted">Alle öffentlichen Beschlüsse aller Unterregister, dazu die nicht öffentlichen deiner Unterregister</span>
           </span>
         </span>
-        <Icon icon={ChevronRight} className="text-disabled" />
+        <Icon icon={ChevronRight} className="text-disabled transition-transform duration-fast group-hover:translate-x-0.5 group-hover:text-secondary" />
       </Link>
       {registers.length === 0 ? (
         <div className="card px-6 py-12 text-center text-sm text-muted">
@@ -45,13 +45,13 @@ export default async function InternalResolutionsPage() {
       ) : (
         <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
           {registers.map((register) => (
-            <Link key={register.id} href={`/intern/beschlussregister/${register.id}`} className="card flex flex-col gap-2 p-5 transition hover:border-neutral-300 hover:shadow-sm">
+            <Link key={register.id} href={`/intern/beschlussregister/${register.id}`} className="card group flex flex-col gap-2.5 p-5 transition-[border-color,box-shadow,transform] duration-fast hover:-translate-y-0.5 hover:border-brand-300/90 hover:shadow-md">
               <span className="flex items-start justify-between gap-2">
-                <span className="break-words font-semibold text-primary">{register.name}</span>
+                <span className="break-words font-semibold text-primary transition-colors group-hover:text-brand-700">{register.name}</span>
                 <Badge tone={register.level === "write" ? "brand" : "neutral"}>{register.level === "write" ? "Lesen und schreiben" : "Lesen"}</Badge>
               </span>
               {register.description && <span className="line-clamp-2 text-sm text-secondary">{register.description}</span>}
-              <span className="text-small text-muted">{counts.get(register.id) ?? 0} {(counts.get(register.id) ?? 0) === 1 ? "Beschluss" : "Beschlüsse"}</span>
+              <span className="mt-auto text-small tabular-nums text-muted">{counts.get(register.id) ?? 0} {(counts.get(register.id) ?? 0) === 1 ? "Beschluss" : "Beschlüsse"}</span>
             </Link>
           ))}
         </div>

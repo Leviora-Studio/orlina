@@ -80,19 +80,19 @@ export async function AppShell({ user, children }: { user: User; children: React
         search={<CommandPalette entries={palette} />}
       />
       <div className="min-w-0 flex-1">
-        <header className="sticky top-0 z-topbar flex h-14 items-center justify-between gap-2 border-b border-subtle bg-surface px-4 md:hidden">
+        <header className="bg-executive-navy sticky top-0 z-topbar flex h-14 items-center justify-between gap-2 border-b border-white/10 px-4 text-white shadow-sm md:hidden">
           <Link href="/intern" className="flex items-center rounded-md focus-visible:shadow-focus focus-visible:outline-none">
             {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img src="/brand/orlina-logo.svg" alt="Orlina" className="h-10 w-auto" />
+            <img src="/brand/orlina-logo-dark.svg" alt="Orlina" className="h-9 w-auto" />
           </Link>
-          <div className="flex items-center gap-1">
+          <div className="flex items-center gap-1.5">
             <MobileSearchButton />
             <Link href="/intern/konto" aria-label="Konto" className="rounded-full focus-visible:shadow-focus focus-visible:outline-none">
-              <Avatar username={displayName} src={avatarUrl(user)} size={32} />
+              <Avatar username={displayName} src={avatarUrl(user)} size={32} className="ring-2 ring-white/20" />
             </Link>
           </div>
         </header>
-        <main id="main" className="w-full px-4 pb-28 pt-6 md:px-6 md:pb-12 xl:px-8">
+        <main id="main" className="w-full px-4 pb-28 pt-6 md:px-7 md:pb-12 md:pt-7 xl:px-10">
           {children}
         </main>
       </div>

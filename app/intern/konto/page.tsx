@@ -78,10 +78,12 @@ export default async function KontoPage() {
 
   return (
     <div className="mx-auto max-w-settings">
-      <h1 className="text-2xl font-bold text-primary">Mein Konto</h1>
-      <div className="mb-6 mt-4 flex items-center gap-4">
-        <Avatar username={user.name ?? user.username} src={avatarSrc} size={56} />
-        <div className="min-w-0">
+      <div className="mb-6 border-b border-subtle pb-5">
+        <h1 className="text-2xl font-bold tracking-tight text-primary">Mein Konto</h1>
+      </div>
+      <div className="card mb-6 flex flex-wrap items-center gap-4 p-5">
+        <Avatar username={user.name ?? user.username} src={avatarSrc} size={56} className="ring-2 ring-subtle" />
+        <div className="min-w-0 flex-1">
           <p className="text-base font-semibold text-primary">{user.name ?? user.username}</p>
           <p className="text-small text-muted">
             Benutzername: {user.username} · Rolle: {roleLabel}

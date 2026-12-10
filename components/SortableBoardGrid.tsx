@@ -27,12 +27,12 @@ import { ArrowRightLeft, BookOpenText, ChartPie, Columns3, GripVertical, Package
 import { Icon } from "./ui/Icon";
 
 /** Resource kind derived from the link target (DESIGN.md §6.10). */
-function kindIcon(hrefBase: string, item: { isSystemBoard?: boolean }): { icon: LucideIcon; iconClass: string } {
-  if (item.isSystemBoard) return { icon: ArrowRightLeft, iconClass: "text-warning-600" };
-  if (hrefBase.startsWith("/finanzen")) return { icon: ChartPie, iconClass: "text-brand-600" };
-  if (hrefBase.includes("/inventar")) return { icon: Package, iconClass: "text-brand-600" };
-  if (hrefBase.includes("/kassenbuch")) return { icon: BookOpenText, iconClass: "text-brand-600" };
-  return { icon: Columns3, iconClass: "text-brand-600" };
+function kindIcon(hrefBase: string, item: { isSystemBoard?: boolean }): { icon: LucideIcon; boxClass: string } {
+  if (item.isSystemBoard) return { icon: ArrowRightLeft, boxClass: "bg-warning-50 text-warning-700 ring-warning-200/80" };
+  if (hrefBase.startsWith("/finanzen")) return { icon: ChartPie, boxClass: "bg-success-50 text-success-700 ring-success-200/80" };
+  if (hrefBase.includes("/inventar")) return { icon: Package, boxClass: "bg-warning-50 text-warning-700 ring-warning-200/80" };
+  if (hrefBase.includes("/kassenbuch")) return { icon: BookOpenText, boxClass: "bg-brand-50 text-brand-700 ring-brand-200/80" };
+  return { icon: Columns3, boxClass: "bg-brand-50 text-brand-700 ring-brand-200/80" };
 }
 
 export type BoardCard = {
@@ -60,37 +60,39 @@ function CardContent({
       <Link
         href={`${hrefBase}${item.id}`}
         aria-label={item.name}
-        className="absolute inset-0 rounded-lg focus-visible:shadow-focus focus-visible:outline-none"
+        className="absolute inset-0 rounded-xl focus-visible:shadow-focus focus-visible:outline-none"
       />
       {/* Griff liegt über dem Link (z-10) und bleibt zieh-/klickbar. */}
       <button
         type="button"
         {...handleProps}
-        className="absolute right-2 top-2 z-10 inline-flex h-8 w-8 cursor-grab touch-none items-center justify-center rounded-lg text-disabled opacity-100 transition-opacity duration-fast hover:bg-neutral-100 hover:text-secondary active:cursor-grabbing sm:opacity-0 sm:group-hover:opacity-100 sm:focus-visible:opacity-100"
+        className="absolute right-2.5 top-2.5 z-10 inline-flex h-8 w-8 cursor-grab touch-none items-center justify-center rounded-lg text-disabled opacity-100 transition-opacity duration-fast hover:bg-neutral-100 hover:text-secondary active:cursor-grabbing sm:opacity-0 sm:group-hover:opacity-100 sm:focus-visible:opacity-100"
         aria-label="Zum Sortieren ziehen"
         title="Ziehen zum Sortieren"
       >
         <Icon icon={GripVertical} />
       </button>
-      <div className="flex items-start gap-2 pr-8">
-        <Icon icon={kind.icon} size={16} className={clsx("mt-1 shrink-0", kind.iconClass)} />
+      <div className="flex items-start gap-3 pr-8">
+        <span className={clsx("mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl ring-1 ring-inset", kind.boxClass)}>
+          <Icon icon={kind.icon} size={18} />
+        </span>
         <div className="min-w-0">
-          <h2 className="break-words text-base font-semibold text-primary">{item.name}</h2>
+          <h2 className="break-words text-base font-semibold text-primary transition-colors duration-fast group-hover:text-brand-700">{item.name}</h2>
           {item.description && (
-            <p className="mt-0.5 line-clamp-2 text-small text-muted">
+            <p className="mt-1 line-clamp-2 text-small text-muted">
               {item.description}
             </p>
           )}
         </div>
       </div>
-      {(item.isSystemBoard || item.isOwner) && <div className="mt-auto flex flex-wrap gap-1.5 pt-3">
+      {(item.isSystemBoard || item.isOwner) && <div className="mt-auto flex flex-wrap gap-1.5 pt-3.5">
         {item.isSystemBoard && (
-          <span className="inline-flex h-6 items-center gap-1 rounded bg-warning-50 px-2 text-xs font-medium text-warning-800">
+          <span className="inline-flex h-6 items-center gap-1 rounded-md bg-warning-50 px-2 text-xs font-medium text-warning-800 ring-1 ring-inset ring-warning-200/80">
             System-Board · Leihvorgänge
           </span>
         )}
         {item.isOwner && (
-          <span className="inline-flex h-6 items-center rounded bg-brand-50 px-2 text-xs font-medium text-brand-700">
+          <span className="inline-flex h-6 items-center rounded-md bg-brand-50 px-2 text-xs font-medium text-brand-800 ring-1 ring-inset ring-brand-200/80">
             Eigentümer
           </span>
         )}
@@ -113,7 +115,7 @@ function SortableCard({
       ref={setNodeRef}
       style={{ transform: CSS.Transform.toString(transform), transition }}
       className={clsx(
-        "card group relative flex h-full flex-col p-4 transition-[border-color,box-shadow] duration-fast hover:border-brand-200 hover:shadow-md",
+        "card group relative flex h-full flex-col p-5 transition-[border-color,box-shadow,transform] duration-fast hover:-translate-y-0.5 hover:border-brand-300/90 hover:shadow-md",
         isDragging && "border-2 border-dashed border-brand-300 bg-brand-50/50 shadow-none [&>*]:invisible",
       )}
     >

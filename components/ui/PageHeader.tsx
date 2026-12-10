@@ -29,20 +29,20 @@ export function PageHeader({
   className?: string;
 }) {
   return (
-    <header className={`mb-5 ${className ?? ""}`}>
-      {breadcrumbs && breadcrumbs.length > 0 && <Breadcrumbs items={breadcrumbs} className="mb-2" />}
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+    <header className={`mb-6 ${tabs ? "border-b border-subtle" : "border-b border-subtle pb-5"} ${className ?? ""}`}>
+      {breadcrumbs && breadcrumbs.length > 0 && <Breadcrumbs items={breadcrumbs} className="mb-2.5" />}
+      <div className="flex flex-col gap-3.5 sm:flex-row sm:items-start sm:justify-between">
         <div className="min-w-0">
           <h1 className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5 break-words text-2xl font-bold tracking-tight text-primary">
             <span className="min-w-0 break-words">{title}</span>
             {badges}
           </h1>
-          {description && <div className="mt-1 max-w-prose text-sm text-secondary">{description}</div>}
-          {meta && <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-small text-muted">{meta}</div>}
+          {description && <div className="mt-1.5 max-w-prose text-sm text-secondary">{description}</div>}
+          {meta && <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-small text-muted">{meta}</div>}
         </div>
         {actions && <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto sm:shrink-0 sm:justify-end">{actions}</div>}
       </div>
-      {tabs && <div className="mt-4">{tabs}</div>}
+      {tabs && <div className="mt-4 -mb-px">{tabs}</div>}
     </header>
   );
 }

@@ -66,7 +66,7 @@ export function ResolutionList({
 
       <div className="card hidden overflow-hidden md:block">
         <table className="w-full text-sm">
-          <thead className="border-b border-default bg-neutral-50 text-left text-xs font-medium text-secondary">
+          <thead className="border-b border-default bg-sunken/65 text-left text-xs font-semibold text-secondary">
             <tr>
               <th scope="col" className="h-10 px-4 font-medium">Nummer</th>
               <th scope="col" className="h-10 px-4 font-medium">Beschluss</th>
@@ -78,7 +78,7 @@ export function ResolutionList({
           <tbody>
             {rows.map((row) => (
               <tr key={row.id} className="relative border-b border-subtle align-top last:border-0 hover:bg-surface-hover has-[a:focus-visible]:outline has-[a:focus-visible]:outline-2 has-[a:focus-visible]:-outline-offset-2 has-[a:focus-visible]:outline-brand-500">
-                <td className="whitespace-nowrap px-4 py-3 text-small font-medium tabular-nums text-primary">
+                <td className="whitespace-nowrap px-4 py-3 text-small font-semibold tabular-nums text-brand-700">
                   <Link href={detailHref(row)} className="after:absolute after:inset-0 focus-visible:outline-none">{row.number}</Link>
                 </td>
                 <td className="px-4 py-3">

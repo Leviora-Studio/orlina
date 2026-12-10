@@ -19,10 +19,8 @@ function normalize(value: string) {
 export const OPEN_SEARCH_EVENT = "orlina:open-search";
 
 /**
- * Quick navigation (⌘K / Strg K), DESIGN.md §4.1. Searches only navigation
- * targets that the layout already loaded for the current user; no card search
- * and no extra endpoint. Rendered once (in the sidebar); its trigger adapts to
- * the expanded sidebar and the icon rail.
+ * Quick navigation (⌘K / Strg K). Searches only navigation targets already
+ * loaded for the current user; no card search and no extra endpoint.
  */
 export function CommandPalette({ entries }: { entries: PaletteEntry[] }) {
   const router = useRouter();
@@ -106,27 +104,29 @@ export function CommandPalette({ entries }: { entries: PaletteEntry[] }) {
         ref={triggerRef}
         type="button"
         onClick={() => setOpen(true)}
-        className="flex h-9 w-full items-center gap-3 whitespace-nowrap rounded-md border border-subtle bg-neutral-50 px-[11px] text-sm text-muted transition-colors duration-fast hover:border-strong hover:text-secondary focus-visible:shadow-focus focus-visible:outline-none"
+        className="flex h-9 w-full items-center gap-3 whitespace-nowrap rounded-lg border border-white/10 bg-white/[0.06] px-[11px] text-sm text-[#9FB3D4] transition-[background-color,border-color,color] duration-fast hover:border-white/20 hover:bg-white/[0.11] hover:text-white focus-visible:shadow-focus focus-visible:outline-none"
         aria-label="Schnellsuche öffnen"
         data-sidebar-tip={`Suchen (${mac ? "⌘K" : "Strg K"})`}
       >
-        <Icon icon={Search} size={16} />
+        <Icon icon={Search} size={16} className="text-[#839AC0]" />
         <span className="sb-expanded-only flex-1 text-left">Suchen…</span>
-        <kbd className="sb-expanded-only rounded border border-subtle bg-surface px-1.5 tabular-nums text-2xs font-medium text-muted">{mac ? "⌘K" : "Strg K"}</kbd>
+        <kbd className="sb-expanded-only rounded-md border border-white/15 bg-white/[0.08] px-1.5 py-0.5 tabular-nums text-2xs font-medium text-[#BDCEE9]">
+          {mac ? "⌘K" : "Strg K"}
+        </kbd>
       </button>
       {open &&
         createPortal(
-          <div className="fixed inset-0 z-modal flex items-start justify-center px-4 pt-[12vh]" role="presentation">
-            <div className="absolute inset-0 bg-overlay animate-fade-in" onClick={close} aria-hidden />
+          <div className="fixed inset-0 z-modal flex items-start justify-center px-4 pt-[11vh]" role="presentation">
+            <div className="absolute inset-0 animate-fade-in bg-overlay backdrop-blur-[2px]" onClick={close} aria-hidden />
             <div
               role="dialog"
               aria-modal="true"
               aria-label="Schnellsuche"
-              className="relative w-full max-w-xl overflow-hidden rounded-2xl border border-subtle bg-surface shadow-xl animate-dialog-in"
+              className="relative w-full max-w-xl animate-dialog-in overflow-hidden rounded-2xl border border-subtle bg-surface shadow-xl"
               onKeyDown={onKeyDown}
             >
-              <div className="flex items-center gap-3 border-b border-subtle px-4">
-                <Icon icon={Search} size={18} className="text-muted" />
+              <div className="flex items-center gap-3 border-b border-subtle bg-surface-hover px-4">
+                <Icon icon={Search} size={18} className="text-brand-600" />
                 <input
                   ref={inputRef}
                   value={query}
@@ -140,16 +140,22 @@ export function CommandPalette({ entries }: { entries: PaletteEntry[] }) {
                   aria-activedescendant={results[active] ? `command-entry-${results[active].id}` : undefined}
                   className="h-14 flex-1 bg-transparent text-base text-primary outline-none placeholder:text-disabled"
                 />
-                <kbd className="rounded border border-subtle bg-neutral-50 px-1.5 tabular-nums text-2xs text-muted">Esc</kbd>
+                <kbd className="rounded-md border border-subtle bg-surface px-1.5 py-0.5 tabular-nums text-2xs font-medium text-muted shadow-xs">
+                  Esc
+                </kbd>
               </div>
-              <ul ref={listRef} id="command-palette-results" role="listbox" className="max-h-[50vh] overflow-y-auto p-2">
-                {results.length === 0 && <li className="px-3 py-8 text-center text-small text-muted">Keine Treffer für „{query}“.</li>}
+              <ul ref={listRef} id="command-palette-results" role="listbox" className="max-h-[52vh] overflow-y-auto p-2">
+                {results.length === 0 && <li className="px-3 py-10 text-center text-small text-muted">Keine Treffer für „{query}“.</li>}
                 {results.map((entry, index) => {
                   const header = entry.group !== lastGroup ? entry.group : null;
                   lastGroup = entry.group;
                   return (
                     <li key={entry.id} role="presentation">
-                      {header && <div className="px-3 pb-1 pt-3 text-xs font-medium text-muted first:pt-1">{header}</div>}
+                      {header && (
+                        <div className="px-3 pb-1 pt-3 text-2xs font-semibold uppercase tracking-[0.06em] text-muted first:pt-1.5">
+                          {header}
+                        </div>
+                      )}
                       <button
                         type="button"
                         id={`command-entry-${entry.id}`}
@@ -159,13 +165,19 @@ export function CommandPalette({ entries }: { entries: PaletteEntry[] }) {
                         onMouseMove={() => setActive(index)}
                         onClick={() => go(entry)}
                         className={clsx(
-                          "flex h-10 w-full items-center gap-3 rounded-lg px-3 text-left text-sm",
-                          index === active ? "bg-neutral-100 text-primary" : "text-secondary",
+                          "flex h-10 w-full items-center gap-3 rounded-lg px-3 text-left text-sm transition-colors duration-fast",
+                          index === active ? "bg-selected text-brand-800" : "text-secondary",
                         )}
                       >
-                        <span className="min-w-0 flex-1 truncate font-medium text-primary">{entry.label}</span>
-                        {entry.hint && <span className="max-w-[40%] truncate text-xs text-muted">{entry.hint}</span>}
-                        {index === active && <Icon icon={CornerDownLeft} size={14} className="text-muted" />}
+                        <span className={clsx("min-w-0 flex-1 truncate font-medium", index === active ? "text-brand-900" : "text-primary")}>
+                          {entry.label}
+                        </span>
+                        {entry.hint && (
+                          <span className={clsx("max-w-[40%] truncate text-xs", index === active ? "text-brand-700" : "text-muted")}>
+                            {entry.hint}
+                          </span>
+                        )}
+                        {index === active && <Icon icon={CornerDownLeft} size={14} className="text-brand-600" />}
                       </button>
                     </li>
                   );

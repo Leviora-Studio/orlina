@@ -24,11 +24,11 @@ export function EmptyState({
   compact?: boolean;
 }) {
   return (
-    <div className={clsx("flex flex-col items-center text-center", compact ? "px-4 py-5" : "px-6 py-8", className)}>
-      <span className="flex h-10 w-10 items-center justify-center rounded-full bg-brand-50 text-brand-600">
-        <Icon icon={icon} size={20} />
+    <div className={clsx("flex flex-col items-center text-center", compact ? "px-4 py-6" : "px-6 py-10", className)}>
+      <span className="flex h-12 w-12 items-center justify-center rounded-2xl bg-brand-50 text-brand-600 ring-1 ring-inset ring-brand-200/70">
+        <Icon icon={icon} size={22} />
       </span>
-      <div className="mt-3 text-sm font-semibold text-primary">{title}</div>
+      <div className="mt-3.5 text-sm font-semibold text-primary">{title}</div>
       {description && <p className="mt-1 max-w-sm text-small text-muted">{description}</p>}
       {action && <div className="mt-4 flex flex-wrap justify-center gap-2">{action}</div>}
     </div>

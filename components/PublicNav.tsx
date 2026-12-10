@@ -31,11 +31,19 @@ export async function PublicNav({ current }: { current: PublicArea }) {
       : []),
   ];
   return (
-    <header className="mb-10 flex flex-col items-start gap-4 border-b border-subtle pb-5">
-      <Link href={current === "beschluesse" ? resolutionsHref() : portalHref("/")} className="-ml-1.5 flex items-center rounded-md focus-visible:shadow-focus focus-visible:outline-none">
-        {/* eslint-disable-next-line @next/next/no-img-element */}
-        <img src="/brand/orlina-logo.svg" alt="Orlina" className="h-11 w-auto" />
-      </Link>
+    <header className="mb-10 flex flex-col gap-5 border-b border-subtle pb-6">
+      <div className="flex items-center justify-between gap-4">
+        <Link
+          href={current === "beschluesse" ? resolutionsHref() : portalHref("/")}
+          className="-ml-1.5 flex items-center rounded-lg focus-visible:shadow-focus focus-visible:outline-none"
+        >
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img src="/brand/orlina-logo.svg" alt="Orlina" className="h-11 w-auto" />
+        </Link>
+        <span className="hidden rounded-full border border-subtle bg-surface px-3 py-1 text-xs font-medium text-muted shadow-xs sm:inline-flex">
+          Öffentliches Portal
+        </span>
+      </div>
       <nav aria-label="Öffentliche Bereiche" className="scrollbar-none -mx-1 overflow-x-auto px-1">
         <div className={segmentedGroupClass}>
           {areas.map((a) =>

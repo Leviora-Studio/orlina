@@ -57,5 +57,5 @@ export function ConfirmError({ children }: { children: ReactNode }) {
 }
 
 export function ConfirmFooter({ children }: { children: ReactNode }) {
-  return <div className="-mx-6 -mb-6 mt-6 flex flex-col-reverse gap-2 border-t border-subtle bg-neutral-25 px-6 py-4 sm:flex-row sm:justify-end">{children}</div>;
+  return <div className="-mx-6 -mb-6 mt-6 flex flex-col-reverse gap-2 border-t border-subtle bg-neutral-50/75 px-6 py-4 sm:flex-row sm:justify-end">{children}</div>;
 }

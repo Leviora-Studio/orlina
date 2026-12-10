@@ -328,7 +328,7 @@ export function KanbanBoard({
 
   return (
     <div data-live-refresh-block={activeId!=null}>
-      <div data-live-refresh-filter className="mb-4 flex flex-wrap items-end gap-x-3 gap-y-3">
+      <div data-live-refresh-filter className="card mb-5 flex flex-wrap items-end gap-x-3 gap-y-3 p-3.5">
         <div className={segmentedGroupClass} role="group" aria-label="Board-Ansicht">
           {([["kanban", "Kanban"], ["list", "Liste"], ["table", "Tabelle"], ["calendar", "Kalender"]] as const).map(([key, label]) => (
             <button key={key} type="button" aria-pressed={view === key}
@@ -388,8 +388,8 @@ export function KanbanBoard({
             )}
             {showOverdueFilter && (
               <label className={clsx(
-                "inline-flex h-9 shrink-0 cursor-pointer select-none items-center gap-1.5 rounded-md border px-3 text-sm font-medium shadow-sm transition-colors duration-fast",
-                fOverdue ? "border-danger-200 bg-danger-50 text-danger-800" : "border-strong bg-surface text-neutral-700 hover:bg-neutral-50",
+                "inline-flex h-9 shrink-0 cursor-pointer select-none items-center gap-1.5 rounded-lg border px-3 text-sm font-medium shadow-xs transition-colors duration-fast",
+                fOverdue ? "border-danger-200 bg-danger-50 text-danger-800" : "border-strong bg-surface text-neutral-700 hover:bg-surface-hover",
               )}>
                 <input
                   type="checkbox"
@@ -516,11 +516,11 @@ function Column({
       ref={setNodeRef}
       data-status-id={status.id}
       className={clsx(
-        "flex w-[296px] shrink-0 flex-col rounded-lg p-2 transition-[background-color,box-shadow] duration-fast md:max-h-[calc(100vh-11.5rem)]",
-        isOver ? "border border-brand-300 bg-brand-50/70" : "border border-subtle bg-neutral-100/70",
+        "flex w-[304px] shrink-0 flex-col rounded-2xl p-2.5 transition-[background-color,border-color,box-shadow] duration-fast md:max-h-[calc(100vh-12.5rem)]",
+        isOver ? "border border-brand-400 bg-brand-50/75 shadow-sm" : "border border-subtle/90 bg-sunken/80",
       )}
     >
-      <div className="mb-2 flex h-8 shrink-0 items-center justify-between gap-2 px-1.5">
+      <div className="mb-2.5 flex h-8 shrink-0 items-center justify-between gap-2 px-1.5">
         <h3 className="min-w-0 truncate text-sm font-semibold text-primary" title={status.name}>{status.name}</h3>
         <div className="flex shrink-0 items-center gap-1.5">
           {markers.map((marker) => (
@@ -528,7 +528,7 @@ function Column({
               <Icon icon={marker.icon} size={14} />
             </span>
           ))}
-          <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-neutral-150 px-1.5 text-2xs font-semibold tabular-nums text-secondary">
+          <span className="inline-flex h-5 min-w-6 items-center justify-center rounded-full bg-surface px-1.5 text-2xs font-semibold tabular-nums text-primary shadow-xs ring-1 ring-inset ring-subtle">
             {cardIds.length}
           </span>
         </div>
@@ -583,11 +583,11 @@ function SortableCard({
       {...listeners}
       onClick={() => onOpen(card.id)}
       className={clsx(
-        "rounded-lg border bg-surface p-3 shadow-xs transition-[border-color,box-shadow] duration-fast hover:shadow-sm",
+        "rounded-xl border bg-surface p-3.5 shadow-xs transition-[border-color,box-shadow,transform] duration-fast hover:-translate-y-0.5 hover:shadow-md",
         canEdit ? "cursor-grab touch-none active:cursor-grabbing" : "cursor-pointer",
         card.withdrawn ? "border-danger-600 bg-danger-50 ring-1 ring-danger-600/30" : card.pendingLock ? "border-danger-600 ring-1 ring-danger-600/30" : card.resubmitted
-          ? "border-warning-200 hover:border-warning-600/60"
-          : "border-subtle hover:border-neutral-300",
+          ? "border-warning-300 hover:border-warning-500"
+          : "border-subtle hover:border-brand-300/80",
         isDragging && "border-2 border-dashed border-brand-300 bg-brand-50/50 shadow-none [&>*]:invisible",
       )}
     >
@@ -625,11 +625,11 @@ function CardView({
     <div
       className={clsx(
         dragging &&
-          "rotate-1 cursor-grabbing rounded-lg border border-subtle bg-surface p-3 shadow-md ring-2 ring-brand-400",
+          "rotate-1 cursor-grabbing rounded-xl border border-brand-300 bg-surface p-3.5 shadow-lg ring-2 ring-brand-400/70",
       )}
     >
       {visibleSet.has("number") && card.number && (
-        <div className="mb-0.5 tabular-nums text-xs font-semibold text-brand-600">{card.number}</div>
+        <div className="mb-1 inline-flex items-center rounded-md bg-brand-50 px-1.5 py-0.5 tabular-nums text-2xs font-semibold text-brand-700 ring-1 ring-inset ring-brand-200/70">{card.number}</div>
       )}
       <div className="line-clamp-3 break-words text-sm font-medium text-primary">{card.title}</div>
       {visibleSet.has("applicant") && card.applicant && (

@@ -14,15 +14,26 @@ function initials(username: string): string {
   return username.slice(0, 2).toUpperCase();
 }
 
-// Deterministische, kräftige Farbe aus dem Benutzernamen mit weißen Initialen
-// (wie vor dem Redesign, DESIGN.md §6.13).
+// Kuratierte, ruhige Farbtöne harmonisiert mit warmem Naturpapier und Executive Navy.
+const PALETTE = [
+  "#1E4D8C",
+  "#2B6CB0",
+  "#1B6B5C",
+  "#2F7A52",
+  "#8C5A2B",
+  "#A64B2A",
+  "#8F3448",
+  "#5B4486",
+  "#3B5B6E",
+  "#6B632E",
+];
+
 function colorFor(username: string): string {
   let hash = 0;
   for (let i = 0; i < username.length; i++) {
     hash = username.charCodeAt(i) + ((hash << 5) - hash);
   }
-  const hue = Math.abs(hash) % 360;
-  return `hsl(${hue} 55% 45%)`;
+  return PALETTE[Math.abs(hash) % PALETTE.length];
 }
 
 export function Avatar({
