@@ -534,7 +534,9 @@ function Column({
         </div>
       </div>
       <SortableContext items={cardIds} strategy={verticalListSortingStrategy}>
-        <div className="-mx-1 flex min-h-[64px] flex-1 flex-col gap-2 px-1 pb-1 md:overflow-y-auto">
+        {/* Innenabstand oben/seitlich mit Gegenversatz: Die angehobene Hover-Karte
+            (Versatz, Rahmen, Schatten) wird vom Scrollcontainer nicht abgeschnitten. */}
+        <div className="-mx-1.5 -mt-1 flex min-h-[64px] flex-1 flex-col gap-2 px-1.5 pb-1.5 pt-1 md:overflow-y-auto">
           {cardIds.map((id) => {
             const c = cardById.get(id);
             return c ? (
