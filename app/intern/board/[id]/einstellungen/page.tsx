@@ -219,7 +219,7 @@ export default async function BoardSettingsPage({
 
   return (
     <div className="mx-auto max-w-settings py-2">
-      <PageHeader
+      <PageHeader sticky
         breadcrumbs={[{ label: "Boards", href: "/intern/boards" }, { label: board.name, href: `/intern/board/${boardId}` }, { label: "Einstellungen" }]}
         title="Board-Einstellungen"
         meta={<span>{board.name}</span>}

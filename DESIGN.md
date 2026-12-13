@@ -446,6 +446,7 @@ Tailwind-Standard bleibt (`sm 640`, `md 768`, `lg 1024`, `xl 1280`, `2xl 1536`).
 - Die Befehlspalette (`components/shell/CommandPalette.tsx`) existiert genau einmal (in der Seitenleiste) und durchsucht clientseitig **nur bereits geladene Navigationsziele** (zugängliche Boards, Finanzübersichten, Kassenbücher, Inventare, Sitzungsbereiche, feste Seiten) und bietet Schnellaktionen. **Keine** Kartensuche und kein neuer Endpunkt. Der Mobilkopf öffnet dieselbe Instanz über das Fensterereignis `orlina:open-search`.
 - **Brotkrumen** stehen im Seitenkopf (§13).
 - Sticky-Elemente im Inhalt (Einstellungsnavigation, Admin-Navigation, Kartendetail-Seitenspalte, Report-Baukasten) kleben ab `lg` bei `top-6`; Sprungziele verwenden `scroll-mt-20 md:scroll-mt-6`, weil nur mobil eine Kopfleiste darüber liegt.
+- Der interne Bereich unterbindet elastisches Überscrollen des Dokuments (`overscroll-behavior-y: none` auf `html`/`body`, solange die App-Shell geladen ist), damit die Seitenleiste nie mitrutscht. Öffentliche Seiten behalten das Browserverhalten.
 
 **Hauptbereich:** `bg-app`, Inhalt in `<main id="main">` mit Seitenrändern aus §3.5. Ein „Zum Inhalt springen“-Link ist das erste fokussierbare Element.
 
@@ -990,7 +991,7 @@ Detailseite (§5.5).
 
 **Leihvorgang:** Stepper (Eingegangen → … → Zurückgegeben, aus Spalten abgeleitet) oben, darunter Entleiher, Zeitraum, Stücke (Tabelle mit Menge), Vertrag, Hinweis für Entleiher.
 
-**Gegenstand bearbeiten (`ItemFormModal`):** Modal `xl` mit zwei Spalten ab `lg` (links Stammdaten, rechts Kauf/Notizen), Abschnittsuntertitel.
+**Gegenstand anlegen/bearbeiten (`ItemFormModal`):** Modal `max-w-4xl` mit festem Raster; Abschnitte Allgemein · Einordnung · Zustand & Ausleihe · Kauf · Notizen als leise Untertitel (11/600 uppercase muted) mit Trennlinie statt verschachtelter Boxen. Kurze Felder (Stückzahl, Preis, Kaufdatum, Zustand) schmal, Bezeichnung und Notizen breit. „+ Neu“ für Obergruppe, Kategorie und Standort als dezenter Textlink rechts neben der Beschriftung. „Entleihbar“ als Schalter mit Erläuterung, Kaufdatum über den `DatePicker`. Fuß sticky: „Löschen“ links (nur beim Bearbeiten), „Abbrechen“ und Primäraktion rechts.
 
 ### 8.12 Vorlagen (`/vorlagen/*`)
 
@@ -1280,4 +1281,5 @@ Diese Punkte ersetzen die entsprechenden Vorgaben weiter oben.
     - **Papierton zurückgenommen:** Die Neutralskala (`tailwind.config.ts`) und die Flächen-/Linien-Variablen in `app/globals.css` sind nur noch ein Hauch warm (App-Hintergrund `#F6F6F3`, vertiefte Fläche `#EEEDE9`, Linien `#E6E4DF`/`#D9D6D0`/`#C6C2BB`). Weiße Oberflächen, Executive-Navy-Seitenleiste und Blau als Aktionsfarbe bleiben.
     - **Schwebende Icon-Leiste:** Eingeklappt (auch `auto` unter `xl`) ist die Seitenleiste 60 px breit und schwebt mit 12 px Abstand zu Rand, oben und unten, `border-radius` 18 px, feinem Rand und weichem Navy-Schatten wie eine Karte. Ausgeklappt (240 px) bleibt sie bündig angedockt. Übergänge von Breite, Abstand, Höhe und Radius mit `duration-slow`; Tooltips positionieren sich am rechten Rand der Leiste.
     - **Einheitliche Kontrollhöhen:** Buttons, Eingabe- und Auswahlfelder, DatePicker, Suchfelder und Segmente in einer Zeile sind 36 px hoch; 30 px (`btn-sm`) nur, wenn die ganze Zeile kompakt ist. Buttons, die mehrzeilig umbrechen dürfen, verwenden `.btn-wrap` (einzeilig exakt 36 px) statt `h-auto min-h-9 py-2`.
+    - **Einstellungsseiten mit stehendem Kopf:** Ab `lg` und mindestens 640 px Fensterhöhe bleibt der Seitenkopf (`PageHeader sticky`, Brotkrumen, Titel, Meta) oben stehen; Inhalte verschwinden an seiner Trennlinie. Die Abschnittsnavigation klebt direkt darunter (24 px Abstand), scrollt bei vielen Einträgen eigenständig, und Sprungziele landen unter dem Kopf (Höhe als `--page-header-h`). Mobil scrollt der Kopf wie bisher mit.
     - **Schrift:** IBM Plex Sans steht unter der SIL Open Font License 1.1 ohne reservierten Schriftnamen (`app/fonts/OFL.txt`) und darf kommerziell genutzt, eingebettet und als Webfont ausgeliefert werden; der Lizenztext liegt bei.

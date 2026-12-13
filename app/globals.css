@@ -414,3 +414,44 @@ details.collapsible[open] > summary .chev {
     display: none !important;
   }
 }
+
+/* Interner Bereich: kein elastisches Überscrollen des Dokuments. Sonst rutscht
+   die Seitenleiste beim kräftigen Scrollen mit und gibt oben/unten den
+   Seitenhintergrund frei. Öffentliche Seiten behalten das Browserverhalten. */
+html:has(.app-shell),
+html:has(.app-shell) body {
+  overscroll-behavior-y: none;
+}
+
+/* Einstellungsseiten (DESIGN.md §5.4): Abschnittsnavigation klebt oben und
+   scrollt bei vielen Einträgen eigenständig. */
+@media (min-width: 1024px) {
+  .settings-nav {
+    position: sticky;
+    top: 1.75rem;
+    max-height: calc(100vh - 2.75rem);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+  }
+}
+
+/* Ab ausreichender Höhe bleibt zusätzlich der Seitenkopf stehen; Navigation und
+   Sprungziele liegen direkt darunter (Höhe aus StickyHeaderFrame). */
+@media (min-width: 1024px) and (min-height: 640px) {
+  .page-header-sticky {
+    position: sticky;
+    top: 0;
+    z-index: 20;
+    margin-top: -1.75rem;
+    padding-top: 1.75rem;
+    background-color: var(--bg-app);
+  }
+  html.has-sticky-header .settings-nav {
+    top: calc(var(--page-header-h, 0px) + 1.5rem);
+    max-height: calc(100vh - var(--page-header-h, 0px) - 2.5rem);
+  }
+  html.has-sticky-header main [id] {
+    scroll-margin-top: calc(var(--page-header-h, 0px) + 1rem);
+  }
+}

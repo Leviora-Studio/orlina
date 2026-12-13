@@ -3,11 +3,13 @@
 
 import type { ReactNode } from "react";
 import { Breadcrumbs, type Crumb } from "./Breadcrumbs";
+import { StickyHeaderFrame } from "./StickyHeaderFrame";
 
 /**
  * Shared page header (DESIGN.md §5.1): breadcrumbs, one h1, optional badges,
  * description, meta line and actions (max. one primary, right-most), optional
- * tabs closing the header.
+ * tabs closing the header. `sticky` hält den Kopf auf großen Bildschirmen
+ * oben fest (Einstellungsseiten).
  */
 export function PageHeader({
   title,
@@ -18,6 +20,7 @@ export function PageHeader({
   actions,
   tabs,
   className,
+  sticky = false,
 }: {
   title: ReactNode;
   breadcrumbs?: Crumb[];
@@ -27,9 +30,10 @@ export function PageHeader({
   actions?: ReactNode;
   tabs?: ReactNode;
   className?: string;
+  sticky?: boolean;
 }) {
-  return (
-    <header className={`mb-6 ${tabs ? "border-b border-subtle" : "border-b border-subtle pb-5"} ${className ?? ""}`}>
+  const header = (
+    <header className={`${sticky ? "" : "mb-6 "}${tabs ? "border-b border-subtle" : "border-b border-subtle pb-5"} ${className ?? ""}`}>
       {breadcrumbs && breadcrumbs.length > 0 && <Breadcrumbs items={breadcrumbs} className="mb-2.5" />}
       <div className="flex flex-col gap-3.5 sm:flex-row sm:items-start sm:justify-between">
         <div className="min-w-0">
@@ -45,4 +49,5 @@ export function PageHeader({
       {tabs && <div className="mt-4 -mb-px">{tabs}</div>}
     </header>
   );
+  return sticky ? <StickyHeaderFrame>{header}</StickyHeaderFrame> : header;
 }

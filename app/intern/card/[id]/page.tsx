@@ -266,6 +266,7 @@ export default async function AntragDetailPage({
           {feedback && <Badge icon={MessageSquareText}>Feedback</Badge>}
         </>}
         meta={<>
+          {visibleSet.has("number") && card.number && <span className="font-medium tabular-nums text-secondary">{card.number}</span>}
           <span>Erstellt {fmt(card.createdAt)}</span>
           <span>Geändert {fmt(card.updatedAt)}</span>
         </>}
@@ -288,45 +289,47 @@ export default async function AntragDetailPage({
       <aside className="space-y-4 lg:sticky lg:top-6 lg:order-2 lg:-mr-2 lg:max-h-[calc(100vh-3rem)] lg:overflow-y-auto lg:overscroll-contain lg:pb-2 lg:pr-2" aria-label="Kartendetails">
       {!card.lockedAt && <CardLockControls statusId={card.statusId} cardId={card.id} locked={false} pending={board.isApplicationBoard && !!statuses.find(s => s.id === card.statusId)?.isLockColumn} canEdit={canMove} />}
       <section className="card divide-y divide-subtle text-sm">
-        <div className="space-y-2 p-4">
-          <label className="block text-small font-semibold text-primary">Status</label>
-          <div>
-            {canMove || statuses.some(status => officeCanMove(officeMoveRules, card.statusId, status.id)) ? <StatusSelect
-              cardId={card.id}
-              statuses={statuses.filter(status => canMove || status.id === card.statusId || officeCanMove(officeMoveRules, card.statusId, status.id)).filter(status => status.id === card.statusId || !bookings.length || (status.id !== board.expiredStatusId && status.id !== board.rejectedStatusId && status.id !== board.withdrawnStatusId)).map((s) => ({ id: s.id, name: s.name }))}
-              current={card.statusId}
-            /> : <span className="text-sm text-primary">{currentStatus?.name}</span>}
-          </div>
+        <div className="space-y-1.5 p-4">
+          <h3 className="text-xs font-medium text-muted">Status</h3>
+          {canMove || statuses.some(status => officeCanMove(officeMoveRules, card.statusId, status.id)) ? <StatusSelect
+            cardId={card.id}
+            statuses={statuses.filter(status => canMove || status.id === card.statusId || officeCanMove(officeMoveRules, card.statusId, status.id)).filter(status => status.id === card.statusId || !bookings.length || (status.id !== board.expiredStatusId && status.id !== board.rejectedStatusId && status.id !== board.withdrawnStatusId)).map((s) => ({ id: s.id, name: s.name }))}
+            current={card.statusId}
+          /> : <p className="text-sm text-primary">{currentStatus?.name}</p>}
         </div>
         {board.isApplicationBoard && visible.includes("meeting") && <MeetingLinkSelect embedded kind="card" id={card.id} revision={linkedSession!.revision} currentId={linkedSession!.id} currentLabel={linkedSession!.label} options={canMove?await meetingOptions(user):[]} canWrite={canMove} legacyDate={card.meeting}/>}
         {(location || feedback || (canMove && statusLink)) && (
-          <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 p-4">
+          <dl className="space-y-3 p-4">
             {location && (
-              <>
-                <dt className="text-muted">Herkunft</dt>
-                <dd className="text-right text-primary">{location.name}</dd>
-              </>
+              <div className="space-y-0.5">
+                <dt className="text-xs font-medium text-muted">Herkunft</dt>
+                <dd className="text-primary">{location.name}</dd>
+              </div>
             )}
             {feedback && (
               <>
-                <dt className="text-muted">Herkunft</dt>
-                <dd className="text-right text-primary">Feedback</dd>
+                <div className="space-y-0.5">
+                  <dt className="text-xs font-medium text-muted">Herkunft</dt>
+                  <dd className="text-primary">Feedback</dd>
+                </div>
                 {/* Snapshot-Name: bleibt auch dann korrekt, wenn der Bereich
                     später umbenannt oder gelöscht wurde. */}
-                <dt className="text-muted">Bereich</dt>
-                <dd className="text-right text-primary">{feedback.areaName}</dd>
+                <div className="space-y-0.5">
+                  <dt className="text-xs font-medium text-muted">Bereich</dt>
+                  <dd className="text-primary">{feedback.areaName}</dd>
+                </div>
               </>
             )}
             {canMove && statusLink && (
-              <>
-                <dt className="text-muted">Status-Link</dt>
-                <dd className="min-w-0 text-right">
-                  <a href={statusLink} title={statusLink} className="inline-flex max-w-full items-center gap-1 text-link hover:underline" target="_blank" rel="noopener">
+              <div className="min-w-0 space-y-0.5">
+                <dt className="text-xs font-medium text-muted">Status-Link</dt>
+                <dd className="min-w-0">
+                  <a href={statusLink} title={statusLink} className="inline-flex max-w-full items-center gap-1.5 text-link hover:underline" target="_blank" rel="noopener">
                     <span className="truncate">{statusLink.replace(/^https?:\/\//, "")}</span>
-                    <Icon icon={ExternalLink} size={14} />
+                    <Icon icon={ExternalLink} size={14} className="shrink-0" />
                   </a>
                 </dd>
-              </>
+              </div>
             )}
           </dl>
         )}

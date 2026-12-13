@@ -131,7 +131,7 @@ export default async function FinanceSettingsPage({
 
   return (
     <div className="mx-auto max-w-settings">
-      <PageHeader
+      <PageHeader sticky
         breadcrumbs={[{ label: "Finanzübersichten", href: "/finanzen" }, { label: fb.name, href: `/finanzen/${fbId}` }, { label: "Einstellungen" }]}
         title="Einstellungen"
         meta={<span>{fb.name}</span>}

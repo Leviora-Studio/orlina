@@ -65,7 +65,7 @@ export async function AppShell({ user, children }: { user: User; children: React
   ];
 
   return (
-    <div className="min-h-screen md:flex">
+    <div className="app-shell min-h-screen md:flex">
       <a
         href="#main"
         className="sr-only z-toast rounded-lg bg-surface px-4 py-2 text-sm font-medium text-primary shadow-lg focus:not-sr-only focus:fixed focus:left-4 focus:top-4"

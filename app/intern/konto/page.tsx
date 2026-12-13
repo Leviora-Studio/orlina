@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Leviora Studio
 
 import { AutoSettingsLayout } from "@/components/ui/AutoSettingsLayout";
+import { PageHeader } from "@/components/ui/PageHeader";
 import { activeRows } from "@/lib/trash-visibility";
 import { and as trashAnd } from "drizzle-orm";
 import { desc, eq, inArray } from "drizzle-orm";
@@ -78,9 +79,7 @@ export default async function KontoPage() {
 
   return (
     <div className="mx-auto max-w-settings">
-      <div className="mb-6 border-b border-subtle pb-5">
-        <h1 className="text-2xl font-bold tracking-tight text-primary">Mein Konto</h1>
-      </div>
+      <PageHeader sticky title="Mein Konto" />
       <div className="card mb-6 flex flex-wrap items-center gap-4 p-5">
         <Avatar username={user.name ?? user.username} src={avatarSrc} size={56} className="ring-2 ring-subtle" />
         <div className="min-w-0 flex-1">
