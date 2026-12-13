@@ -14,8 +14,8 @@ export default async function PublicInventoryHome() {
   const boards = await getPublicInventoryBoards();
 
   return (
-    <main className="mx-auto max-w-public px-4 pb-16 pt-8 sm:pt-10">
-      <PublicNav current="inventar" />
+    <main className="mx-auto max-w-5xl px-4 pb-16 pt-8 sm:pt-10">
+      <PublicNav current="inventar" /><div className="max-w-public">
       <h1 className="text-2xl font-bold tracking-tight text-primary">Inventar &amp; Ausleihe</h1>
       <p className="mb-8 mt-2 max-w-prose text-base text-secondary">
         Stöbere im verfügbaren Inventar und frage einen Gegenstand zur Ausleihe
@@ -33,7 +33,7 @@ export default async function PublicInventoryHome() {
             <Link
               key={b.id}
               href={`/inventar/${b.id}`}
-              className="card group flex w-full items-center gap-3.5 p-5 transition-[border-color,box-shadow,transform] duration-fast hover:-translate-y-0.5 hover:border-brand-300/90 hover:shadow-md"
+              className="card group flex w-full items-center gap-3.5 p-5 transition-[border-color,box-shadow] duration-fast hover:border-brand-300/90 hover:shadow-md"
             >
               <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-brand-50 text-brand-700 ring-1 ring-inset ring-brand-200/70">
                 <Icon icon={Package} size={20} />
@@ -51,6 +51,6 @@ export default async function PublicInventoryHome() {
           ))}
         </div>
       )}
-    </main>
+    </div></main>
   );
 }

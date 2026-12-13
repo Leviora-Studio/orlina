@@ -97,7 +97,7 @@ export default async function InventoryBoardSettingsPage({
   const loanBoard = loanBoardRow[0] ?? null;
 
   return (
-    <div className="mx-auto max-w-settings py-2">
+    <div className="mx-auto max-w-settings pb-2">
       <PageHeader sticky
         breadcrumbs={[{ label: "Inventar", href: "/intern/inventar" }, { label: board.name, href: `/intern/inventar/${board.id}` }, { label: "Einstellungen" }]}
         title="Inventar-Einstellungen"

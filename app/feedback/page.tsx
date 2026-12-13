@@ -16,8 +16,8 @@ export default async function FeedbackPage() {
   const guard = await makeFormGuard();
 
   return (
-    <main className="mx-auto max-w-public px-4 pb-16 pt-8 sm:pt-10">
-      <PublicNav current="feedback" />
+    <main className="mx-auto max-w-5xl px-4 pb-16 pt-8 sm:pt-10">
+      <PublicNav current="feedback" /><div className="max-w-public">
       <h1 className="text-2xl font-bold text-primary">Feedback geben</h1>
       <p className="mb-8 mt-2 max-w-prose text-base text-secondary">
         Teile dem Gremium deine Anregungen, Kritik oder Ideen mit. Nach dem
@@ -33,6 +33,6 @@ export default async function FeedbackPage() {
           <PublicFeedbackForm areas={areas} guard={guard} />
         </div>
       )}
-    </main>
+    </div></main>
   );
 }

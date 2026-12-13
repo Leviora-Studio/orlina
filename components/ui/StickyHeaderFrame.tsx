@@ -3,7 +3,7 @@
 
 "use client";
 
-import { useEffect, useRef, type ReactNode } from "react";
+import { useLayoutEffect, useRef, type ReactNode } from "react";
 
 /**
  * Hält den Seitenkopf von Einstellungsseiten auf großen Bildschirmen oben fest
@@ -12,7 +12,8 @@ import { useEffect, useRef, type ReactNode } from "react";
  */
 export function StickyHeaderFrame({ children }: { children: ReactNode }) {
   const frame = useRef<HTMLDivElement>(null);
-  useEffect(() => {
+  // Vor dem ersten Zeichnen messen, damit die Abschnittsnavigation nicht nachträglich springt.
+  useLayoutEffect(() => {
     const element = frame.current;
     if (!element) return;
     const root = document.documentElement;

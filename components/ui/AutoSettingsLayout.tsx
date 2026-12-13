@@ -3,7 +3,7 @@
 
 "use client";
 
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { SettingsNav, type SettingsNavGroup } from "./SettingsNav";
 
 /**
@@ -15,7 +15,8 @@ import { SettingsNav, type SettingsNavGroup } from "./SettingsNav";
 export function AutoSettingsLayout({ children }: { children: ReactNode }) {
   const content = useRef<HTMLDivElement>(null);
   const [groups, setGroups] = useState<SettingsNavGroup[]>([]);
-  useEffect(() => {
+  // Vor dem ersten Zeichnen lesen: Die Navigation erscheint bei Client-Navigation ohne Nachrücken.
+  useLayoutEffect(() => {
     const element = content.current;
     if (!element) return;
     const read = () => {
@@ -36,8 +37,9 @@ export function AutoSettingsLayout({ children }: { children: ReactNode }) {
   }, []);
   return (
     <div className="grid grid-cols-[minmax(0,1fr)] items-start gap-6 lg:grid-cols-[13.75rem_minmax(0,1fr)] lg:gap-8">
-      <SettingsNav groups={groups} />
-      <div ref={content} className="min-w-0 max-w-3xl space-y-4">{children}</div>
+      {/* Die Spalte ist von Anfang an reserviert: Der Inhalt steht schon im Server-HTML an seiner endgültigen Stelle und rückt nicht nach, wenn die Navigation erscheint. */}
+      <SettingsNav groups={groups} reserve />
+      <div ref={content} className="min-w-0 max-w-3xl space-y-4 lg:col-start-2 lg:row-start-1">{children}</div>
     </div>
   );
 }

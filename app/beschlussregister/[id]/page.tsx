@@ -23,12 +23,12 @@ export default async function PublicResolutionPage({ params }: { params: Promise
   const row = await getPublicResolution(Number((await params).id));
   if (!row) notFound();
   return (
-    <main className="mx-auto max-w-public px-4 pb-16 pt-8 sm:pt-10">
-      <PublicNav current="beschluesse" />
+    <main className="mx-auto max-w-5xl px-4 pb-16 pt-8 sm:pt-10">
+      <PublicNav current="beschluesse" /><div className="max-w-public">
       <Link href={RESOLUTIONS_PATH} className="mb-4 inline-flex items-center gap-1 text-small text-link hover:underline"><Icon icon={ChevronLeft} size={14} />Zum Beschlussregister</Link>
       <h1 className="mb-1 break-words text-2xl font-bold text-primary">{row.resolution.title}</h1>
       <p className="mb-6 text-small tabular-nums text-muted">{row.resolution.number} · {row.registerName}</p>
       <ResolutionDetail resolution={row.resolution} registerName={row.registerName} />
-    </main>
+    </div></main>
   );
 }

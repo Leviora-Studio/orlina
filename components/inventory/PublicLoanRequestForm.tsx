@@ -3,6 +3,7 @@
 
 "use client";
 
+import { DateTimeField } from "@/components/DateTimeField";
 import { startTransition, useActionState, useState, type FormEvent } from "react";
 import { FileInput } from "@/components/FileInput";
 import { STUDENT_CARD_ACCEPT } from "@/lib/inventory-attachment-kinds";
@@ -160,30 +161,18 @@ export function PublicLoanRequestForm({
       </div>
 
       <div className="grid gap-4 sm:grid-cols-2">
-        <div>
-          <label htmlFor="rq-start" className="label">
-            Von (Datum + Uhrzeit) *
-          </label>
-          <input
-            id="rq-start"
-            name="startDate"
-            type="datetime-local"
-            className="input"
-            defaultValue={state.values?.startDate ?? ""}
-          />
-        </div>
-        <div>
-          <label htmlFor="rq-end" className="label">
-            Bis (Datum + Uhrzeit) *
-          </label>
-          <input
-            id="rq-end"
-            name="endDate"
-            type="datetime-local"
-            className="input"
-            defaultValue={state.values?.endDate ?? ""}
-          />
-        </div>
+        <DateTimeField
+          key={`start-${state.values?.startDate ?? ""}`}
+          name="startDate"
+          label="Von (Datum + Uhrzeit) *"
+          defaultValue={state.values?.startDate ?? ""}
+        />
+        <DateTimeField
+          key={`end-${state.values?.endDate ?? ""}`}
+          name="endDate"
+          label="Bis (Datum + Uhrzeit) *"
+          defaultValue={state.values?.endDate ?? ""}
+        />
       </div>
 
       <div>

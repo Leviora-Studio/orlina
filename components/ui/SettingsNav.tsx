@@ -20,11 +20,12 @@ function reveal(id: string) {
 }
 
 /** Section navigation with state hints (An/Aus, counts, warnings). Desktop only. */
-export function SettingsNav({ groups }: { groups: SettingsNavGroup[] }) {
+export function SettingsNav({ groups, reserve = false }: { groups: SettingsNavGroup[]; reserve?: boolean }) {
   const visible = groups.filter((group) => group.items.length > 0);
-  if (!visible.length) return null;
+  // `reserve`: Platz in der Rasterspalte halten, solange die Bereiche noch gelesen werden.
+  if (!visible.length) return reserve ? <div aria-hidden="true" className="hidden lg:block" /> : null;
   return (
-    <nav aria-label="Einstellungsbereiche" className="settings-nav hidden lg:block">
+    <nav aria-label="Einstellungsbereiche" className={`settings-nav hidden lg:block${reserve ? " animate-fade-in" : ""}`}>
       <div className="space-y-4 rounded-xl border border-subtle bg-surface p-3 shadow-xs">
         {visible.map((group) => (
           <div key={group.label}>

@@ -5,7 +5,7 @@ import { ArrowRight, FilePlus2, FolderOpen, Landmark, ShieldCheck } from "lucide
 import { Icon } from "@/components/ui/Icon";
 
 const tile =
-  "card group flex flex-col gap-3.5 p-6 transition-[border-color,box-shadow,transform] duration-fast hover:-translate-y-0.5 hover:border-brand-300/90 hover:shadow-md focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand-500";
+  "card group flex flex-col gap-3.5 p-6 transition-[border-color,box-shadow] duration-fast hover:border-brand-300/90 hover:shadow-md focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand-500";
 const medallion =
   "flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-brand-50 text-brand-700 ring-1 ring-inset ring-brand-200/70 transition-colors duration-fast group-hover:bg-brand-600 group-hover:text-white group-hover:ring-brand-600";
 

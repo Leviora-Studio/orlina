@@ -4,11 +4,11 @@
 "use client";
 
 import { Icon } from "@/components/ui/Icon";
-import { Check, ChevronDown, Plus, Trash2 } from "lucide-react";
+import { Plus, Trash2 } from "lucide-react";
 import { useActionState, useEffect, useId, useRef, useState, type ReactNode, type Ref } from "react";
-import { AnchoredPopover } from "@/components/AnchoredPopover";
 import { Select } from "@/components/Select";
 import { Modal } from "@/components/Modal";
+import { MultiSelect } from "@/components/MultiSelect";
 import { DatePicker } from "@/components/DatePicker";
 import {
   addInventoryOptionAction,
@@ -613,29 +613,9 @@ function CategorySelect({
   onToggle: (id: number) => void;
   onAdd: (name: string) => Promise<string | null>;
 }) {
-  const [open, setOpen] = useState(false);
   const [adding, setAdding] = useState(false);
   const triggerRef = useRef<HTMLButtonElement>(null);
-  const [query, setQuery] = useState("");
-  const ref = useRef<HTMLDivElement>(null);
-  const menuRef = useRef<HTMLDivElement>(null);
   const id = useId();
-
-  useEffect(() => {
-    if (!open) return;
-    const onDoc = (e: MouseEvent) => {
-      const target = e.target as Node;
-      if (ref.current && !ref.current.contains(target) && !menuRef.current?.contains(target)) setOpen(false);
-    };
-    document.addEventListener("mousedown", onDoc);
-    return () => document.removeEventListener("mousedown", onDoc);
-  }, [open]);
-
-  const q = query.trim().toLowerCase();
-  const visible = q
-    ? options.filter((o) => o.name.toLowerCase().includes(q))
-    : options;
-  const selectedOpts = options.filter((o) => selected.includes(o.id));
 
   return (
     <Field
@@ -644,78 +624,15 @@ function CategorySelect({
       className={className}
       action={<AddTrigger ref={triggerRef} label="Neue Kategorie anlegen" open={adding} onClick={() => setAdding((a) => !a)} />}
     >
-      <div ref={ref} className="relative">
-        <button
-          id={id}
-          type="button"
-          onClick={() => setOpen((o) => !o)}
-          aria-expanded={open}
-          className={`flex min-h-9 w-full items-center justify-between gap-2 rounded-lg border border-strong bg-surface px-3 py-1.5 text-left text-sm text-primary shadow-xs transition-[border-color,box-shadow] duration-fast hover:border-neutral-400 focus:outline-none focus-visible:border-brand-500 focus-visible:shadow-focus ${open ? "border-brand-500 shadow-focus" : ""}`}
-        >
-          <span className="flex min-w-0 flex-wrap gap-1">
-            {selectedOpts.length ? (
-              selectedOpts.map((o) => (
-                <span
-                  key={o.id}
-                  className="inline-flex h-5 items-center rounded-md bg-brand-50 px-1.5 text-xs font-medium text-brand-800 ring-1 ring-inset ring-brand-200/80"
-                >
-                  {o.name}
-                </span>
-              ))
-            ) : (
-              <span className="text-disabled">Kategorien wählen…</span>
-            )}
-          </span>
-          <Icon
-            icon={ChevronDown}
-            size={16}
-            className={`shrink-0 text-muted transition-transform ${open ? "rotate-180" : ""}`}
-          />
-        </button>
-
-        {open && (
-          <AnchoredPopover anchor={ref}>
-          <div ref={menuRef} className="animate-pop-in rounded-xl border border-subtle bg-surface p-1.5 text-sm shadow-lg">
-            <div className="-mx-1.5 -mt-1.5 mb-1.5 border-b border-subtle bg-surface-hover p-2">
-              <input
-                autoFocus
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                onKeyDown={(e) => { if (e.key === "Escape") { e.stopPropagation(); setOpen(false); } }}
-                placeholder="Suchen…"
-                aria-label="Kategorien durchsuchen"
-                className="h-8 w-full rounded-lg border border-strong bg-surface px-2.5 text-sm text-primary placeholder:text-disabled focus:border-brand-500 focus:outline-none"
-              />
-            </div>
-            <ul className="max-h-60 overflow-auto">
-              {visible.length === 0 ? (
-                <li className="px-2.5 py-2 text-small text-muted">Keine Treffer</li>
-              ) : (
-                visible.map((o) => {
-                  const isSel = selected.includes(o.id);
-                  return (
-                    <li key={o.id}>
-                      <button
-                        type="button"
-                        onClick={() => onToggle(o.id)}
-                        className={`flex min-h-9 w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition-colors duration-fast hover:bg-neutral-50 ${
-                          isSel
-                            ? "bg-selected font-medium text-brand-800"
-                            : "text-primary"
-                        }`}
-                      >
-                        <span className="inline-flex w-4 shrink-0 text-brand-600">{isSel ? <Icon icon={Check} size={14} /> : null}</span>
-                        {o.name}
-                      </button>
-                    </li>
-                  );
-                })
-              )}
-            </ul>
-          </div>
-          </AnchoredPopover>
-        )}
-      </div>
+      <MultiSelect
+        id={id}
+        options={options.map((o) => ({ value: String(o.id), label: o.name }))}
+        values={selected.map(String)}
+        onToggle={(value) => onToggle(Number(value))}
+        placeholder="Kategorien wählen…"
+        searchable
+        searchPlaceholder="Kategorien durchsuchen"
+      />
       {adding && (
         <AddOption
           placeholder="Neue Kategorie …"

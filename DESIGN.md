@@ -446,6 +446,7 @@ Tailwind-Standard bleibt (`sm 640`, `md 768`, `lg 1024`, `xl 1280`, `2xl 1536`).
 - Die Befehlspalette (`components/shell/CommandPalette.tsx`) existiert genau einmal (in der Seitenleiste) und durchsucht clientseitig **nur bereits geladene Navigationsziele** (zugängliche Boards, Finanzübersichten, Kassenbücher, Inventare, Sitzungsbereiche, feste Seiten) und bietet Schnellaktionen. **Keine** Kartensuche und kein neuer Endpunkt. Der Mobilkopf öffnet dieselbe Instanz über das Fensterereignis `orlina:open-search`.
 - **Brotkrumen** stehen im Seitenkopf (§13).
 - Sticky-Elemente im Inhalt (Einstellungsnavigation, Admin-Navigation, Kartendetail-Seitenspalte, Report-Baukasten) kleben ab `lg` bei `top-6`; Sprungziele verwenden `scroll-mt-20 md:scroll-mt-6`, weil nur mobil eine Kopfleiste darüber liegt.
+- `html` reserviert den Platz der Bildlaufleiste immer (`scrollbar-gutter: stable`): kurze und lange Seiten sowie geöffnete Dialoge verschieben den Inhalt nicht seitlich.
 - Der interne Bereich unterbindet elastisches Überscrollen des Dokuments (`overscroll-behavior-y: none` auf `html`/`body`, solange die App-Shell geladen ist), damit die Seitenleiste nie mitrutscht. Öffentliche Seiten behalten das Browserverhalten.
 
 **Hauptbereich:** `bg-app`, Inhalt in `<main id="main">` mit Seitenrändern aus §3.5. Ein „Zum Inhalt springen“-Link ist das erste fokussierbare Element.
@@ -475,7 +476,8 @@ Mobil: die Abschnittsnavigation wird zu einem `Select` („Bereich wählen“) o
 ### 4.4 Öffentliche Shell (`/`, `/feedback`, `/inventar`, Statusseiten)
 
 - Eigene `PublicShell`: schlanke Kopfzeile 64 px (`bg-surface`, `border-b border-subtle`), links das Orlina-Kompaktlogo, rechts **Segment-Navigation** „Antrag stellen · Feedback geben · Inventar & Ausleihe“ (ersetzt die Emoji-Buttons von `PublicNav`; mobil als horizontal scrollbare Segmente unter der Kopfzeile).
-- Inhalt `max-w-public`, zentriert, `pt-10 pb-16`.
+- **Ein Rahmen für alle öffentlichen Seiten:** `main` ist immer `mx-auto max-w-5xl px-4 pt-8 sm:pt-10 pb-16` (auch Statusseiten, Ausleih-Anfrage und Antragsassistent). Logo, Bereichs-Segmente und Seitenüberschrift stehen dadurch auf jeder Seite an derselben Stelle und springen beim Wechsel zwischen den Bereichen nicht seitlich. Schmale Inhalte (Formulare, Statusseiten, Startkacheln) stehen in `max-w-public`, **linksbündig** unter dem Logo, nicht zentriert; breite Listen (Inventar, Beschlussregister) nutzen die volle Rahmenbreite.
+- Öffentliche Kacheln heben sich beim Hover nicht an (kein `translate`), sie zeigen nur Rahmen und Schatten. Auf öffentlichen Seiten bewegt sich nichts von selbst.
 - Fußzeile: 13 px `text-muted`, Links „Wichtige Dokumente“ (falls vorhanden) und Hinweis auf Status-Links.
 - Kein Login-Link in der Kopfzeile (bewusst: öffentliche Seiten sind getrennt).
 
@@ -530,6 +532,7 @@ PageHeader („Board-Einstellungen“, Board-Name als Meta)
 └───────────────┴───────────────────────────────────────────┘
 ```
 
+- Ruhe beim Laden und Scrollen: Die Navigationsspalte ist schon im Server-HTML reserviert (`AutoSettingsLayout` liest die Bereiche erst im Browser, der Inhalt steht trotzdem sofort in der rechten Spalte). Der Seitenkopf hat oben keinen zusätzlichen Abstand, damit Kopf und Navigation beim ersten Scrollen nicht erst ein Stück mitlaufen. Ladeplatzhalter (`loading.tsx`) gelten nur für die Seite, deren Gerüst sie zeigen (Route-Gruppe, z. B. `inventar/[id]/(liste)`), nie für Unterseiten wie Einstellungen.
 - Linke Spalte 220 px, `sticky top-20`, Gruppen mit Label (12/500 muted), Einträge 34 px hoch. Jeder Eintrag zeigt rechts einen **Zustands-Hinweis** (12 px): `An`/`Aus`, eine Anzahl (Freigaben, Trigger) oder einen Warnpunkt (`danger-600`, z. B. Nextcloud-Fehler, fehlende Pflichtfelder bei verknüpftem Standort). **Das ist die wichtigste Übersichtlichkeitsverbesserung der Einstellungen.**
 - Rechte Spalte max. 720 px: jeder Bereich ist eine `SettingsSection` = `<details open>`-basierte Card mit Kopf (Titel 16/600, Beschreibung 13 muted, Zustandsbadge rechts). **Desktop:** alle Bereiche standardmäßig **offen**, Klick in der Navigation scrollt hin (Anker `#spalten`) und hebt die Section 1,2 s mit `ring-2 ring-brand-200` hervor. **Mobil:** Navigation entfällt, Bereiche sind eingeklappt (bisheriges Verhalten). Die `<details>/<summary>`-Struktur bleibt erhalten (Tests!).
 - Bereiche, für die der Nutzer keine Rechte hat (delegierte Verwaltung), erscheinen **nicht** in der Navigation (Logik unverändert).
@@ -623,6 +626,10 @@ Für Ansichtswechsel (Kanban · Liste · Tabelle · Kalender), Monat/Jahr im Rep
 - **Switch** (`components/ui/Switch.tsx`) für An/Aus-Einstellungen (Nextcloud aktiv, Kartenfeld sichtbar, Standort aktiv): 36×20 px, Knopf 16 px, An = `bg-brand-600`. Darunter liegt ein natives `<input type="checkbox" role="switch">` — Formular-Submit und Tests bleiben unverändert.
 
 **Select (bestehende `Select.tsx`, nur Optik):** Auslöser wie Input mit `ChevronsUpDown` rechts; Menü `rounded-xl border border-subtle bg-surface shadow-lg p-1`, Optionen `h-9 px-2.5 rounded-md`, aktiv `bg-neutral-100`, ausgewählt `text-brand-700 font-medium` + `Check`-Icon rechts. Suchfeld oben 32 px. „Keine Treffer“ als Empty-Text 13 muted.
+
+**Mehrfachauswahl (`MultiSelect.tsx`):** identischer Auslöser und identisches Menü wie Select (Doppelpfeil, Haken rechts, optionales Suchfeld); das Menü bleibt beim Umschalten offen, die Auswahl steht kommagetrennt im Feld, ab zwei Einträgen mit Anzahl. Keine eigenen Auswahlfelder mit abweichendem Pfeil oder Haken links bauen.
+
+**Datum und Uhrzeit:** Datum immer über den `DatePicker`; Datum + Uhrzeit über `DateTimeField` (DatePicker plus Stunde/Minute als Select, Minuten im 15-Minuten-Raster, übermittelt `YYYY-MM-DDTHH:MM`), reine Uhrzeit über `TimeSelects`. Keine nativen `date`-, `datetime-local`- oder `time`-Felder.
 
 **DatePicker:** Popover `rounded-xl shadow-lg p-3`, Tage 36 px Raster, heute = Ring `ring-1 ring-brand-300`, Auswahl `bg-brand-600 text-white rounded-lg`, außerhalb des Kassenbuchjahrs `text-disabled line-through`-frei, nur ausgegraut + `aria-disabled`.
 

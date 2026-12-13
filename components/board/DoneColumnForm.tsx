@@ -5,6 +5,7 @@
 
 import { useState, useTransition } from "react";
 import { Select } from "@/components/Select";
+import { TimeSelects } from "@/components/DateTimeField";
 import {
   setDoneColumnAction,
   type State,
@@ -79,14 +80,9 @@ export function DoneColumnForm({
                 ]}
               />
             </div>
-            <div>
-              <label className="label">Archivieren täglich um</label>
-              <input
-                type="time"
-                value={time}
-                onChange={(e) => setTime(e.target.value)}
-                className="input"
-              />
+            <div role="group" aria-label="Archivieren täglich um">
+              <span className="label">Archivieren täglich um</span>
+              <TimeSelects label="Archivieren täglich um" value={time} onChange={setTime} />
             </div>
           </div>
         )}

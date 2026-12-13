@@ -134,7 +134,7 @@ export default async function InventoryRequestStatusPage({
   return (
     // Etwas breiter (wie die Antrags-Statusseite): der Status-Link oben soll
     // nicht auf drei Zeilen umbrechen.
-    <main className="mx-auto max-w-public px-4 pb-16 pt-8 sm:pt-10">
+    <main className="mx-auto max-w-5xl px-4 pb-16 pt-8 sm:pt-10"><div className="max-w-public">
       <LiveRefresh src={`/api/inventar/status/${token}/stream`} />
       <ScrollToTop />
 
@@ -286,6 +286,6 @@ export default async function InventoryRequestStatusPage({
           signed={signed}
         />
       )}
-    </main>
+    </div></main>
   );
 }

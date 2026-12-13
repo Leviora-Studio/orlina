@@ -455,3 +455,9 @@ html:has(.app-shell) body {
     scroll-margin-top: calc(var(--page-header-h, 0px) + 1rem);
   }
 }
+
+/* Platz der Bildlaufleiste immer reservieren: Seiten mit und ohne Bildlauf, offene Dialoge (body overflow hidden) und
+   Seitenwechsel verschieben den Inhalt nicht seitlich (DESIGN.md §4.1). */
+html {
+  scrollbar-gutter: stable;
+}

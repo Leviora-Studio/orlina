@@ -3,6 +3,7 @@
 
 "use client";
 
+import { DateTimeField } from "@/components/DateTimeField";
 import { Breadcrumbs } from "@/components/ui/Breadcrumbs";
 import { Icon } from "@/components/ui/Icon";
 import { Pencil, TriangleAlert } from "lucide-react";
@@ -363,14 +364,8 @@ export function ItemDetail({
               <label className="label">Verwendungsort / Zweck</label>
               <input name="purpose" className="input" />
             </div>
-            <div>
-              <label className="label">Von (Datum + Uhrzeit)</label>
-              <input name="startDate" type="datetime-local" className="input" />
-            </div>
-            <div>
-              <label className="label">Bis (Datum + Uhrzeit)</label>
-              <input name="endDate" type="datetime-local" className="input" />
-            </div>
+            <DateTimeField name="startDate" label="Von (Datum + Uhrzeit)" />
+            <DateTimeField name="endDate" label="Bis (Datum + Uhrzeit)" />
             {item.quantity > 1 && (
               <div>
                 <label className="label">Stückzahl</label>

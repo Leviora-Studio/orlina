@@ -54,7 +54,7 @@ export default async function StatusPage({
   return (
     // Etwas breiter als die übrigen öffentlichen Seiten: Der Status-Link oben
     // ist lang und soll neben dem PDF-Button nicht auf drei Zeilen umbrechen.
-    <main className="mx-auto max-w-public px-4 pb-16 pt-8 sm:pt-10">
+    <main className="mx-auto max-w-5xl px-4 pb-16 pt-8 sm:pt-10"><div className="max-w-public">
       <PublicUploadScope>
       <LiveRefresh src={`/api/status/${token}/stream`} />
       <ScrollToTop />
@@ -220,6 +220,6 @@ export default async function StatusPage({
       </PublicGate>
 
       </PublicUploadScope>
-    </main>
+    </div></main>
   );
 }
