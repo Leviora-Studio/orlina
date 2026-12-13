@@ -81,7 +81,7 @@ export function LocationEditor({
             action={deleteLocationAction.bind(null, location.id)}
             compact
             buttonLabel="Löschen"
-            buttonClassName="btn-danger btn-sm"
+            buttonClassName="btn-danger"
             title={`Standort „${location.name}" löschen`}
             message="Der Standort wird gelöscht; Karten, die von dort kamen, bleiben erhalten."
           />

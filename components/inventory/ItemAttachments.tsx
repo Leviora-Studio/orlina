@@ -100,7 +100,7 @@ function AttachmentKindSection({
           {files.map((f) => (
             <li
               key={f.id}
-              className="flex items-center justify-between gap-2 rounded-lg border border-slate-100 px-3 py-1.5 text-sm"
+              className="flex items-center justify-between gap-2 rounded-lg border border-subtle px-3.5 py-2 text-sm"
             >
               <AttachmentLink
                 id={f.id}
@@ -137,7 +137,7 @@ function AttachmentKindSection({
         </SubmitButton>
       </form>}
       {state.error && (
-        <p className="mt-1 text-xs text-red-600">{state.error}</p>
+        <p className="mt-1 text-xs text-danger-700">{state.error}</p>
       )}
     </div>
   );

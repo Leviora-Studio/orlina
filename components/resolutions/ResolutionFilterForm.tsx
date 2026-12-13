@@ -67,7 +67,7 @@ export function ResolutionFilterForm({
           <input type="hidden" name="rf" value="1" />
           <div className="flex flex-wrap gap-2">
             {registers.map((register) => (
-              <label key={register.id} className="inline-flex h-8 cursor-pointer items-center gap-2 rounded-full border border-strong px-3 text-small text-secondary has-[:checked]:border-brand-200 has-[:checked]:bg-brand-50 has-[:checked]:text-brand-800 has-[:focus-visible]:shadow-focus">
+              <label key={register.id} className="inline-flex h-9 cursor-pointer items-center gap-2 rounded-full border border-strong px-3 text-small text-secondary has-[:checked]:border-brand-200 has-[:checked]:bg-brand-50 has-[:checked]:text-brand-800 has-[:focus-visible]:shadow-focus">
                 <input type="checkbox" name="r" value={register.id} defaultChecked={selected.has(register.id)} onChange={submit} className="h-3.5 w-3.5 accent-brand-600" />
                 {register.name}
               </label>

@@ -217,28 +217,28 @@ export async function listInventoryItems(
     .orderBy(asc(inventoryItems.name), asc(inventoryItems.id));
   if (!items.length) return [];
 
-  const opts = await db
-    .select()
-    .from(inventoryOptions)
-    .where(eq(inventoryOptions.boardId, boardId));
-  const optName = new Map(opts.map((o) => [o.id, o.name]));
-
+  // Optionen, Kategorien, laufende Vorgänge und Mängel sind voneinander
+  // unabhängig → parallel statt nacheinander.
   const itemIds = items.map((i) => i.id);
-  const cats = await db
-    .select()
-    .from(inventoryItemCategories)
-    .where(inArray(inventoryItemCategories.itemId, itemIds));
+  const [opts, cats, activeLoans, defectCounts] = await Promise.all([
+    db
+      .select()
+      .from(inventoryOptions)
+      .where(eq(inventoryOptions.boardId, boardId)),
+    db
+      .select()
+      .from(inventoryItemCategories)
+      .where(inArray(inventoryItemCategories.itemId, itemIds)),
+    getActiveLoanMap(itemIds),
+    getOpenDefectCountMap(itemIds),
+  ]);
+  const optName = new Map(opts.map((o) => [o.id, o.name]));
   const byItem = new Map<number, number[]>();
   for (const c of cats) {
     const arr = byItem.get(c.itemId) ?? [];
     arr.push(c.optionId);
     byItem.set(c.itemId, arr);
   }
-
-  const [activeLoans, defectCounts] = await Promise.all([
-    getActiveLoanMap(itemIds),
-    getOpenDefectCountMap(itemIds),
-  ]);
 
   return items.map((it) => {
     const categoryIds = byItem.get(it.id) ?? [];
@@ -267,6 +267,27 @@ export async function listInventoryItems(
       availability: availabilityOf(it.lendable, it.quantity, lentQuantity),
     };
   });
+}
+
+/** Nur die Anzahl der Gegenstände (z. B. Archiv-Zähler) — ohne Namen,
+ *  Kategorien und Vorgänge zu laden. Gleiche Filter wie `listInventoryItems`. */
+export async function countInventoryItems(
+  boardId: number,
+  conditions: string[],
+): Promise<number> {
+  const [row] = await db
+    .select({ count: sql<number>`count(*)::int` })
+    .from(inventoryItems)
+    .where(
+      trashAnd(
+        activeRows.inventoryItems,
+        and(
+          eq(inventoryItems.boardId, boardId),
+          inArray(inventoryItems.condition, conditions),
+        ),
+      ),
+    );
+  return row?.count ?? 0;
 }
 
 export async function getInventoryItemById(

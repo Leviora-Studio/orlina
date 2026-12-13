@@ -74,12 +74,12 @@ export default async function TemplatesPage() {
             <div className="flex items-center gap-2">
               <Link
                 href={`/vorlagen/boards/${t.id}`}
-                className="btn-secondary px-3"
+                className="btn-secondary"
               >
                 Bearbeiten
               </Link>
               <form action={duplicateTemplateAction.bind(null, t.id)}>
-                <SubmitButton className="btn-secondary px-3">
+                <SubmitButton className="btn-secondary">
                   Duplizieren
                 </SubmitButton>
               </form>
@@ -87,7 +87,7 @@ export default async function TemplatesPage() {
                 action={deleteTemplateAction.bind(null, t.id)} confirmName={t.name}
                 compact
                 buttonLabel="Löschen"
-                buttonClassName="btn-danger px-3"
+                buttonClassName="btn-danger"
                 title={`Template „${t.name}" löschen`}
                 message="Das Template wird gelöscht. Bereits erstellte Boards bleiben unverändert."
               />

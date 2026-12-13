@@ -96,11 +96,11 @@
   --font-sans: "IBM Plex Sans", ui-sans-serif, system-ui, -apple-system, sans-serif, "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol", "Noto Color Emoji";
   --font-mono: var(--font-sans);
 
-  /* Flächen (warmes Architekturpapier) */
-  --bg-app: #f5f2eb;
+  /* Flächen (zurückhaltend warmes Papier, kaum Beige) */
+  --bg-app: #f6f6f3;
   --bg-surface: #ffffff;
-  --bg-surface-hover: #faf8f4;
-  --bg-sunken: #ece7dd;
+  --bg-surface-hover: #f9f9f7;
+  --bg-sunken: #eeede9;
   --bg-sidebar: #0e1a30;
   --bg-selected: #eef4ff;
   --bg-overlay: rgba(11, 21, 40, 0.52);
@@ -116,17 +116,17 @@
   --chrome-text-muted: #93a7c8;
   --chrome-accent: #7db4ff;
 
-  /* Linien (warmer Stein) */
-  --border-subtle: #e2dcd0;
-  --border-default: #d5cec0;
-  --border-strong: #c2b9a9;
+  /* Linien (neutraler, leicht warmer Stein) */
+  --border-subtle: #e6e4df;
+  --border-default: #d9d6d0;
+  --border-strong: #c6c2bb;
   --border-focus: #336ae6;
 
   /* Text (warme Tinte, hoher Kontrast auf Papier & Weiß) */
   --text-primary: #171411;
-  --text-secondary: #4f4940;
-  --text-muted: #665f55;
-  --text-disabled: #9b9285;
+  --text-secondary: #4a4742;
+  --text-muted: #64615b;
+  --text-disabled: #999590;
   --text-inverse: #ffffff;
   --text-link: #204ec4;
   --text-link-hover: #162f7a;
@@ -206,7 +206,7 @@
     background-clip: padding-box;
   }
   ::-webkit-scrollbar-thumb:hover {
-    background-color: #9b9285;
+    background-color: #999590;
   }
 }
 
@@ -234,6 +234,11 @@
   }
   .btn-sm {
     @apply h-[30px] gap-1 rounded-md px-2.5 text-small;
+  }
+  /* Mehrzeilig umbrechende Buttons: einzeilig exakt so hoch wie .btn (36 px),
+     bei wenig Platz wachsen sie nach unten. Statt ad hoc „h-auto min-h-9 py-2“. */
+  .btn-wrap {
+    @apply h-auto min-h-9 whitespace-normal py-[7px] leading-5;
   }
 
   .input {
@@ -320,13 +325,41 @@ details.collapsible[open] > summary .chev {
   }
 }
 
-/* App-Seitenleiste: 60-px-Icon-Leiste oder 240 px ausgeklappt. */
+/* App-Seitenleiste: ausgeklappt 240 px fest am Rand angedockt; eingeklappt eine
+   60 px schmale, schwebende Icon-Leiste mit Abstand, runden Ecken und Schatten —
+   dieselbe Kartenanmutung wie Boards und Startseiten-Kacheln. */
 .app-sidebar {
+  --sb-float: 0.75rem;
+  position: sticky;
+  top: 0;
+  height: 100vh;
   width: 3.75rem;
-  transition: width var(--duration-slow) var(--ease-out);
+  border-right: 1px solid rgba(255, 255, 255, 0.1);
+  box-shadow: 2px 0 16px rgba(9, 18, 36, 0.12);
+  transition:
+    width var(--duration-slow) var(--ease-out),
+    margin var(--duration-slow) var(--ease-out),
+    top var(--duration-slow) var(--ease-out),
+    height var(--duration-slow) var(--ease-out),
+    border-radius var(--duration-slow) var(--ease-out),
+    box-shadow var(--duration-slow) var(--ease-out);
 }
 .app-sidebar[data-sidebar="expanded"] {
   width: 15rem;
+}
+.app-sidebar[data-sidebar="collapsed"] {
+  top: var(--sb-float);
+  height: calc(100vh - 2 * var(--sb-float));
+  margin: var(--sb-float) 0 var(--sb-float) var(--sb-float);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-radius: 1.125rem;
+  box-shadow:
+    0 0 0 1px rgba(14, 26, 48, 0.06),
+    0 18px 36px -12px rgba(14, 26, 48, 0.32),
+    0 6px 14px -6px rgba(14, 26, 48, 0.18);
+}
+.app-sidebar[data-sidebar="collapsed"] .sb-footer {
+  background-color: transparent;
 }
 .app-sidebar[data-sidebar="collapsed"] .sb-label {
   position: absolute;
@@ -352,6 +385,20 @@ details.collapsible[open] > summary .chev {
   }
 }
 @media (max-width: 1279.98px) {
+  .app-sidebar[data-sidebar="auto"] {
+    top: var(--sb-float);
+    height: calc(100vh - 2 * var(--sb-float));
+    margin: var(--sb-float) 0 var(--sb-float) var(--sb-float);
+    border: 1px solid rgba(255, 255, 255, 0.09);
+    border-radius: 1.125rem;
+    box-shadow:
+      0 0 0 1px rgba(14, 26, 48, 0.06),
+      0 18px 36px -12px rgba(14, 26, 48, 0.32),
+      0 6px 14px -6px rgba(14, 26, 48, 0.18);
+  }
+  .app-sidebar[data-sidebar="auto"] .sb-footer {
+    background-color: transparent;
+  }
   .app-sidebar[data-sidebar="auto"] .sb-label {
     position: absolute;
     width: 1px;

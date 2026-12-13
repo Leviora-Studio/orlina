@@ -32,7 +32,7 @@ export function AttachmentFolders({ cardId, folders, canEdit = true }: { cardId:
       ))}</div>}
       {canEdit && <form action={action} className="flex flex-wrap items-center gap-2">
         <input aria-label="Neuer Ordnername" name="name" required maxLength={120} placeholder="Neuer Ordnername" className="input min-w-0 flex-1" disabled={pending} />
-        <button className="btn-secondary btn-sm" disabled={pending}>{pending ? "Wird erstellt …" : "Ordner erstellen"}</button>
+        <button className="btn-secondary" disabled={pending}>{pending ? "Wird erstellt …" : "Ordner erstellen"}</button>
       </form>}
       {state.error && <p role="alert" className="text-sm text-danger-600">{state.error}</p>}
       {state.success && <p role="status" className="text-sm text-success-700">{state.success}</p>}
@@ -58,7 +58,7 @@ function FileOrganization({ cardId, att, folders }: { cardId: number; att: Att; 
             {folders.map((f) => <option key={f.id} value={f.id}>{f.name}</option>)}
           </select>
         </label>
-        <button className="btn-secondary btn-sm" disabled={pending}>{pending ? "Speichert …" : "Speichern"}</button>
+        <button className="btn-secondary" disabled={pending}>{pending ? "Speichert …" : "Speichern"}</button>
       </form>
       {state.error && <p role="alert" className="mt-1 text-danger-600">{state.error}</p>}
       {state.success && <p role="status" className="mt-1 text-success-700">{state.success}</p>}

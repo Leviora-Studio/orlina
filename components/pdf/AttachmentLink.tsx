@@ -62,10 +62,10 @@ export function AttachmentLink({
       <button
         type="button"
         onClick={() => setOpen(true)}
-        className={clsx("inline text-left", className)}
+        className={clsx(!className?.includes("btn") && "inline text-left", className)}
         title="Im Viewer öffnen"
       >
-        <Icon icon={FileText} className="mr-1 inline-block align-[-0.2em] text-muted" />{text}
+        <Icon icon={FileText} className={clsx("inline-block text-muted", !className?.includes("btn") && "mr-1 align-[-0.2em]")} />{text}
       </button>
       <PdfViewerModal
         open={open}

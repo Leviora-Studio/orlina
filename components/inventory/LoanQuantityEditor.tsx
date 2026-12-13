@@ -68,7 +68,7 @@ export function LoanQuantityEditor({
         <p className="mb-1 text-sm font-medium text-slate-700">
           Zugeordnete Stücke
         </p>
-        <ul className="divide-y divide-slate-100">
+        <ul className="divide-y divide-subtle">
           {items.map((it) => (
             <li
               key={it.id}
@@ -80,7 +80,7 @@ export function LoanQuantityEditor({
               >
                 {baseText(it)}
                 {it.quantity > 1 && (
-                  <span className="ml-2 rounded bg-slate-100 px-1.5 py-0.5 text-xs font-medium text-slate-600">
+                  <span className="ml-2 inline-flex h-6 items-center rounded-md bg-neutral-100 px-2 text-xs font-medium tabular-nums text-secondary ring-1 ring-inset ring-neutral-200/80">
                     ×{it.quantity}
                   </span>
                 )}
@@ -103,7 +103,7 @@ export function LoanQuantityEditor({
       {addable.length > 0 ? (
         <>{canEdit && <form
           action={addLoanItemAction}
-          className="flex flex-wrap items-end gap-2 border-t border-slate-100 pt-3"
+          className="flex flex-wrap items-end gap-2 border-t border-subtle pt-3"
         >
           <input type="hidden" name="loanId" value={loanId} />
           <div className="min-w-[14rem] flex-1">
@@ -134,7 +134,7 @@ export function LoanQuantityEditor({
           </SubmitButton>
         </form>}</>
       ) : (
-        <p className="border-t border-slate-100 pt-3 text-xs text-muted">
+        <p className="border-t border-subtle pt-3 text-xs text-muted">
           Aktuell sind keine weiteren Einheiten dieser Obergruppe verfügbar.
         </p>
       )}

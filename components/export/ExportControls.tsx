@@ -27,7 +27,7 @@ export function ExportControls({endpoint,columns,label="Export:",className="flex
  function changeFilter(index:number,patch:Partial<ExportSelection["filters"][number]>){setSelection(current=>({...current,filters:current.filters.map((filter,i)=>i===index?{...filter,...patch}:filter)}));}
  const selectedColumns=selection.columns??columns.map(column=>column.id);
  return <div className={className}>
-  <span className="text-xs text-muted">{label}</span><button type="button" className="btn-secondary btn-sm" disabled={pending} onClick={()=>{reset();setFormat("xlsx");}}>Excel</button><button type="button" className="btn-secondary btn-sm" disabled={pending} onClick={()=>{reset();setFormat("pdf");}}>PDF</button>
+  <span className="whitespace-nowrap text-small text-muted">{label}</span><button type="button" className="btn-secondary" disabled={pending} onClick={()=>{reset();setFormat("xlsx");}}>Excel</button><button type="button" className="btn-secondary" disabled={pending} onClick={()=>{reset();setFormat("pdf");}}>PDF</button>
   {!format&&error&&<p role="alert" className="basis-full text-sm text-red-700">{error}</p>}
   <Modal portal manageFocus open={format!==null} onClose={()=>{if(!pending)setFormat(null);}} title={format==="xlsx"?"Excel exportieren":"PDF exportieren"} maxWidth="max-w-4xl">
    <div className="space-y-6" data-live-refresh-block>

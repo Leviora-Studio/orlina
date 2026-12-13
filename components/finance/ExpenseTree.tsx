@@ -3,6 +3,8 @@
 
 import { formatCents } from "@/lib/money";
 import { ProgressBar } from "@/components/ui/ProgressBar";
+import { EmptyState } from "@/components/ui/EmptyState";
+import { Landmark } from "lucide-react";
 
 type Leaf = {
   id: number;
@@ -57,7 +59,7 @@ function TitleCell({ code, title, indent }: { code: string; title: string; inden
   return (
     <td className={`px-4 py-2.5 ${indent ? "pl-10" : ""}`}>
       <span className="flex min-w-0 items-baseline gap-2">
-        {code && <span className="shrink-0 text-small text-muted">{code}</span>}
+        {code && <span className="shrink-0 tabular-nums text-small text-muted">{code}</span>}
         <span className="min-w-0 break-words">{title || "(ohne Bezeichnung)"}</span>
       </span>
     </td>
@@ -80,9 +82,9 @@ export function ExpenseTree({
 
   if (rows.length === 0 && unmatched.length === 0) {
     return (
-      <p className="rounded-lg border border-dashed border-strong px-6 py-10 text-center text-sm text-muted">
-        Noch kein Haushaltsplan angelegt (in den Einstellungen).
-      </p>
+      <div className="card">
+        <EmptyState icon={Landmark} title="Noch kein Haushaltsplan angelegt" description="Ausgaben werden den Haushaltstiteln zugeordnet, sobald ein Haushaltsplan in den Einstellungen angelegt ist." />
+      </div>
     );
   }
 
@@ -114,8 +116,8 @@ export function ExpenseTree({
 
       {/* Mobil: horizontal scrollbar mit Mindestbreite. */}
       <div className="card overflow-x-auto">
-        <table className="w-full min-w-[34rem] text-sm">
-          <thead className="border-b border-default bg-sunken/65 text-xs font-semibold text-secondary">
+        <table className="w-full min-w-[34rem] border-collapse text-sm">
+          <thead className="border-b border-default bg-sunken/60 text-xs font-medium text-secondary">
             <tr>
               <th scope="col" className="px-4 py-2.5 text-left font-medium">Haushaltstitel / Bezeichnung</th>
               <th scope="col" className="px-4 py-2.5 text-right font-medium">Geplant</th>
@@ -156,7 +158,7 @@ export function ExpenseTree({
 
           {/* Summe */}
           <tfoot>
-            <tr className="border-t-2 border-default bg-sunken/55 font-semibold text-primary">
+            <tr className="border-t border-default bg-sunken/45 font-semibold text-primary">
               <td className="px-4 py-3">Summe</td>
               <td className={num}>{formatCents(plannedTotal)}</td>
               <td className={num}>{formatCents(spentTotal)}</td>

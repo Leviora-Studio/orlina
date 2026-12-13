@@ -47,7 +47,8 @@ export function Modal({
     const onKey = (e: KeyboardEvent) => {
       const modals = document.querySelectorAll('[aria-modal="true"]');
       if (modals.item(modals.length - 1) !== panel.current) return;
-      if (e.key === "Escape") close.current();
+      // Ein offenes Auswahlmenü oder Kalender im Dialog schließt zuerst nur sich selbst.
+      if (e.key === "Escape" && !e.defaultPrevented && !document.querySelector("[data-app-popover]") && !panel.current?.querySelector('[role="listbox"], [role="dialog"][aria-label$="Kalender"]')) close.current();
       if (manageFocus && e.key === "Tab" && !((e.target as Element)?.closest('[data-app-popover]'))) {
         const elements = [...(panel.current?.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled):not([type="hidden"]), textarea:not(:disabled), [tabindex="0"]') ?? [])].filter(node => node.getClientRects().length);
         const first = elements[0], last = elements.at(-1);

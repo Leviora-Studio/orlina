@@ -5,15 +5,13 @@ import { BackLink } from "@/components/ui/BackLink";
 import Link from "next/link";
 import { requireUser } from "@/lib/auth";
 import { getOverviewItems } from "@/lib/inventory-overview";
-import { conditionLabel } from "@/lib/inventory-condition";
 import { OverviewExport } from "@/components/inventory/OverviewExport";
+import { OverviewTable } from "@/components/inventory/OverviewTable";
+import { formatEuro } from "@/components/inventory/table";
 
 export const metadata = { title: "Gesamtinventar — Orlina" };
 
-function euro(cents: number | null): string {
-  if (cents == null) return "—";
-  return `${(cents / 100).toFixed(2).replace(".", ",")} €`;
-}
+const euro = formatEuro;
 
 /**
  * Read-only Anlagenverzeichnis: board-übergreifende Gesamtübersicht. Sichtbar
@@ -32,7 +30,7 @@ export default async function InventoryOverviewViewPage() {
           <h1 className="text-2xl font-bold text-primary">
             Gesamtinventar (Anlagenverzeichnis)
           </h1>
-          <p className="text-sm text-slate-500">
+          <p className="text-sm text-muted">
             Board-übergreifende Übersicht aller Artikel ab einem Mindestpreis —
             einzeln gelistet für gesetzliche Nachweise. Nur Ansicht.
           </p>
@@ -61,59 +59,7 @@ export default async function InventoryOverviewViewPage() {
           Mindestpreis einfließen.
         </div>
       ) : (
-        <div className="card overflow-x-auto p-0">
-          <table className="w-full text-sm">
-            <thead>
-              <tr className="border-b border-slate-200 text-left text-xs text-slate-500">
-                <th className="px-3 py-2 font-medium">Inventar</th>
-                <th className="px-3 py-2 font-medium">Inv.-Nr.</th>
-                <th className="px-3 py-2 font-medium">Bezeichnung</th>
-                <th className="px-3 py-2 font-medium">Zustand</th>
-                <th className="px-3 py-2 font-medium">Seriennr.</th>
-                <th className="px-3 py-2 font-medium">Kaufdatum</th>
-                <th className="px-3 py-2 font-medium">Händler</th>
-                <th className="px-3 py-2 text-right font-medium">Einzelpreis</th>
-              </tr>
-            </thead>
-            <tbody>
-              {overview.items.map((it) => (
-                <tr
-                  key={it.itemId}
-                  className="border-b border-slate-100 last:border-0"
-                >
-                  <td className="px-3 py-2 align-top text-slate-500">
-                    {it.boardName}
-                  </td>
-                  <td className="px-3 py-2 align-top">{it.number ?? "—"}</td>
-                  <td className="px-3 py-2 align-top font-medium text-slate-800">
-                    {it.name}
-                  </td>
-                  <td className="px-3 py-2 align-top">
-                    {conditionLabel(it.condition)}
-                  </td>
-                  <td className="px-3 py-2 align-top">
-                    {it.serialNumber ?? "—"}
-                  </td>
-                  <td className="px-3 py-2 align-top">
-                    {it.purchaseDate ?? "—"}
-                  </td>
-                  <td className="px-3 py-2 align-top">{it.vendor ?? "—"}</td>
-                  <td className="px-3 py-2 text-right align-top">
-                    {euro(it.price)}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-            <tfoot>
-              <tr className="border-t border-slate-200 font-semibold">
-                <td className="px-3 py-2" colSpan={7}>
-                  Gesamtwert
-                </td>
-                <td className="px-3 py-2 text-right">{euro(overview.total)}</td>
-              </tr>
-            </tfoot>
-          </table>
-        </div>
+        <OverviewTable items={overview.items} total={overview.total} />
       )}
     </div>
   );

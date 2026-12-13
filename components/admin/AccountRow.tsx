@@ -38,7 +38,7 @@ export function AccountRow({
         action={deleteAccountAction.bind(null, account.id)}
         compact
         buttonLabel="Löschen"
-        buttonClassName="btn-danger btn-sm"
+        buttonClassName="btn-danger"
         title={`Konto „${account.name}" löschen`}
         message="Das Konto wird gelöscht; bei betroffenen Karten wird das Konto-Feld geleert."
       />

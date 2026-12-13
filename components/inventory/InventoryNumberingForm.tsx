@@ -145,9 +145,9 @@ export function InventoryNumberingForm({
         </div>
       </div>
 
-      <div className="rounded-md bg-slate-50 p-3 text-sm">
+      <div className="rounded-lg border border-subtle bg-sunken/50 px-3.5 py-3 text-sm">
         Nächste Inventarnummer:{" "}
-        <span className="font-semibold text-brand-700">{preview(c) || "—"}</span>
+        <span className="font-semibold tabular-nums text-brand-700">{preview(c) || "—"}</span>
       </div>
 
       <div className="flex items-center gap-3">

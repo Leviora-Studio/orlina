@@ -120,10 +120,10 @@ export function PublicLoanRequestForm({
             type="number"
             min={1}
             max={target.available}
-            className="input w-32"
+            className="input w-32 tabular-nums"
             defaultValue={state.values?.quantity ?? "1"}
           />
-          <p className="mt-1 text-sm text-slate-500">
+          <p className="mt-1 text-sm text-muted">
             {target.kind === "group"
               ? `Bis zu ${target.available} Stück — die konkreten Stücke werden automatisch reserviert.`
               : `Beliebige Menge bis ${target.available} Stück.`}
@@ -202,7 +202,7 @@ export function PublicLoanRequestForm({
       <div>
         <label className="label">Studierendenausweis (PDF, PNG, JPG) *</label>
         <FileInput name="studentCard" accept={STUDENT_CARD_ACCEPT} />
-        <p className="mt-1 text-sm text-slate-500">
+        <p className="mt-1 text-sm text-muted">
           Wird nur intern zur Prüfung verwendet und ist über den Status-Link
           nicht abrufbar.
         </p>
@@ -217,7 +217,7 @@ export function PublicLoanRequestForm({
           <p className="font-medium">
             Bitte ergänze noch: {missing.join(", ")}.
           </p>
-          <p className="mt-1 text-amber-800">
+          <p className="mt-1">
             Deine bereits gemachten Eingaben und die ausgewählte Datei bleiben
             erhalten — du musst nichts erneut eingeben.
           </p>
@@ -226,7 +226,7 @@ export function PublicLoanRequestForm({
 
       {/* Serverseitiger Fehler (z. B. Menge weg) — ebenfalls ohne Verlust. */}
       {missing.length === 0 && state.error && (
-        <p className="text-sm text-red-600" role="alert">
+        <p className="text-sm text-danger-700" role="alert">
           {state.error}
         </p>
       )}

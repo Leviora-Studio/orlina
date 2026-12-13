@@ -82,7 +82,7 @@ export default async function GroupDetailPage({
               label: u.username,
             }))}
           />
-          <SubmitButton className="btn-primary px-3 py-1.5">
+          <SubmitButton className="btn-primary">
             Hinzufügen
           </SubmitButton>
           {candidates.length === 0 && (
@@ -110,7 +110,7 @@ export default async function GroupDetailPage({
                 action={removeMemberAction.bind(null, groupId, m.id)}
                 requireWord={false}
                 buttonLabel="Entfernen"
-                buttonClassName="btn-secondary px-3 py-1.5"
+                buttonClassName="btn-secondary"
                 title={`„${m.username}" aus der Gruppe entfernen`}
                 message="Der Nutzer verliert dadurch den Gruppen-Zugriff auf alle für diese Gruppe freigegebenen Boards und Finanzübersichten."
               />

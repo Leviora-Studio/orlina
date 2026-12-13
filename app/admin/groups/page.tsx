@@ -63,7 +63,7 @@ export default async function GroupsPage() {
             <div className="flex gap-2">
               <Link
                 href={`/admin/groups/${g.id}`}
-                className="btn-secondary px-3 py-1.5"
+                className="btn-secondary"
               >
                 Mitglieder
               </Link>
@@ -71,7 +71,7 @@ export default async function GroupsPage() {
                 action={deleteGroupAction.bind(null, g.id)} confirmName={g.name}
                 compact
                 buttonLabel="Löschen"
-                buttonClassName="btn-danger px-3 py-1.5"
+                buttonClassName="btn-danger"
                 title={`Gruppe „${g.name}" löschen`}
                 message="Die Gruppe wird gelöscht; Mitgliedschaften und Board-/Finanzboard-Freigaben an diese Gruppe entfallen."
               />

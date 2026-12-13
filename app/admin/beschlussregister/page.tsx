@@ -71,8 +71,8 @@ export default async function AdminResolutionsPage() {
             {registers.map((register, index) => (
               <li key={register.id} className="flex items-center gap-3 py-3">
                 <div className="flex shrink-0 flex-col">
-                  <form action={moveRegisterAction.bind(null, register.id, "up")}><button className="rounded p-1 text-muted hover:bg-surface-hover disabled:opacity-30" disabled={index === 0} aria-label={`${register.name} nach oben`}><Icon icon={ArrowUp} size={14} /></button></form>
-                  <form action={moveRegisterAction.bind(null, register.id, "down")}><button className="rounded p-1 text-muted hover:bg-surface-hover disabled:opacity-30" disabled={index === registers.length - 1} aria-label={`${register.name} nach unten`}><Icon icon={ArrowDown} size={14} /></button></form>
+                  <form action={moveRegisterAction.bind(null, register.id, "up")}><button className="inline-flex h-6 w-6 items-center justify-center rounded-md text-muted transition-colors duration-fast hover:bg-surface-hover hover:text-primary disabled:opacity-30" disabled={index === 0} aria-label={`${register.name} nach oben`}><Icon icon={ArrowUp} size={14} /></button></form>
+                  <form action={moveRegisterAction.bind(null, register.id, "down")}><button className="inline-flex h-6 w-6 items-center justify-center rounded-md text-muted transition-colors duration-fast hover:bg-surface-hover hover:text-primary disabled:opacity-30" disabled={index === registers.length - 1} aria-label={`${register.name} nach unten`}><Icon icon={ArrowDown} size={14} /></button></form>
                 </div>
                 <Link href={`/admin/beschlussregister/${register.id}`} className="flex min-w-0 flex-1 items-center justify-between gap-3 rounded-lg px-2 py-1 hover:bg-surface-hover">
                   <span className="min-w-0">

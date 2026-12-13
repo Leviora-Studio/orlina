@@ -4,9 +4,11 @@
 "use client";
 
 import { Icon } from "@/components/ui/Icon";
-import { Check, X } from "lucide-react";
-import { useActionState, useEffect, useRef, useState } from "react";
+import { Check, Trash2 } from "lucide-react";
+import { useActionState, useEffect, useRef, useState, type ReactNode } from "react";
+import { AnchoredPopover } from "@/components/AnchoredPopover";
 import { Select } from "@/components/Select";
+import { Modal } from "@/components/Modal";
 import {
   addInventoryOptionAction,
   createInventoryItemAction,
@@ -94,311 +96,330 @@ export function ItemFormModal({
     return null;
   }
 
+  const hasEinordnung = show("category") || show("location");
+  const hasZustand = show("condition") || show("lendable");
+  const hasKauf = show("price") || show("purchase_date") || show("vendor");
+
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-start justify-center overflow-y-auto bg-black/40 p-4 sm:p-8"
-      onClick={onClose}
-      role="presentation"
+    <Modal
+      open
+      portal
+      onClose={onClose}
+      title={isEdit ? "Gegenstand bearbeiten" : "Neuer Gegenstand"}
+      maxWidth="max-w-4xl"
     >
-      <div
-        className="card w-full max-w-xl space-y-4 p-5"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="flex items-center justify-between">
-          <h2 className="text-lg font-bold">
-            {isEdit ? "Gegenstand bearbeiten" : "Neuer Gegenstand"}
-          </h2>
-          <button
-            type="button"
-            onClick={onClose}
-            className="text-muted hover:text-slate-600"
-            aria-label="Schließen"
-          >
-            <Icon icon={X} size={18} />
-          </button>
-        </div>
+      <form action={formAction} noValidate>
+        {isEdit ? (
+          <input type="hidden" name="itemId" value={item.id} />
+        ) : (
+          <input type="hidden" name="boardId" value={boardId} />
+        )}
 
-        <form action={formAction} noValidate className="space-y-4">
-          {isEdit ? (
-            <input type="hidden" name="itemId" value={item.id} />
-          ) : (
-            <input type="hidden" name="boardId" value={boardId} />
-          )}
-
-          {/* Bezeichnung — immer sichtbar, Pflicht */}
-          <div>
-            <label htmlFor="it-name" className="label">
-              Bezeichnung
-            </label>
-            <input
-              id="it-name"
-              name="name"
-              className="input"
-              required
-              autoFocus
-              defaultValue={item?.name ?? ""}
-              placeholder="z. B. Bierzeltgarnitur"
-            />
-          </div>
-
-          {show("group") && (
-            <GroupSelect
-              options={groupOptions}
-              value={groupName}
-              onChange={setGroupName}
-              onAdd={(name) => {
-                setGroupOptions((prev) =>
-                  prev.includes(name)
-                    ? prev
-                    : [...prev, name].sort((a, b) => a.localeCompare(b, "de")),
-                );
-                setGroupName(name);
-              }}
-            />
-          )}
-
-          {/* Stückzahl — immer verfügbar (eine Nummer, mehrere Einheiten). */}
-          <div>
-            <label htmlFor="it-quantity" className="label">
-              Stückzahl
-            </label>
-            <input
-              id="it-quantity"
-              name="quantity"
-              type="number"
-              min={1}
-              step={1}
-              className="input sm:w-40"
-              defaultValue={String(item?.quantity ?? 1)}
-            />
-            <p className="mt-1 text-xs text-slate-500">
-              Anzahl physischer Einheiten dieses Gegenstands (z. B. 100 Becher).
-              Davon kann eine beliebige Menge ausgeliehen werden. Standard 1.
-            </p>
-          </div>
-
-          <div className="grid gap-4 sm:grid-cols-2">
-            {show("number") && (
-              <div>
-                <label htmlFor="it-number" className="label">
-                  Inventarnummer
-                </label>
-                <input
-                  id="it-number"
-                  name="number"
-                  className="input"
-                  defaultValue={item?.number ?? ""}
-                  placeholder={
-                    numberingEnabled && !isEdit
-                      ? "wird automatisch vergeben"
-                      : "frei vergeben"
-                  }
-                />
-              </div>
-            )}
-            {show("serial_number") && (
-              <div>
-                <label htmlFor="it-serial" className="label">
-                  Seriennummer (nur intern)
-                </label>
-                <input
-                  id="it-serial"
-                  name="serialNumber"
-                  className="input"
-                  defaultValue={item?.serialNumber ?? ""}
-                />
-              </div>
-            )}
-          </div>
-
-          {show("category") && (
-            <CategorySelect
-              label="Kategorie"
-              options={options.category}
-              selected={categoryIds}
-              onToggle={(id) =>
-                setCategoryIds((ids) =>
-                  ids.includes(id) ? ids.filter((x) => x !== id) : [...ids, id],
-                )
-              }
-              onAdd={(name) => addOption("category", name)}
-            />
-          )}
-
-          {show("location") && (
-            <SingleSelect
-              label="Standort"
-              options={options.location}
-              value={locationId}
-              onChange={setLocationId}
-              onAdd={(name) => addOption("location", name)}
-            />
-          )}
-
-          {show("condition") && (
-            <div className="grid gap-4 sm:grid-cols-2">
-              <div>
-                <label className="label">Zustand (intern)</label>
-                <Select
-                  name="condition"
-                  defaultValue={item?.condition ?? "active"}
-                  options={[
-                    { value: "active", label: "Aktiv" },
-                    { value: "defect", label: "Defekt" },
-                    { value: "lost", label: "Verloren gegangen" },
-                  ]}
-                />
-              </div>
-              <div>
-                <label htmlFor="it-condnote" className="label">
-                  Notiz zum Zustand
-                </label>
-                <input
-                  id="it-condnote"
-                  name="conditionNote"
-                  className="input"
-                  defaultValue={item?.conditionNote ?? ""}
-                  placeholder="z. B. Bein gebrochen, Sommerfest 2026"
-                />
-              </div>
-            </div>
-          )}
-
-          {show("lendable") && (
+        <div className="grid gap-x-8 gap-y-6 md:grid-cols-2">
+          {/* Linke Spalte: Stammdaten */}
+          <FormSection title="Allgemein">
+            {/* Bezeichnung — immer sichtbar, Pflicht */}
             <div>
-              <span className="label">Entleihbar</span>
-              <label className="flex items-center gap-2 rounded-md border border-slate-200 px-3 py-2">
-                <input
-                  type="checkbox"
-                  checked={lendable}
-                  onChange={(e) => setLendable(e.target.checked)}
-                  className="h-4 w-4"
-                />
-                <span className="text-sm text-slate-700">
-                  Gegenstand ist entleihbar (sonst öffentlich nicht sichtbar)
-                </span>
-              </label>
-            </div>
-          )}
-
-          <div className="grid gap-4 sm:grid-cols-3">
-            {show("price") && (
-              <div>
-                <label htmlFor="it-price" className="label">
-                  Einzelpreis (€)
-                </label>
-                <input
-                  id="it-price"
-                  name="price"
-                  inputMode="decimal"
-                  className="input"
-                  defaultValue={centsToInput(item?.price)}
-                  placeholder="0,00"
-                />
-              </div>
-            )}
-            {show("purchase_date") && (
-              <div>
-                <label htmlFor="it-pdate" className="label">
-                  Kaufdatum
-                </label>
-                <input
-                  id="it-pdate"
-                  name="purchaseDate"
-                  type="date"
-                  className="input"
-                  defaultValue={item?.purchaseDate ?? ""}
-                />
-              </div>
-            )}
-            {show("vendor") && (
-              <div>
-                <label htmlFor="it-vendor" className="label">
-                  Händler
-                </label>
-                <input
-                  id="it-vendor"
-                  name="vendor"
-                  className="input"
-                  defaultValue={item?.vendor ?? ""}
-                />
-              </div>
-            )}
-          </div>
-
-          {show("notes") && (
-            <div>
-              <label htmlFor="it-notes" className="label">
-                Notizen
-              </label>
-              <textarea
-                id="it-notes"
-                name="notes"
-                rows={2}
-                className="input"
-                defaultValue={item?.notes ?? ""}
-              />
-            </div>
-          )}
-
-          {/* Kaufbelege direkt beim Anlegen (nur im Erstellen-Modus). */}
-          {!isEdit && (
-            <div>
-              <label htmlFor="it-receipts" className="label">
-                Kaufbelege (optional, mehrere möglich)
+              <label htmlFor="it-name" className="label">
+                Bezeichnung
               </label>
               <input
-                id="it-receipts"
-                type="file"
-                name="receiptFiles"
-                multiple
-                accept=".pdf,.png,.jpg,.jpeg"
-                className="block w-full text-sm text-slate-600 file:mr-3 file:rounded-md file:border file:border-slate-300 file:bg-white file:px-3 file:py-1.5 file:text-sm file:font-medium hover:file:bg-slate-50"
+                id="it-name"
+                name="name"
+                className="input"
+                required
+                autoFocus
+                defaultValue={item?.name ?? ""}
+                placeholder="z. B. Bierzeltgarnitur"
               />
+            </div>
+
+            {show("group") && (
+              <GroupSelect
+                options={groupOptions}
+                value={groupName}
+                onChange={setGroupName}
+                onAdd={(name) => {
+                  setGroupOptions((prev) =>
+                    prev.includes(name)
+                      ? prev
+                      : [...prev, name].sort((a, b) => a.localeCompare(b, "de")),
+                  );
+                  setGroupName(name);
+                }}
+              />
+            )}
+
+            {/* Stückzahl — immer verfügbar (eine Nummer, mehrere Einheiten). */}
+            <div>
+              <label htmlFor="it-quantity" className="label">
+                Stückzahl
+              </label>
+              <input
+                id="it-quantity"
+                name="quantity"
+                type="number"
+                min={1}
+                step={1}
+                className="input tabular-nums sm:w-40"
+                defaultValue={String(item?.quantity ?? 1)}
+              />
+              <p className="mt-1.5 text-xs text-muted">
+                Anzahl physischer Einheiten dieses Gegenstands (z. B. 100 Becher).
+                Davon kann eine beliebige Menge ausgeliehen werden. Standard 1.
+              </p>
+            </div>
+
+            {(show("number") || show("serial_number")) && (
+              <div className="grid gap-4 sm:grid-cols-2">
+                {show("number") && (
+                  <div>
+                    <label htmlFor="it-number" className="label">
+                      Inventarnummer
+                    </label>
+                    <input
+                      id="it-number"
+                      name="number"
+                      className="input tabular-nums"
+                      defaultValue={item?.number ?? ""}
+                      placeholder={
+                        numberingEnabled && !isEdit
+                          ? "wird automatisch vergeben"
+                          : "frei vergeben"
+                      }
+                    />
+                  </div>
+                )}
+                {show("serial_number") && (
+                  <div>
+                    <label htmlFor="it-serial" className="label">
+                      Seriennummer (nur intern)
+                    </label>
+                    <input
+                      id="it-serial"
+                      name="serialNumber"
+                      className="input tabular-nums"
+                      defaultValue={item?.serialNumber ?? ""}
+                    />
+                  </div>
+                )}
+              </div>
+            )}
+          </FormSection>
+
+          {/* Rechte Spalte: Einordnung + Zustand */}
+          {(hasEinordnung || hasZustand) && (
+            <div className="space-y-6">
+              {hasEinordnung && (
+                <FormSection title="Einordnung">
+                  {show("category") && (
+                    <CategorySelect
+                      label="Kategorie"
+                      options={options.category}
+                      selected={categoryIds}
+                      onToggle={(id) =>
+                        setCategoryIds((ids) =>
+                          ids.includes(id) ? ids.filter((x) => x !== id) : [...ids, id],
+                        )
+                      }
+                      onAdd={(name) => addOption("category", name)}
+                    />
+                  )}
+
+                  {show("location") && (
+                    <SingleSelect
+                      label="Standort"
+                      options={options.location}
+                      value={locationId}
+                      onChange={setLocationId}
+                      onAdd={(name) => addOption("location", name)}
+                    />
+                  )}
+                </FormSection>
+              )}
+
+              {hasZustand && (
+                <FormSection title="Zustand & Ausleihe">
+                  {show("condition") && (
+                    <div className="grid gap-4 sm:grid-cols-2">
+                      <div>
+                        <label className="label">Zustand (intern)</label>
+                        <Select
+                          portal
+                          name="condition"
+                          defaultValue={item?.condition ?? "active"}
+                          options={[
+                            { value: "active", label: "Aktiv" },
+                            { value: "defect", label: "Defekt" },
+                            { value: "lost", label: "Verloren gegangen" },
+                          ]}
+                        />
+                      </div>
+                      <div>
+                        <label htmlFor="it-condnote" className="label">
+                          Notiz zum Zustand
+                        </label>
+                        <input
+                          id="it-condnote"
+                          name="conditionNote"
+                          className="input"
+                          defaultValue={item?.conditionNote ?? ""}
+                          placeholder="z. B. Bein gebrochen, Sommerfest 2026"
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  {show("lendable") && (
+                    <div>
+                      <span className="label">Entleihbar</span>
+                      <label className="flex min-h-9 cursor-pointer items-center gap-2.5 rounded-lg border border-subtle bg-surface px-3 py-2 transition-colors duration-fast hover:bg-surface-hover">
+                        <input
+                          type="checkbox"
+                          checked={lendable}
+                          onChange={(e) => setLendable(e.target.checked)}
+                          className="h-4 w-4 shrink-0 accent-brand-600"
+                        />
+                        <span className="text-sm text-secondary">
+                          Gegenstand ist entleihbar (sonst öffentlich nicht sichtbar)
+                        </span>
+                      </label>
+                    </div>
+                  )}
+                </FormSection>
+              )}
             </div>
           )}
 
-          {/* versteckte Felder für die Custom-Selects */}
-          {show("group") && (
-            <input type="hidden" name="groupName" value={groupName ?? ""} />
+          {/* Volle Breite: Kauf, Notizen, Belege */}
+          {hasKauf && (
+            <FormSection title="Kauf" className="md:col-span-2">
+              <div className="grid gap-4 sm:grid-cols-3">
+                {show("price") && (
+                  <div>
+                    <label htmlFor="it-price" className="label">
+                      Einzelpreis (€)
+                    </label>
+                    <input
+                      id="it-price"
+                      name="price"
+                      inputMode="decimal"
+                      className="input text-right tabular-nums"
+                      defaultValue={centsToInput(item?.price)}
+                      placeholder="0,00"
+                    />
+                  </div>
+                )}
+                {show("purchase_date") && (
+                  <div>
+                    <label htmlFor="it-pdate" className="label">
+                      Kaufdatum
+                    </label>
+                    <input
+                      id="it-pdate"
+                      name="purchaseDate"
+                      type="date"
+                      className="input"
+                      defaultValue={item?.purchaseDate ?? ""}
+                    />
+                  </div>
+                )}
+                {show("vendor") && (
+                  <div>
+                    <label htmlFor="it-vendor" className="label">
+                      Händler
+                    </label>
+                    <input
+                      id="it-vendor"
+                      name="vendor"
+                      className="input"
+                      defaultValue={item?.vendor ?? ""}
+                    />
+                  </div>
+                )}
+              </div>
+            </FormSection>
           )}
-          {show("location") && (
-            <input type="hidden" name="locationId" value={locationId ?? ""} />
-          )}
-          {show("lendable") && (
-            <input type="hidden" name="lendable" value={lendable ? "1" : "0"} />
-          )}
-          {show("category") &&
-            categoryIds.map((id) => (
-              <input key={id} type="hidden" name="categoryIds" value={id} />
-            ))}
 
+          {(show("notes") || !isEdit) && (
+            <FormSection title={show("notes") ? (isEdit ? "Notizen" : "Notizen & Belege") : "Kaufbelege"} className="md:col-span-2">
+              {show("notes") && (
+                <div>
+                  <label htmlFor="it-notes" className="label">
+                    Notizen
+                  </label>
+                  <textarea
+                    id="it-notes"
+                    name="notes"
+                    rows={3}
+                    className="input"
+                    defaultValue={item?.notes ?? ""}
+                  />
+                </div>
+              )}
+
+              {/* Kaufbelege direkt beim Anlegen (nur im Erstellen-Modus). */}
+              {!isEdit && (
+                <div>
+                  <label htmlFor="it-receipts" className="label">
+                    Kaufbelege (optional, mehrere möglich)
+                  </label>
+                  <input
+                    id="it-receipts"
+                    type="file"
+                    name="receiptFiles"
+                    multiple
+                    accept=".pdf,.png,.jpg,.jpeg"
+                    className="block w-full text-sm text-secondary file:mr-3 file:inline-flex file:h-9 file:cursor-pointer file:items-center file:rounded-lg file:border file:border-solid file:border-strong file:bg-surface file:px-3.5 file:text-sm file:font-medium file:text-neutral-800 hover:file:bg-surface-hover"
+                  />
+                </div>
+              )}
+            </FormSection>
+          )}
+        </div>
+
+        {/* versteckte Felder für die Custom-Selects */}
+        {show("group") && (
+          <input type="hidden" name="groupName" value={groupName ?? ""} />
+        )}
+        {show("location") && (
+          <input type="hidden" name="locationId" value={locationId ?? ""} />
+        )}
+        {show("lendable") && (
+          <input type="hidden" name="lendable" value={lendable ? "1" : "0"} />
+        )}
+        {show("category") &&
+          categoryIds.map((id) => (
+            <input key={id} type="hidden" name="categoryIds" value={id} />
+          ))}
+
+        {/* Fußzeile bleibt beim Scrollen am unteren Rand des Dialogs sichtbar. */}
+        <div className="sticky -bottom-6 z-[1] -mx-6 -mb-6 mt-6 border-t border-subtle bg-surface px-6 py-4">
           {(state.error || delState.error) && (
-            <p className="text-sm text-red-600">
+            <p role="alert" className="mb-3 text-sm text-danger-700">
               {state.error || delState.error}
             </p>
           )}
-
-          <div className="flex items-center justify-between gap-2 pt-1">
+          <div className="flex flex-wrap items-end justify-between gap-3">
             <div>
               {isEdit &&
                 (confirmDelete ? (
-                  <span className="flex flex-wrap items-center gap-2">
-                    <label className="text-sm">Zum endgültigen Löschen LÖSCHEN eingeben<input className="input mt-1" name="confirmation" placeholder="LÖSCHEN" value={deleteWord} onChange={event=>setDeleteWord(event.target.value)} autoComplete="off"/></label>
+                  <span className="flex flex-wrap items-end gap-2">
+                    <label className="flex flex-col text-small text-secondary">Zum endgültigen Löschen LÖSCHEN eingeben<input className="input mt-1 w-44" name="confirmation" placeholder="LÖSCHEN" value={deleteWord} onChange={event=>setDeleteWord(event.target.value)} autoComplete="off"/></label>
                     <button
                       type="submit"
                       formAction={delAction}
                       name="itemId"
                       value={item.id}
                       disabled={delPending||deleteWord.trim().toUpperCase()!=="LÖSCHEN"}
-                      className="btn-secondary text-red-600"
+                      className="btn-danger-outline"
                     >
                       Wirklich löschen
                     </button>
                     <button
                       type="button"
                       onClick={() => {setConfirmDelete(false);setDeleteWord("");}}
-                      className="text-sm text-slate-500"
+                      className="btn-ghost"
                     >
                       Abbrechen
                     </button>
@@ -407,13 +428,14 @@ export function ItemFormModal({
                   <button
                     type="button"
                     onClick={() => {setConfirmDelete(true);setDeleteWord("");}}
-                    className="text-sm font-medium text-red-600"
+                    className="btn-ghost text-danger-700 hover:bg-danger-50 hover:text-danger-800"
                   >
+                    <Icon icon={Trash2} />
                     Löschen
                   </button>
                 ))}
             </div>
-            <div className="flex gap-2">
+            <div className="ml-auto flex gap-2">
               <button
                 type="button"
                 onClick={onClose}
@@ -426,9 +448,29 @@ export function ItemFormModal({
               </button>
             </div>
           </div>
-        </form>
-      </div>
-    </div>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
+/** Abschnitt im Formular mit kleinem Untertitel (DESIGN.md §8.11). */
+function FormSection({
+  title,
+  className = "",
+  children,
+}: {
+  title: string;
+  className?: string;
+  children: ReactNode;
+}) {
+  return (
+    <section className={`min-w-0 space-y-4 ${className}`}>
+      <h3 className="border-b border-subtle pb-2 text-xs font-semibold uppercase tracking-wide text-muted">
+        {title}
+      </h3>
+      {children}
+    </section>
   );
 }
 
@@ -450,6 +492,7 @@ function GroupSelect({
     <div>
       <label className="label">Obergruppe</label>
       <Select
+        portal
         placeholder="— keine —"
         searchable
         value={value ?? ""}
@@ -466,7 +509,7 @@ function GroupSelect({
           return null;
         }}
       />
-      <p className="mt-1 text-xs text-slate-500">
+      <p className="mt-1.5 text-xs text-muted">
         Gleiche Obergruppe = ein Sammel-Posten. Die Stückzahl der Obergruppe ist
         die Summe der Einzel-Stückzahlen; jedes Stück behält seine eigene
         Inventarnummer.
@@ -492,6 +535,7 @@ function SingleSelect({
     <div>
       <label className="label">{label}</label>
       <Select
+        portal
         placeholder="— keine —"
         searchable
         value={value == null ? "" : String(value)}
@@ -524,11 +568,13 @@ function CategorySelect({
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const ref = useRef<HTMLDivElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (!open) return;
     const onDoc = (e: MouseEvent) => {
-      if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false);
+      const target = e.target as Node;
+      if (ref.current && !ref.current.contains(target) && !menuRef.current?.contains(target)) setOpen(false);
     };
     document.addEventListener("mousedown", onDoc);
     return () => document.removeEventListener("mousedown", onDoc);
@@ -547,20 +593,21 @@ function CategorySelect({
         <button
           type="button"
           onClick={() => setOpen((o) => !o)}
-          className="flex min-h-9 w-full items-center justify-between gap-2 rounded-md border border-slate-300 bg-white px-3 py-1.5 text-left text-sm shadow-sm focus:outline-none focus-visible:border-brand-500 focus-visible:shadow-focus"
+          aria-expanded={open}
+          className={`flex min-h-9 w-full items-center justify-between gap-2 rounded-lg border border-strong bg-surface px-3 py-1.5 text-left text-sm text-primary shadow-xs transition-[border-color,box-shadow] duration-fast hover:border-neutral-400 focus:outline-none focus-visible:border-brand-500 focus-visible:shadow-focus ${open ? "border-brand-500 shadow-focus" : ""}`}
         >
           <span className="flex flex-wrap gap-1">
             {selectedOpts.length ? (
               selectedOpts.map((o) => (
                 <span
                   key={o.id}
-                  className="rounded bg-brand-50 px-1.5 py-0.5 text-xs font-medium text-brand-700"
+                  className="inline-flex h-5 items-center rounded-md bg-brand-50 px-1.5 text-xs font-medium text-brand-800 ring-1 ring-inset ring-brand-200/80"
                 >
                   {o.name}
                 </span>
               ))
             ) : (
-              <span className="text-muted">Kategorien wählen…</span>
+              <span className="text-disabled">Kategorien wählen…</span>
             )}
           </span>
           <svg
@@ -568,7 +615,7 @@ function CategorySelect({
             height="16"
             viewBox="0 0 20 20"
             fill="none"
-            className={`shrink-0 text-slate-400 transition-transform ${open ? "rotate-180" : ""}`}
+            className={`shrink-0 text-muted transition-transform ${open ? "rotate-180" : ""}`}
             aria-hidden
           >
             <path
@@ -582,19 +629,22 @@ function CategorySelect({
         </button>
 
         {open && (
-          <div className="absolute z-30 mt-1 w-full rounded-md border border-slate-200 bg-white text-sm shadow-lg">
-            <div className="border-b border-slate-100 p-1.5">
+          <AnchoredPopover anchor={ref}>
+          <div ref={menuRef} className="animate-pop-in rounded-xl border border-subtle bg-surface p-1.5 text-sm shadow-lg">
+            <div className="-mx-1.5 -mt-1.5 mb-1.5 border-b border-subtle bg-surface-hover p-2">
               <input
                 autoFocus
                 value={query}
                 onChange={(e) => setQuery(e.target.value)}
+                onKeyDown={(e) => { if (e.key === "Escape") { e.stopPropagation(); setOpen(false); } }}
                 placeholder="Suchen…"
-                className="h-8 w-full rounded-lg border border-slate-300 px-2 text-sm focus:border-brand-500 focus:outline-none"
+                aria-label="Kategorien durchsuchen"
+                className="h-8 w-full rounded-lg border border-strong bg-surface px-2.5 text-sm text-primary placeholder:text-disabled focus:border-brand-500 focus:outline-none"
               />
             </div>
-            <ul className="max-h-60 overflow-auto py-1">
+            <ul className="max-h-60 overflow-auto">
               {visible.length === 0 ? (
-                <li className="px-3 py-1.5 text-muted">Keine Treffer</li>
+                <li className="px-2.5 py-2 text-small text-muted">Keine Treffer</li>
               ) : (
                 visible.map((o) => {
                   const isSel = selected.includes(o.id);
@@ -603,13 +653,13 @@ function CategorySelect({
                       <button
                         type="button"
                         onClick={() => onToggle(o.id)}
-                        className={`flex w-full items-center gap-2 px-3 py-1.5 text-left hover:bg-brand-50 ${
+                        className={`flex min-h-9 w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left transition-colors duration-fast hover:bg-neutral-50 ${
                           isSel
-                            ? "font-medium text-brand-700"
-                            : "text-slate-700"
+                            ? "bg-selected font-medium text-brand-800"
+                            : "text-primary"
                         }`}
                       >
-                        <span className="inline-flex w-4 shrink-0">{isSel ? <Icon icon={Check} size={14} /> : null}</span>
+                        <span className="inline-flex w-4 shrink-0 text-brand-600">{isSel ? <Icon icon={Check} size={14} /> : null}</span>
                         {o.name}
                       </button>
                     </li>
@@ -618,6 +668,7 @@ function CategorySelect({
               )}
             </ul>
           </div>
+          </AnchoredPopover>
         )}
       </div>
       <AddOption placeholder="Neue Kategorie …" onAdd={onAdd} />
@@ -649,7 +700,7 @@ function AddOption({
 
   return (
     <div className="mt-2">
-      <div className="flex gap-2">
+      <div className="flex items-center gap-2">
         <input
           value={name}
           onChange={(e) => setName(e.target.value)}
@@ -671,7 +722,7 @@ function AddOption({
           Hinzufügen
         </button>
       </div>
-      {err && <p className="mt-1 text-xs text-red-600">{err}</p>}
+      {err && <p className="mt-1 text-xs text-danger-700">{err}</p>}
     </div>
   );
 }

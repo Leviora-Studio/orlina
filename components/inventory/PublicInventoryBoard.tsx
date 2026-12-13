@@ -4,14 +4,16 @@
 "use client";
 
 import { Icon } from "@/components/ui/Icon";
-import { Check } from "lucide-react";
+import { Check, Search } from "lucide-react";
+import { Badge } from "@/components/ui/Badge";
 import { useMemo, useState } from "react";
 import Link from "next/link";
 import type {
   PublicInventoryItem,
   PublicOpt,
 } from "@/lib/inventory-public";
-import { AvailabilityBadge } from "./AvailabilityBadge";
+import { AvailabilityBadge, QuantityAvailabilityBadge } from "./AvailabilityBadge";
+import * as T from "./table";
 
 type Options = {
   category: PublicOpt[];
@@ -130,16 +132,16 @@ export function PublicInventoryBoard({
     <div className="flex flex-col gap-5 md:flex-row">
       {showCategory && (
         <aside className="md:w-52 md:shrink-0">
-          <div className="card p-3">
+          <div className="card p-3 md:sticky md:top-6">
             <div className="mb-2 flex items-center justify-between">
-              <h2 className="text-sm font-semibold text-slate-700">
+              <h2 className="text-sm font-semibold text-primary">
                 Kategorien
               </h2>
               {selectedCats.length > 0 && (
                 <button
                   type="button"
                   onClick={() => setSelectedCats([])}
-                  className="text-xs text-brand-600 hover:underline"
+                  className="text-xs font-medium text-link hover:underline"
                 >
                   zurücksetzen
                 </button>
@@ -155,25 +157,26 @@ export function PublicInventoryBoard({
                       <button
                         type="button"
                         onClick={() => toggleCat(o.id)}
-                        className={`flex w-full items-center justify-between gap-2 rounded px-2 py-1.5 text-left text-sm ${
+                        aria-pressed={active}
+                        className={`flex min-h-9 w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-sm transition-colors duration-fast ${
                           active
-                            ? "bg-brand-50 font-medium text-brand-700"
-                            : "text-slate-600 hover:bg-slate-50"
+                            ? "bg-selected font-medium text-brand-800"
+                            : "text-secondary hover:bg-surface-hover hover:text-primary"
                         }`}
                       >
                         <span className="flex items-center gap-2">
                           <span
-                            className={`flex h-4 w-4 shrink-0 items-center justify-center rounded border text-[10px] ${
+                            className={`flex h-4 w-4 shrink-0 items-center justify-center rounded border ${
                               active
-                                ? "border-brand-500 bg-brand-500 text-white"
-                                : "border-slate-300"
+                                ? "border-brand-600 bg-brand-600 text-white"
+                                : "border-strong bg-surface"
                             }`}
                           >
                             {active ? <Icon icon={Check} size={12} /> : null}
                           </span>
                           {o.name}
                         </span>
-                        <span className="text-xs text-muted">
+                        <span className="text-xs tabular-nums text-muted">
                           {catCounts.get(o.id) ?? 0}
                         </span>
                       </button>
@@ -186,62 +189,61 @@ export function PublicInventoryBoard({
       )}
 
       <div className="min-w-0 flex-1 space-y-4">
-        <input
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          placeholder="Suche (Bezeichnung, Obergruppe) …"
-          className="input w-full sm:max-w-xs"
-        />
+        <div className="relative w-full sm:max-w-sm">
+          <Icon
+            icon={Search}
+            size={16}
+            className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted"
+          />
+          <input
+            type="search"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Suche (Bezeichnung, Obergruppe) …"
+            className="input pl-9"
+          />
+        </div>
 
         {items.length === 0 ? (
           <div className="card px-6 py-12 text-center text-sm text-muted">
             Aktuell sind keine Gegenstände vorhanden.
           </div>
         ) : (
-          <div className="card overflow-x-auto p-0">
-            <table className="w-full text-sm">
-              <thead>
-                <tr className="border-b border-slate-200 text-left text-xs text-slate-500">
-                  <th className="px-3 py-2 font-medium">Bezeichnung</th>
+          <div className={T.tableCard}>
+          <div className={T.tableScroll}>
+            <table className={T.tableEl}>
+              <thead className={T.theadRow}>
+                <tr>
+                  <th scope="col" className={T.th}>Bezeichnung</th>
                   {showCategory && (
-                    <th className="px-3 py-2 font-medium">Kategorie</th>
+                    <th scope="col" className={T.th}>Kategorie</th>
                   )}
-                  <th className="px-3 py-2 font-medium">Verfügbarkeit</th>
-                  <th className="px-3 py-2" />
+                  <th scope="col" className={T.th}>Verfügbarkeit</th>
+                  <th scope="col" className={T.th}><span className="sr-only">Aktion</span></th>
                 </tr>
               </thead>
               <tbody>
                 {rows.map((r) => (
                   <tr
                     key={r.key}
-                    className="border-b border-slate-100 last:border-0"
+                    className="transition-colors duration-fast hover:bg-surface-hover"
                   >
-                    <td className="px-3 py-2 align-top">
-                      <span className="flex flex-wrap items-center gap-1.5 font-medium text-slate-800">
+                    <td className={`${T.td} min-w-[13rem]`}>
+                      <span className="flex flex-wrap items-center gap-x-2 gap-y-1 font-medium text-primary">
                         {r.name || "—"}
                         {r.kind !== "single" && (
-                          <span className="rounded bg-slate-100 px-1.5 py-0.5 text-xs font-medium text-slate-600">
-                            {r.total} Stück
-                          </span>
+                          <Badge tone="neutral" className="tabular-nums">{r.total} Stück</Badge>
                         )}
                       </span>
                     </td>
                     {showCategory && (
-                      <td className="px-3 py-2 align-top">
+                      <td className={`${T.td} min-w-[9rem]`}>
                         {renderCategories(r.categoryNames)}
                       </td>
                     )}
-                    <td className="px-3 py-2 align-top">
+                    <td className={`${T.td} whitespace-nowrap`}>
                       {r.kind !== "single" ? (
-                        <span
-                          className={`inline-flex rounded px-2 py-0.5 text-xs font-medium ${
-                            r.available > 0
-                              ? "bg-emerald-50 text-emerald-700"
-                              : "bg-slate-100 text-slate-500"
-                          }`}
-                        >
-                          {r.available} von {r.total} verfügbar
-                        </span>
+                        <QuantityAvailabilityBadge available={r.available} total={r.total} />
                       ) : (
                         <AvailabilityBadge
                           availability={r.item.availability}
@@ -249,9 +251,9 @@ export function PublicInventoryBoard({
                         />
                       )}
                     </td>
-                    <td className="px-3 py-2 text-right align-top">
+                    <td className={`${T.td} whitespace-nowrap text-right`}>
                       {r.available === 0 ? (
-                        <span className="btn-secondary cursor-not-allowed px-2.5 py-1 text-xs opacity-40">
+                        <span aria-disabled="true" className="btn-secondary btn-sm cursor-not-allowed opacity-40">
                           Anfragen
                         </span>
                       ) : (
@@ -261,7 +263,7 @@ export function PublicInventoryBoard({
                               ? `/inventar/${boardId}/anfrage?group=${encodeURIComponent(r.groupName as string)}`
                               : `/inventar/${boardId}/anfrage?item=${r.item.id}`
                           }
-                          className="btn-secondary inline-block px-2.5 py-1 text-xs"
+                          className="btn-secondary btn-sm"
                         >
                           Anfragen
                         </Link>
@@ -273,7 +275,7 @@ export function PublicInventoryBoard({
                   <tr>
                     <td
                       colSpan={showCategory ? 4 : 3}
-                      className="px-3 py-6 text-center text-muted"
+                      className="px-4 py-10 text-center text-sm text-muted"
                     >
                       Keine Treffer.
                     </td>
@@ -281,6 +283,7 @@ export function PublicInventoryBoard({
                 )}
               </tbody>
             </table>
+          </div>
           </div>
         )}
       </div>
@@ -293,15 +296,10 @@ function renderCategories(names: string[]) {
   return names.length ? (
     <span className="flex flex-wrap gap-1">
       {names.map((n) => (
-        <span
-          key={n}
-          className="rounded bg-slate-100 px-1.5 py-0.5 text-xs text-slate-600"
-        >
-          {n}
-        </span>
+        <Badge key={n} tone="neutral">{n}</Badge>
       ))}
     </span>
   ) : (
-    "—"
+    <span className={T.empty}>—</span>
   );
 }

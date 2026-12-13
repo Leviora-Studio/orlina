@@ -43,7 +43,7 @@ export function SignatureSettings({
             alt="Unterschrift"
             className="max-h-24 max-w-full bg-white"
           />
-          <div className="mt-3"><ConfirmButton action={removeSignatureAction} className="btn-secondary btn-sm text-red-600" label="Unterschriftsbild entfernen" title="Unterschriftsbild entfernen" message="Die gespeicherte Datei wird entfernt. Bereits signierte Dokumente bleiben unverändert." confirmLabel="Entfernen" confirmClassName="btn-danger" requireTyped="ENTFERNEN"/></div>
+          <div className="mt-3"><ConfirmButton action={removeSignatureAction} className="btn-danger-outline btn-sm" label="Unterschriftsbild entfernen" title="Unterschriftsbild entfernen" message="Die gespeicherte Datei wird entfernt. Bereits signierte Dokumente bleiben unverändert." confirmLabel="Entfernen" confirmClassName="btn-danger" requireTyped="ENTFERNEN"/></div>
         </div>
       )}
 

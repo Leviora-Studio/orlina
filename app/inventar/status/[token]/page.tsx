@@ -153,7 +153,7 @@ export default async function InventoryRequestStatusPage({
           <div className="text-xs text-muted">
             Gegenstand
           </div>
-          <div className="font-semibold text-slate-800">
+          <div className="font-semibold text-primary">
             {item?.name ?? "—"}
           </div>
         </div>
@@ -202,16 +202,16 @@ export default async function InventoryRequestStatusPage({
         ) : (
           <div>
             <span
-              className={`inline-block rounded px-3 py-1 text-sm font-medium ${s.cls}`}
+              className={`inline-flex h-7 items-center rounded-md px-3 text-sm font-medium ${s.cls}`}
             >
               {s.label}
             </span>
-            <p className="mt-2 text-sm text-slate-600">{s.hint}</p>
+            <p className="mt-2 text-sm text-secondary">{s.hint}</p>
           </div>
         )}
 
         {loan.borrowerNote && (
-          <div className="rounded-md border border-amber-200 bg-amber-50 p-3">
+          <div className="rounded-lg border border-warning-200 bg-warning-50 p-3.5">
             <div className="text-xs font-medium text-amber-700">
               Hinweise zur Ausleihe
             </div>

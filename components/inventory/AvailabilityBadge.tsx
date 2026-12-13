@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Leviora Studio
 
+import { ArrowRightLeft, Ban, CircleCheck } from "lucide-react";
+import { Badge } from "@/components/ui/Badge";
 import type { InventoryAvailability } from "@/lib/inventory-items";
 
 function fmtDate(s: string | null): string {
@@ -13,7 +15,8 @@ function fmtDate(s: string | null): string {
 
 /**
  * Automatischer Verfügbarkeits-Status eines Gegenstands — nicht entleihbar /
- * verfügbar / entliehen (bis Datum). Wird intern und öffentlich verwendet.
+ * verfügbar / entliehen (bis Datum). Wird intern und öffentlich verwendet
+ * (DESIGN.md §6.5: success / warning / neutral mit Icon).
  */
 export function AvailabilityBadge({
   availability,
@@ -23,22 +26,36 @@ export function AvailabilityBadge({
   until: string | null;
 }) {
   if (availability === "not_lendable") {
-    return (
-      <span className="rounded bg-slate-100 px-2 py-0.5 text-xs font-medium text-slate-500">
-        nicht entleihbar
-      </span>
-    );
+    return <Badge tone="neutral" icon={Ban}>nicht entleihbar</Badge>;
   }
   if (availability === "lent") {
     return (
-      <span className="inline-flex h-6 items-center rounded-md bg-warning-50 px-2 text-xs font-medium text-warning-800 ring-1 ring-inset ring-warning-200">
+      <Badge tone="warning" icon={ArrowRightLeft}>
         entliehen{until ? ` bis ${fmtDate(until)}` : ""}
-      </span>
+      </Badge>
     );
   }
+  return <Badge tone="success" icon={CircleCheck}>verfügbar</Badge>;
+}
+
+/** Mengen-Verfügbarkeit „A von B verfügbar" (Stückzahl > 1), tabellarische Ziffern. */
+export function QuantityAvailabilityBadge({
+  available,
+  total,
+  availability,
+}: {
+  available: number;
+  total: number;
+  availability?: InventoryAvailability;
+}) {
+  const tone = available > 0 ? "success" : availability === "not_lendable" ? "neutral" : "warning";
   return (
-    <span className="inline-flex h-6 items-center rounded-md bg-success-50 px-2 text-xs font-medium text-success-800 ring-1 ring-inset ring-success-200">
-      verfügbar
-    </span>
+    <Badge
+      tone={tone}
+      icon={tone === "success" ? CircleCheck : tone === "neutral" ? Ban : ArrowRightLeft}
+      className="tabular-nums"
+    >
+      {available} von {total} verfügbar
+    </Badge>
   );
 }

@@ -14,8 +14,10 @@ import {
 import { getVisibleInventoryFieldKeys } from "@/lib/inventory-fields";
 import { maskHiddenInventoryFields } from "@/lib/inventory-field-projection";
 import {
+  countInventoryItems,
   getInventoryNumbering,
   getInventoryOptions,
+  listInventoryGroupNames,
   listInventoryItems,
 } from "@/lib/inventory-items";
 import {
@@ -23,9 +25,26 @@ import {
   listInventoryBoardLoanCards,
   type BoardLoanCard,
 } from "@/lib/inventory-loans";
-import { InventoryBoardView } from "@/components/inventory/InventoryBoardView";
+import {
+  InventoryBoardView,
+  type BoardItemRow,
+} from "@/components/inventory/InventoryBoardView";
 import { InventoryExport } from "@/components/inventory/InventoryExport";
 import { CollapsibleSection } from "@/components/board/CollapsibleSection";
+import { CountPill } from "@/components/ui/Badge";
+
+/** Nach dem Maskieren nur die im Board angezeigten Felder an den Client geben. */
+function toBoardRow(it: BoardItemRow): BoardItemRow {
+  return {
+    id: it.id, name: it.name, groupName: it.groupName, number: it.number,
+    serialNumber: it.serialNumber, vendor: it.vendor, categoryIds: it.categoryIds,
+    categoryNames: it.categoryNames, locationId: it.locationId,
+    locationName: it.locationName, availability: it.availability,
+    quantity: it.quantity, availableQuantity: it.availableQuantity,
+    openDefects: it.openDefects, activeBorrower: it.activeBorrower,
+    activeUntil: it.activeUntil, price: it.price, purchaseDate: it.purchaseDate,
+  };
+}
 
 function fmtDate(s: string | null): string {
   if (!s) return "";
@@ -42,55 +61,52 @@ export default async function InventoryBoardPage({
 }) {
   const { id } = await params;
   const { user, board } = await requireInventoryBoardAccess(Number(id));
-  const canEdit = await canEditInventoryBoard(user, board);
-  const manage = (await canManageInventoryBoard(user, board));
-  const configure = await canConfigureInventorySettings(user, board);
 
-  const [visible, options, numbering, items, archived, loanCards, untracked] =
+  // Rechteprüfungen und Daten unabhängig voneinander → parallel laden.
+  const [canEdit, manage, configure, visible, options, numbering, items, archivedCount, loanCards, untracked, allGroupNames] =
     await Promise.all([
+      canEditInventoryBoard(user, board),
+      canManageInventoryBoard(user, board),
+      canConfigureInventorySettings(user, board),
       getVisibleInventoryFieldKeys(board.id),
       getInventoryOptions(board.id),
       getInventoryNumbering(board.id),
       listInventoryItems(board.id, ["active"]),
-      listInventoryItems(board.id, ["defect", "lost"]),
+      countInventoryItems(board.id, ["defect", "lost"]),
       board.loanBoardId
         ? listInventoryBoardLoanCards(board.id)
         : Promise.resolve([] as BoardLoanCard[]),
       countUntrackedLoans(board.id),
+      listInventoryGroupNames(board.id),
     ]);
 
   // Aufgabentracking: laufende Vorgänge erscheinen kompakt als Kanban-Karten.
   const trackingOn = board.loanBoardId != null;
-  const loanColumns: { id: number; name: string; cards: BoardLoanCard[] }[] = [];
+  const columnMap = new Map<number, { id: number; name: string; cards: BoardLoanCard[] }>();
   for (const lc of loanCards) {
-    let col = loanColumns.find((c) => c.id === lc.columnId);
+    let col = columnMap.get(lc.columnId);
     if (!col) {
       col = { id: lc.columnId, name: lc.columnName, cards: [] };
-      loanColumns.push(col);
+      columnMap.set(lc.columnId, col);
     }
     col.cards.push(lc);
   }
+  const loanColumns = [...columnMap.values()];
 
   const toOpts = (rows: { id: number; name: string }[]) =>
     rows.map((r) => ({ id: r.id, name: r.name }));
 
   // Bestehende Obergruppen-Namen (aktiv + archiviert) für die suchbare Auswahl.
-  const groupNames = Array.from(
-    new Set(
-      [...items, ...archived]
-        .map((it) => (it.groupName ?? "").trim())
-        .filter((g) => g !== ""),
-    ),
-  ).sort((a, b) => a.localeCompare(b, "de"));
+  const groupNames = Array.from(new Set(allGroupNames));
 
   return (
     <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <div className="min-w-0">
           <BackLink href="/intern/inventar">Inventar</BackLink>
           <h1 className="text-2xl font-bold text-primary">{board.name}</h1>
           {board.description && (
-            <p className="text-sm text-slate-500">{board.description}</p>
+            <p className="mt-0.5 text-sm text-muted">{board.description}</p>
           )}
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -100,7 +116,7 @@ export default async function InventoryBoardPage({
             className="btn-secondary"
           >
             <Icon icon={Archive} />
-            Archiv{archived.length > 0 ? ` (${archived.length})` : ""}
+            Archiv{archivedCount > 0 ? ` (${archivedCount})` : ""}
           </Link>
           {configure && (
             <Link
@@ -135,29 +151,27 @@ export default async function InventoryBoardPage({
             {loanColumns.map((col) => (
               <div
                 key={col.id}
-                className="min-w-[170px] flex-1 rounded-lg border border-slate-200 bg-slate-50/60 p-2"
+                className="min-w-[180px] flex-1 rounded-xl border border-subtle bg-sunken/50 p-2"
               >
-                <div className="mb-1.5 flex items-center justify-between gap-2">
-                  <span className="truncate text-xs font-semibold text-slate-600">
+                <div className="mb-2 flex items-center justify-between gap-2 px-1">
+                  <span className="truncate text-xs font-semibold text-secondary">
                     {col.name}
                   </span>
-                  <span className="shrink-0 rounded-full bg-slate-200 px-1.5 text-[10px] font-medium text-slate-600">
-                    {col.cards.length}
-                  </span>
+                  <CountPill>{col.cards.length}</CountPill>
                 </div>
-                <ul className="space-y-1">
+                <ul className="space-y-1.5">
                   {col.cards.map((lc) => (
                     <li key={lc.loanId}>
                       <Link
                         href={`/intern/inventar/loan/${lc.loanId}`}
-                        className="block rounded-lg border border-slate-200 bg-white px-2 py-1 text-xs transition hover:bg-brand-50"
+                        className="block rounded-lg border border-subtle bg-surface px-2.5 py-1.5 text-xs shadow-xs transition-colors duration-fast hover:border-strong hover:bg-surface-hover"
                       >
-                        <span className="font-medium text-slate-800">
+                        <span className="font-medium text-primary">
                           {lc.itemName}
                         </span>
-                        <span className="text-slate-500"> · {lc.borrower}</span>
+                        <span className="text-secondary"> · {lc.borrower}</span>
                         {lc.endDate && (
-                          <span className="block text-[10px] text-muted">
+                          <span className="mt-0.5 block text-2xs tabular-nums text-muted">
                             bis {fmtDate(lc.endDate)}
                           </span>
                         )}
@@ -174,7 +188,7 @@ export default async function InventoryBoardPage({
       {/* Sicherheitsnetz: Vorgänge ohne verknüpfte Karte (z. B. weil noch kein
           Ziel-Board gesetzt ist) würden sonst nirgends auftauchen. */}
       {untracked > 0 && (
-        <div className="rounded-lg border border-warning-200 bg-warning-50 px-4 py-3 text-sm text-warning-800">
+        <div className="rounded-xl border border-warning-200 bg-warning-50 px-4 py-3 text-sm text-warning-800">
           {untracked === 1
             ? "1 Leihvorgang ist keiner Board-Karte zugeordnet"
             : `${untracked} Leihvorgänge sind keiner Board-Karte zugeordnet`}
@@ -206,7 +220,7 @@ export default async function InventoryBoardPage({
           loan_status: toOpts(options.loan_status),
         }}
         groupNames={visible.has("group") ? groupNames : []}
-        items={items.map(item => maskHiddenInventoryFields(item, visible))}
+        items={items.map((item) => toBoardRow(maskHiddenInventoryFields(item, visible)))}
       />
     </div>
   );

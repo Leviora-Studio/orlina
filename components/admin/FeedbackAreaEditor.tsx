@@ -80,7 +80,7 @@ export function FeedbackAreaEditor({
             action={deleteFeedbackAreaAction.bind(null, area.id)}
             compact
             buttonLabel="Löschen"
-            buttonClassName="btn-danger btn-sm"
+            buttonClassName="btn-danger"
             title={`Bereich „${area.name}" löschen`}
             message="Der Bereich wird gelöscht; bereits eingereichtes Feedback bleibt erhalten und behält seinen Bereichsnamen."
           />

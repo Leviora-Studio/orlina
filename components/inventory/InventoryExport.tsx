@@ -12,7 +12,7 @@ export function InventoryExport({ boardId }: { boardId: number }) {
   return (
     <div className="flex flex-wrap items-center gap-2">
       <Select
-        className="w-full sm:w-72"
+        className="w-full sm:w-64"
         value={sort}
         onChange={setSort}
         options={[

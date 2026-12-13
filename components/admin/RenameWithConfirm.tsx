@@ -62,7 +62,7 @@ export function RenameWithConfirm({
         />
         <button
           type="button"
-          className="btn-secondary btn-sm"
+          className="btn-secondary"
           disabled={!changed}
           onClick={() => {
             setModalError(null);

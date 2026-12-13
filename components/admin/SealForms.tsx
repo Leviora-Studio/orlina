@@ -35,7 +35,7 @@ export function CompromiseSealForm({ id }: { id: number }) {
   const [state, action, pending] = useActionState(compromiseSealAction.bind(null, id), {} as State);
   return <form action={action} noValidate className="mt-3 flex flex-wrap items-end gap-2">
     <label className="text-sm">Zur Bestätigung <strong>KOMPROMITTIERT</strong> eingeben<input name="confirmation" className="input mt-1" autoComplete="off" /></label>
-    <button className="btn-danger btn-sm" disabled={pending}>Als kompromittiert markieren</button>
+    <button className="btn-danger" disabled={pending}>Als kompromittiert markieren</button>
     <Feedback state={state} />
   </form>;
 }

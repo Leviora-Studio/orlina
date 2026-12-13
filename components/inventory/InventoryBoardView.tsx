@@ -4,13 +4,17 @@
 "use client";
 
 import { Icon } from "@/components/ui/Icon";
-import { ChevronRight, TriangleAlert } from "lucide-react";
-import { Fragment, useMemo, useState } from "react";
+import { ChevronRight, Package, Search, TriangleAlert } from "lucide-react";
+import Link from "next/link";
+import { Fragment, memo, useCallback, useDeferredValue, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import type { InventoryItemView } from "@/lib/inventory-items";
 import { segmentClass, segmentedGroupClass } from "@/components/ui/Segmented";
 import { Select } from "@/components/Select";
-import { AvailabilityBadge } from "./AvailabilityBadge";
+import { Badge, CountPill } from "@/components/ui/Badge";
+import { EmptyState } from "@/components/ui/EmptyState";
+import { AvailabilityBadge, QuantityAvailabilityBadge } from "./AvailabilityBadge";
+import * as T from "./table";
 import {
   ItemFormModal,
   type GroupedOpts,
@@ -19,7 +23,19 @@ import {
 
 type OptionKind = keyof GroupedOpts;
 
-const COLUMNS: { key: string; label: string; always?: boolean }[] = [
+/** Schlanke Zeilen-Projektion fürs Board: nur die hier angezeigten/gefilterten
+ *  Felder gehen an den Client (Notizen, Zustandsnotiz usw. bleiben serverseitig). */
+export type BoardItemRow = Pick<
+  InventoryItemView,
+  | "id" | "name" | "groupName" | "number" | "serialNumber" | "vendor"
+  | "categoryIds" | "categoryNames" | "locationId" | "locationName"
+  | "availability" | "quantity" | "availableQuantity" | "openDefects"
+  | "activeBorrower" | "activeUntil" | "price" | "purchaseDate"
+>;
+
+type Col = { key: string; label: string; always?: boolean };
+
+const COLUMNS: Col[] = [
   { key: "name", label: "Bezeichnung", always: true },
   { key: "group", label: "Obergruppe" },
   { key: "number", label: "Inv.-Nr." },
@@ -33,15 +49,39 @@ const COLUMNS: { key: string; label: string; always?: boolean }[] = [
   { key: "vendor", label: "Händler" },
 ];
 
-function formatPrice(cents: number | null): string {
-  if (cents == null) return "—";
-  return `${(cents / 100).toFixed(2).replace(".", ",")} €`;
-}
+const AVAIL_OPTIONS = [
+  { value: "", label: "Verfügbarkeit: alle" },
+  { value: "available", label: "verfügbar" },
+  { value: "lent", label: "entliehen" },
+  { value: "not_lendable", label: "nicht entleihbar" },
+];
 
-function formatDate(s: string | null): string {
-  if (!s) return "—";
-  const [y, m, d] = s.split("-");
-  return d ? `${d}.${m}.${y}` : s;
+const itemHref = (id: number) => `/intern/inventar/item/${id}`;
+
+/** Spaltenspezifische Zellklassen: Kennungen/Daten/Beträge ohne Umbruch. */
+function cellClass(key: string, first: boolean, indent: boolean): string {
+  if (first)
+    return `${T.td} sticky left-0 z-[1] min-w-[15rem] bg-surface transition-colors duration-fast group-hover:bg-surface-hover ${indent ? "pl-10" : ""}`;
+  switch (key) {
+    case "number":
+    case "serial_number":
+      return T.tdId;
+    case "price":
+      return T.tdRight;
+    case "purchase_date":
+      return `${T.td} whitespace-nowrap tabular-nums text-secondary`;
+    case "availability":
+    case "group":
+      return `${T.td} whitespace-nowrap`;
+    case "location":
+    case "vendor":
+    case "current_holder":
+      return `${T.tdMuted} min-w-[8rem]`;
+    case "category":
+      return `${T.td} min-w-[9rem]`;
+    default:
+      return T.td;
+  }
 }
 
 export function InventoryBoardView({
@@ -59,47 +99,62 @@ export function InventoryBoardView({
   numberingEnabled: boolean;
   initialOptions: GroupedOpts;
   groupNames: string[];
-  items: InventoryItemView[];
+  items: BoardItemRow[];
 }) {
   const router = useRouter();
   const [options, setOptions] = useState<GroupedOpts>(initialOptions);
   const [createOpen, setCreateOpen] = useState(false);
 
   const [query, setQuery] = useState("");
+  // Tippen bleibt flüssig: die Tabelle filtert mit leicht verzögertem Wert.
+  const deferredQuery = useDeferredValue(query);
   const [fCategory, setFCategory] = useState<number | null>(null);
   const [fLocation, setFLocation] = useState<number | null>(null);
   const [fAvail, setFAvail] = useState<string>("");
   const [grouped, setGrouped] = useState(true);
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
 
-  const cols = COLUMNS.filter(
-    (c) => c.always || visibleFields.includes(c.key),
+  const cols = useMemo(
+    () => COLUMNS.filter((c) => c.always || visibleFields.includes(c.key)),
+    [visibleFields],
+  );
+
+  // Suchtext je Gegenstand einmal pro Datenstand statt bei jedem Tastendruck.
+  const indexed = useMemo(
+    () =>
+      items.map((it) => ({
+        it,
+        hay: `${it.name} ${it.groupName ?? ""} ${it.number ?? ""} ${it.serialNumber ?? ""} ${it.vendor ?? ""} ${it.categoryNames.join(" ")}`.toLowerCase(),
+      })),
+    [items],
   );
 
   // Gruppierung nur anbieten, wenn das Feld aktiv ist und Gruppen vorkommen.
-  const hasGroups =
-    visibleFields.includes("group") &&
-    items.some((it) => (it.groupName ?? "").trim() !== "");
+  const hasGroups = useMemo(
+    () =>
+      visibleFields.includes("group") &&
+      items.some((it) => (it.groupName ?? "").trim() !== ""),
+    [visibleFields, items],
+  );
 
   const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    return items.filter((it) => {
-      if (q) {
-        const hay = `${it.name} ${it.groupName ?? ""} ${it.number ?? ""} ${it.serialNumber ?? ""} ${it.vendor ?? ""} ${it.categoryNames.join(" ")}`.toLowerCase();
-        if (!hay.includes(q)) return false;
-      }
-      if (fCategory != null && !it.categoryIds.includes(fCategory)) return false;
-      if (fLocation != null && it.locationId !== fLocation) return false;
-      if (fAvail && it.availability !== fAvail) return false;
-      return true;
-    });
-  }, [items, query, fCategory, fLocation, fAvail]);
+    const q = deferredQuery.trim().toLowerCase();
+    const out: BoardItemRow[] = [];
+    for (const { it, hay } of indexed) {
+      if (q && !hay.includes(q)) continue;
+      if (fCategory != null && !it.categoryIds.includes(fCategory)) continue;
+      if (fLocation != null && it.locationId !== fLocation) continue;
+      if (fAvail && it.availability !== fAvail) continue;
+      out.push(it);
+    }
+    return out;
+  }, [indexed, deferredQuery, fCategory, fLocation, fAvail]);
 
   // Nach „Obergruppe" bündeln: gleiche groupName → ein Sammel-Posten,
   // Gegenstände ohne Obergruppe bleiben einzeln.
   const groups = useMemo(() => {
-    const map = new Map<string, InventoryItemView[]>();
-    const singles: InventoryItemView[] = [];
+    const map = new Map<string, BoardItemRow[]>();
+    const singles: BoardItemRow[] = [];
     for (const it of filtered) {
       const g = (it.groupName ?? "").trim();
       if (!g) {
@@ -133,40 +188,55 @@ export function InventoryBoardView({
     );
   }, [filtered]);
 
-  function toggleExpand(key: string) {
+  const toggleExpand = useCallback((key: string) => {
     setExpanded((prev) => {
       const next = new Set(prev);
       if (next.has(key)) next.delete(key);
       else next.add(key);
       return next;
     });
-  }
+  }, []);
 
-  function onSaved() {
+  // Navigation: Detailseite beim Überfahren vorladen, Klick auf die Zeile öffnet.
+  const openItem = useCallback((id: number) => router.push(itemHref(id)), [router]);
+  const prefetchItem = useCallback((id: number) => router.prefetch(itemHref(id)), [router]);
+
+  const onSaved = useCallback(() => {
     setCreateOpen(false);
     router.refresh();
-  }
-  function onOptionAdded(kind: OptionKind, opt: Opt) {
+  }, [router]);
+  const closeCreate = useCallback(() => setCreateOpen(false), []);
+  const onOptionAdded = useCallback((kind: OptionKind, opt: Opt) => {
     setOptions((prev) => ({
       ...prev,
       [kind]: [...prev[kind], opt].sort((a, b) => a.name.localeCompare(b.name)),
     }));
-  }
+  }, []);
 
   const showCat = visibleFields.includes("category") && options.category.length > 0;
   const showLoc = visibleFields.includes("location") && options.location.length > 0;
   const showAvail = visibleFields.includes("availability");
+  const stale = query !== deferredQuery;
 
   return (
     <div className="space-y-4">
-      {/* Filterleiste */}
-      <div data-live-refresh-filter className="card flex flex-wrap items-center gap-2.5 p-3.5">
-        <input
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          placeholder="Suche (Bezeichnung, Nummer, Händler) …"
-          className="input max-w-xs flex-1"
-        />
+      {/* Filterleiste — alle Bedienelemente einheitlich 36 px hoch */}
+      <div data-live-refresh-filter className="card flex flex-wrap items-center gap-2 p-3">
+        <div className="relative min-w-[14rem] flex-1 sm:max-w-sm">
+          <Icon
+            icon={Search}
+            size={16}
+            className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted"
+          />
+          <input
+            type="search"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+            placeholder="Suche (Bezeichnung, Nummer, Händler) …"
+            aria-label="Gegenstände durchsuchen"
+            className="input pl-9"
+          />
+        </div>
         {showCat && (
           <FilterSelect
             label="Kategorie"
@@ -189,17 +259,16 @@ export function InventoryBoardView({
             placeholder="Verfügbarkeit: alle"
             value={fAvail}
             onChange={setFAvail}
-            options={[
-              { value: "", label: "Verfügbarkeit: alle" },
-              { value: "available", label: "verfügbar" },
-              { value: "lent", label: "entliehen" },
-              { value: "not_lendable", label: "nicht entleihbar" },
-            ]}
+            options={AVAIL_OPTIONS}
           />
         )}
-        <div className="ml-auto flex items-center gap-2">
+        <div className="ml-auto flex flex-wrap items-center gap-2">
           {hasGroups && (
-            <div className={segmentedGroupClass} role="group" aria-label="Darstellung">
+            <div
+              className={segmentedGroupClass}
+              role="group"
+              aria-label="Darstellung"
+            >
               <button
                 type="button"
                 aria-pressed={grouped}
@@ -229,123 +298,100 @@ export function InventoryBoardView({
       </div>
 
       {items.length === 0 ? (
-        <div className="card px-6 py-12 text-center text-sm text-muted">
-          Noch keine Gegenstände. Lege den ersten über „+ Neuer Gegenstand" an.
+        <div className="card">
+          <EmptyState
+            icon={Package}
+            title="Noch keine Gegenstände"
+            description={canEdit ? "Lege den ersten über „+ Neuer Gegenstand“ an." : "In diesem Inventar sind noch keine Gegenstände erfasst."}
+          />
         </div>
       ) : (
-        <div className="card overflow-x-auto p-0">
-          <table className="w-full text-sm">
-            <thead>
-              <tr className="border-b border-slate-200 text-left text-xs text-slate-500">
-                {cols.map((c) => (
-                  <th key={c.key} className="px-3 py-2 font-medium">
-                    {c.label}
-                  </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {grouped
-                ? groups.map((g) => {
-                    const single = g.name === null;
-                    if (single) {
-                      const it = g.items[0];
-                      return (
-                        <tr
-                          key={g.key}
-                          onClick={() =>
-                            router.push(`/intern/inventar/item/${it.id}`)
-                          }
-                          className="cursor-pointer border-b border-slate-100 last:border-0 hover:bg-slate-50"
-                        >
-                          {cols.map((c) => (
-                            <td key={c.key} className="px-3 py-2 align-top">
-                              {renderCell(c.key, it)}
-                            </td>
-                          ))}
-                        </tr>
-                      );
-                    }
-                    const isOpen = expanded.has(g.key);
-                    return (
-                      <Fragment key={g.key}>
-                        <tr
-                          onClick={() => toggleExpand(g.key)}
-                          className="cursor-pointer border-b border-slate-100 bg-slate-50/60 hover:bg-slate-100"
-                        >
-                          <td
-                            colSpan={cols.length}
-                            className="px-3 py-2 align-top"
-                          >
-                            <span className="flex items-center gap-2 font-medium text-slate-800">
-                              <span
-                                className={`inline-flex text-muted transition-transform duration-base ${
-                                  isOpen ? "rotate-90" : ""
-                                }`}
-                              >
-                                <Icon icon={ChevronRight} />
-                              </span>
-                              {g.name}
-                              <span className="rounded bg-slate-200 px-1.5 py-0.5 text-xs font-medium text-slate-600">
-                                {g.total} Stück
-                              </span>
-                              <span className="inline-flex h-6 items-center rounded-md bg-success-50 px-2 text-xs font-medium text-success-800 ring-1 ring-inset ring-success-200">
-                                {g.available} verfügbar
-                              </span>
-                            </span>
-                          </td>
-                        </tr>
-                        {isOpen &&
-                          g.items.map((it) => (
-                            <tr
-                              key={it.id}
-                              onClick={() =>
-                                router.push(`/intern/inventar/item/${it.id}`)
-                              }
-                              className="cursor-pointer border-b border-slate-100 last:border-0 hover:bg-slate-50"
-                            >
-                              {cols.map((c, i) => (
-                                <td
-                                  key={c.key}
-                                  className={`px-3 py-2 align-top ${
-                                    i === 0 ? "pl-8" : ""
-                                  }`}
-                                >
-                                  {renderCell(c.key, it)}
-                                </td>
-                              ))}
-                            </tr>
-                          ))}
-                      </Fragment>
-                    );
-                  })
-                : filtered.map((it) => (
-                    <tr
-                      key={it.id}
-                      onClick={() =>
-                        router.push(`/intern/inventar/item/${it.id}`)
-                      }
-                      className="cursor-pointer border-b border-slate-100 last:border-0 hover:bg-slate-50"
-                    >
-                      {cols.map((c) => (
-                        <td key={c.key} className="px-3 py-2 align-top">
-                          {renderCell(c.key, it)}
-                        </td>
-                      ))}
-                    </tr>
-                  ))}
-              {filtered.length === 0 && (
+        <div className={T.tableCard}>
+          <div className="flex items-center justify-between gap-2 border-b border-subtle px-4 py-2 text-xs text-muted" aria-live="polite">
+            <span>
+              {filtered.length === items.length
+                ? `${items.length} ${items.length === 1 ? "Gegenstand" : "Gegenstände"}`
+                : `${filtered.length} von ${items.length} Gegenständen`}
+            </span>
+          </div>
+          <div className={`${T.tableScroll} transition-opacity duration-fast ${stale ? "opacity-70" : ""}`}>
+            <table className={T.tableEl}>
+              <thead className={T.theadRow}>
                 <tr>
-                  <td
-                    colSpan={cols.length}
-                    className="px-3 py-6 text-center text-muted"
-                  >
-                    Keine Treffer für die aktuelle Filterung.
-                  </td>
+                  {cols.map((c, i) => (
+                    <th
+                      key={c.key}
+                      scope="col"
+                      className={`${c.key === "price" ? T.thRight : T.th} ${i === 0 ? "sticky left-0 z-[2] bg-sunken" : ""}`}
+                    >
+                      {c.label}
+                    </th>
+                  ))}
                 </tr>
-              )}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {grouped
+                  ? groups.map((g) => {
+                      if (g.name === null) {
+                        return (
+                          <ItemRow
+                            key={g.key}
+                            item={g.items[0]}
+                            cols={cols}
+                            onOpen={openItem}
+                            onPrefetch={prefetchItem}
+                          />
+                        );
+                      }
+                      const isOpen = expanded.has(g.key);
+                      return (
+                        <Fragment key={g.key}>
+                          <GroupRow
+                            groupKey={g.key}
+                            name={g.name}
+                            count={g.items.length}
+                            total={g.total}
+                            available={g.available}
+                            open={isOpen}
+                            colSpan={cols.length}
+                            onToggle={toggleExpand}
+                          />
+                          {isOpen &&
+                            g.items.map((it) => (
+                              <ItemRow
+                                key={it.id}
+                                item={it}
+                                cols={cols}
+                                indent
+                                onOpen={openItem}
+                                onPrefetch={prefetchItem}
+                              />
+                            ))}
+                        </Fragment>
+                      );
+                    })
+                  : filtered.map((it) => (
+                      <ItemRow
+                        key={it.id}
+                        item={it}
+                        cols={cols}
+                        onOpen={openItem}
+                        onPrefetch={prefetchItem}
+                      />
+                    ))}
+                {filtered.length === 0 && (
+                  <tr>
+                    <td
+                      colSpan={cols.length}
+                      className="px-4 py-10 text-center text-sm text-muted"
+                    >
+                      Keine Treffer für die aktuelle Filterung.
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
         </div>
       )}
 
@@ -357,7 +403,7 @@ export function InventoryBoardView({
           options={options}
           groupNames={groupNames}
           numberingEnabled={numberingEnabled}
-          onClose={() => setCreateOpen(false)}
+          onClose={closeCreate}
           onSaved={onSaved}
           onOptionAdded={onOptionAdded}
         />
@@ -366,82 +412,156 @@ export function InventoryBoardView({
   );
 }
 
-function renderCell(key: string, it: InventoryItemView) {
-  switch (key) {
-    case "name":
-      return (
-        <span className="inline-flex items-center gap-1.5 font-medium text-slate-800">
-          {it.name || "—"}
-          {it.quantity > 1 && (
-            <span className="rounded bg-slate-100 px-1.5 py-0.5 text-xs font-medium text-slate-600">
-              {it.quantity} Stück
-            </span>
-          )}
-          {it.openDefects > 0 && (
+/** Kopfzeile einer Obergruppe: aufklappbar, mit Stückzahl und freier Menge. */
+const GroupRow = memo(function GroupRow({
+  groupKey,
+  name,
+  count,
+  total,
+  available,
+  open,
+  colSpan,
+  onToggle,
+}: {
+  groupKey: string;
+  name: string;
+  count: number;
+  total: number;
+  available: number;
+  open: boolean;
+  colSpan: number;
+  onToggle: (key: string) => void;
+}) {
+  return (
+    <tr className="bg-sunken/40 transition-colors duration-fast hover:bg-sunken/70">
+      <td colSpan={colSpan} className="border-b border-subtle p-0">
+        <button
+          type="button"
+          aria-expanded={open}
+          onClick={() => onToggle(groupKey)}
+          className="flex min-h-11 w-full items-center px-4 py-2 text-left outline-none focus-visible:shadow-focus"
+        >
+          <span className="sticky left-4 inline-flex flex-wrap items-center gap-2.5">
             <span
-              title={`${it.openDefects} offene(r) Mangel/Mängel`}
-              className="rounded bg-amber-100 px-1 py-0.5 text-xs font-medium text-amber-700"
+              className={`inline-flex text-muted transition-transform duration-base ${open ? "rotate-90" : ""}`}
             >
-              <Icon icon={TriangleAlert} size={14} /> {it.openDefects}
+              <Icon icon={ChevronRight} />
             </span>
-          )}
-        </span>
-      );
+            <span className="font-semibold text-primary">{name}</span>
+            <CountPill label={`${count} Einträge`}>{count}</CountPill>
+            <Badge tone="neutral" className="tabular-nums">{total} Stück</Badge>
+            <Badge tone={available > 0 ? "success" : "warning"} className="tabular-nums">
+              {available} verfügbar
+            </Badge>
+          </span>
+        </button>
+      </td>
+    </tr>
+  );
+});
+
+const ItemRow = memo(function ItemRow({
+  item,
+  cols,
+  indent = false,
+  onOpen,
+  onPrefetch,
+}: {
+  item: BoardItemRow;
+  cols: Col[];
+  indent?: boolean;
+  onOpen: (id: number) => void;
+  onPrefetch: (id: number) => void;
+}) {
+  return (
+    <tr
+      onClick={(e) => {
+        if ((e.target as HTMLElement).closest("a") || window.getSelection()?.toString()) return;
+        onOpen(item.id);
+      }}
+      onMouseEnter={() => onPrefetch(item.id)}
+      className={T.rowLink}
+    >
+      {cols.map((c, i) => (
+        <td key={c.key} className={cellClass(c.key, i === 0, indent && i === 0)}>
+          {i === 0 ? <NameCell item={item} /> : renderCell(c.key, item)}
+        </td>
+      ))}
+    </tr>
+  );
+});
+
+function NameCell({ item }: { item: BoardItemRow }) {
+  return (
+    <span className="flex items-center gap-2 whitespace-nowrap">
+      <Link
+        href={itemHref(item.id)}
+        prefetch={false}
+        className="font-medium text-primary no-underline outline-none hover:text-link"
+      >
+        {item.name || "—"}
+      </Link>
+      {item.quantity > 1 && (
+        <Badge tone="neutral" className="tabular-nums">{item.quantity} Stück</Badge>
+      )}
+      {item.openDefects > 0 && (
+        <Badge
+          tone="warning"
+          icon={TriangleAlert}
+          title={`${item.openDefects} offene(r) Mangel/Mängel`}
+          className="tabular-nums"
+        >
+          {item.openDefects}
+        </Badge>
+      )}
+    </span>
+  );
+}
+
+const DASH = <span className={T.empty}>—</span>;
+
+function renderCell(key: string, it: BoardItemRow) {
+  switch (key) {
     case "current_holder":
-      return it.activeBorrower ?? "—";
+      return it.activeBorrower ?? DASH;
     case "availability":
       if (it.quantity > 1)
         return (
-          <span
-            className={`inline-flex rounded px-2 py-0.5 text-xs font-medium ${
-              it.availableQuantity > 0
-                ? "bg-emerald-50 text-emerald-700"
-                : "bg-slate-100 text-slate-500"
-            }`}
-          >
-            {it.availableQuantity} von {it.quantity} verfügbar
-          </span>
+          <QuantityAvailabilityBadge
+            available={it.availableQuantity}
+            total={it.quantity}
+            availability={it.availability}
+          />
         );
       return (
         <AvailabilityBadge availability={it.availability} until={it.activeUntil} />
       );
     case "group":
-      return it.groupName ? (
-        <span className="rounded bg-slate-100 px-1.5 py-0.5 text-xs text-slate-600">
-          {it.groupName}
-        </span>
-      ) : (
-        "—"
-      );
+      return it.groupName ? <Badge tone="neutral">{it.groupName}</Badge> : DASH;
     case "number":
-      return it.number ?? "—";
+      return it.number ?? DASH;
     case "serial_number":
-      return it.serialNumber ?? "—";
+      return it.serialNumber ?? DASH;
     case "category":
       return it.categoryNames.length ? (
         <span className="flex flex-wrap gap-1">
           {it.categoryNames.map((n) => (
-            <span
-              key={n}
-              className="rounded bg-slate-100 px-1.5 py-0.5 text-xs text-slate-600"
-            >
-              {n}
-            </span>
+            <Badge key={n} tone="neutral">{n}</Badge>
           ))}
         </span>
       ) : (
-        "—"
+        DASH
       );
     case "location":
-      return it.locationName ?? "—";
+      return it.locationName ?? DASH;
     case "price":
-      return formatPrice(it.price);
+      return it.price == null ? DASH : T.formatEuro(it.price);
     case "purchase_date":
-      return formatDate(it.purchaseDate);
+      return it.purchaseDate ? T.formatIsoDate(it.purchaseDate) : DASH;
     case "vendor":
-      return it.vendor ?? "—";
+      return it.vendor ?? DASH;
     default:
-      return "—";
+      return DASH;
   }
 }
 
@@ -456,6 +576,13 @@ function FilterSelect({
   value: number | null;
   onChange: (v: number | null) => void;
 }) {
+  const selectOptions = useMemo(
+    () => [
+      { value: "", label: `${label}: alle` },
+      ...options.map((o) => ({ value: String(o.id), label: o.name })),
+    ],
+    [label, options],
+  );
   return (
     <Select
       className="w-auto"
@@ -463,10 +590,7 @@ function FilterSelect({
       searchable={options.length > 8}
       value={value == null ? "" : String(value)}
       onChange={(v) => onChange(v ? Number(v) : null)}
-      options={[
-        { value: "", label: `${label}: alle` },
-        ...options.map((o) => ({ value: String(o.id), label: o.name })),
-      ]}
+      options={selectOptions}
     />
   );
 }

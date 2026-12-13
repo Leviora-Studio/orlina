@@ -60,7 +60,7 @@ export function PublicContractSection({
     <div className="card mt-6 space-y-4 p-6">
       <div>
         <h2 className="text-base font-semibold text-primary">Leihvertrag</h2>
-        <p className="text-sm text-slate-500">
+        <p className="text-sm text-muted">
           {isPast
             ? "Hier findest du weiterhin die Vertragsunterlagen zu diesem Vorgang."
             : "Lade den bereitgestellten Vertrag herunter, unterschreibe ihn handschriftlich und lade den Scan bzw. ein Foto wieder hoch."}
@@ -88,7 +88,7 @@ export function PublicContractSection({
           </div>
         )
         : !isPast && (
-            <p className="text-sm text-slate-500">
+            <p className="text-sm text-muted">
               Sobald ein Vertrag bereitgestellt wurde, erscheint er hier zum
               Herunterladen.
             </p>
@@ -109,7 +109,7 @@ export function PublicContractSection({
               Hochladen
             </SubmitButton>
           </div>
-          {state.error && <p className="text-xs text-red-600">{state.error}</p>}
+          {state.error && <p className="text-xs text-danger-700">{state.error}</p>}
           {state.ok && (
             <p className="text-xs text-emerald-600">Hochgeladen — danke!</p>
           )}
@@ -140,9 +140,9 @@ export function PublicContractSection({
       {canSubmit && (
         <form
           action={submitAction}
-          className="space-y-2 border-t border-slate-100 pt-4"
+          className="space-y-2 border-t border-subtle pt-4"
         >
-          <p className="text-sm text-slate-600">
+          <p className="text-sm text-secondary">
             Wenn du alle vorgeschriebenen Dokumente angefügt hast, sende den
             Vertrag ein.
           </p>
@@ -150,12 +150,12 @@ export function PublicContractSection({
             <Icon icon={Send} /> Vertrag einsenden
           </SubmitButton>
           {signed.length === 0 && (
-            <p className="text-xs text-slate-500">
+            <p className="text-xs text-muted">
               Lade zuerst mindestens ein unterschriebenes Dokument hoch.
             </p>
           )}
           {submitState.error && (
-            <p className="text-xs text-red-600">{submitState.error}</p>
+            <p className="text-xs text-danger-700">{submitState.error}</p>
           )}
         </form>
       )}

@@ -43,7 +43,7 @@ export function FileInput({
         type="button"
         disabled={disabled}
         onClick={() => ref.current?.click()}
-        className={triggerClassName ?? "btn-secondary btn-sm shrink-0"}
+        className={triggerClassName ?? "btn-secondary shrink-0"}
       >
         {!triggerClassName && <Icon icon={Upload} />}
         {fileName ? "Andere Datei" : label}

@@ -47,8 +47,8 @@ export function LoanContractUpload({
   }, [state.ok]);
 
   return (
-    <div className="mt-3 rounded-md border border-slate-200 bg-white/60 p-2.5">
-      <p className="mb-1 text-xs font-medium text-slate-500">
+    <div className="mt-3 rounded-lg border border-subtle bg-sunken/40 p-3">
+      <p className="mb-1.5 text-xs font-medium text-muted">
         Vertrag / Antrag zum Vorgang
       </p>
       {docs.length > 0 && (
@@ -98,7 +98,7 @@ export function LoanContractUpload({
           Hochladen
         </SubmitButton>
       </form>}
-      {state.error && <p className="mt-1 text-xs text-red-600">{state.error}</p>}
+      {state.error && <p className="mt-1 text-xs text-danger-700">{state.error}</p>}
     </div>
   );
 }

@@ -55,28 +55,29 @@ export default async function InventoryLoanPage({
   const item = await getInventoryItemById(loan.itemId);
   if (!item) notFound();
   const { user, board } = await requireInventoryBoardAccess(item.boardId);
-  const canEdit = await canEditInventoryBoard(user, board);
-
-  const allDocs = await listLoanAttachments(loan.id);
+  // Gruppe/Karte stehen fest → alle Folgedaten parallel laden.
+  const isGroupLoan = item.groupName != null;
+  const [canEdit, allDocs, loanItems, confirmedQty, addableUnits, cardProgress] =
+    await Promise.all([
+      canEditInventoryBoard(user, board),
+      listLoanAttachments(loan.id),
+      getLoanItems(loan.id),
+      getConfirmedQuantity(loan.id),
+      isGroupLoan ? getAddableGroupUnits(loan.id) : Promise.resolve([]),
+      // Aufgabentracking: verknüpfte Karte → Aktionen laufen über das Kanban-Board.
+      loan.cardId ? getLoanCardProgress(loan.cardId) : Promise.resolve(null),
+    ]);
   // Studierendenausweis (öffentliche Anfrage) getrennt ausweisen — er ist ein
   // Ausweisdokument und wird NICHT im Vertrags-Bereich geführt.
   const studentCards = allDocs.filter((d) => d.kind === "student_card");
   const docs = allDocs.filter((d) => d.kind !== "student_card");
-  const loanItems = await getLoanItems(loan.id);
-  const confirmedQty = await getConfirmedQuantity(loan.id);
   // Stückzahl-Vorgang (Gruppe): angefragte vs. bestätigte Menge + Anpassung.
-  const isGroupLoan = item.groupName != null;
   // Mengen-Gegenstand (eine Nummer, mehrere Einheiten): feste Menge, kein Editor.
   const isBulkLoan = !isGroupLoan && item.quantity > 1;
-  const addableUnits = isGroupLoan ? await getAddableGroupUnits(loan.id) : [];
   const confirmedLabel =
     loan.status === "active" || loan.status === "returned"
       ? "Bestätigte Stückzahl"
       : "Zugeordnete Stückzahl";
-  // Aufgabentracking: verknüpfte Karte → Aktionen laufen über das Kanban-Board.
-  const cardProgress = loan.cardId
-    ? await getLoanCardProgress(loan.cardId)
-    : null;
   const pending = PENDING.includes(loan.status);
   const from = fmtDate(loan.startDate);
   const to = fmtDate(loan.endDate);
@@ -104,7 +105,7 @@ export default async function InventoryLoanPage({
         <h1 className="flex flex-wrap items-center gap-2.5 text-2xl font-bold text-primary">
           Vorgang: {loan.borrower}
           <span
-            className={`inline-flex h-6 items-center rounded-full px-2.5 text-xs font-medium ${loanStageClass(loan.status)}`}
+            className={`inline-flex h-6 items-center whitespace-nowrap rounded-full px-2.5 text-xs font-medium ${loanStageClass(loan.status)}`}
           >
             {loanStageLabel(loan.status)}
           </span>
@@ -114,21 +115,21 @@ export default async function InventoryLoanPage({
       <div className="card p-5">
         <dl className="grid gap-x-6 gap-y-3 sm:grid-cols-2">
           {detail.map((d) => (
-            <div key={d.label}>
+            <div key={d.label} className="min-w-0">
               <dt className="text-xs font-medium text-muted">
                 {d.label}
               </dt>
-              <dd className="mt-0.5 text-sm text-primary">{d.value}</dd>
+              <dd className="mt-1 break-words text-sm text-primary">{d.value}</dd>
             </div>
           ))}
         </dl>
 
         {canEdit && statusLink && (
-          <div className="mt-3 border-t border-slate-100 pt-3">
-            <dt className="text-xs text-muted">
+          <dl className="mt-4 border-t border-subtle pt-4">
+            <dt className="text-xs font-medium text-muted">
               Status-Link (öffentlich)
             </dt>
-            <dd>
+            <dd className="mt-1">
               <a
                 href={statusLink}
                 target="_blank"
@@ -138,15 +139,15 @@ export default async function InventoryLoanPage({
                 {statusLink}
               </a>
             </dd>
-          </div>
+          </dl>
         )}
 
         {/* Aufgabentracking: verknüpfte Karte → Spalte direkt hier umstellen
             (Schalter) ODER auf dem Board per Drag&Drop verschieben. */}
         {cardProgress && loan.cardId && (
-          <div className="mt-4 flex flex-wrap items-end justify-between gap-3 border-t border-slate-100 pt-4">
+          <div className="mt-4 flex flex-wrap items-end justify-between gap-3 border-t border-subtle pt-4">
             <div className="text-sm">
-              <span className="text-xs text-muted">
+              <span className="text-xs font-medium text-muted">
                 Aktuelle Spalte
               </span>
               <div className="mt-1">
@@ -167,7 +168,7 @@ export default async function InventoryLoanPage({
         )}
 
         {/* Aktionen je nach Status — nur ohne Aufgabentracking (sonst Board) */}
-        <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-slate-100 pt-4">
+        <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-subtle pt-4">
           {canEdit && !cardProgress && pending && (
             <>
               {loan.status === "contract_signed" ? (
@@ -176,14 +177,14 @@ export default async function InventoryLoanPage({
                   <SubmitButton className="btn-primary">Annehmen</SubmitButton>
                 </form>
               ) : (
-                <span className="text-sm text-slate-500">
+                <span className="text-sm text-muted">
                   Annehmen ist möglich, sobald der unterschriebene Vertrag
                   vorliegt.
                 </span>
               )}
               <form action={rejectLoanAction}>
                 <input type="hidden" name="loanId" value={loan.id} />
-                <SubmitButton className="btn-secondary text-red-600">
+                <SubmitButton className="btn-danger-outline">
                   Ablehnen
                 </SubmitButton>
               </form>
@@ -197,7 +198,7 @@ export default async function InventoryLoanPage({
               </SubmitButton>
             </form>
           )}
-          {canEdit && <DeleteConfirm action={deleteLoanConfirmedAction.bind(null,loan.id)} wordInModal recycleBin={false} compact buttonLabel="Vorgang löschen" buttonClassName="text-sm text-slate-400 hover:text-red-600" title="Leihvorgang endgültig löschen" message="Der Leihvorgang und seine Tracking-Karte werden endgültig gelöscht. Diese Aktion kann nicht rückgängig gemacht werden."/>}
+          {canEdit && <DeleteConfirm action={deleteLoanConfirmedAction.bind(null,loan.id)} wordInModal recycleBin={false} compact buttonLabel="Vorgang löschen" buttonClassName="btn-ghost text-muted hover:bg-danger-50 hover:text-danger-700" title="Leihvorgang endgültig löschen" message="Der Leihvorgang und seine Tracking-Karte werden endgültig gelöscht. Diese Aktion kann nicht rückgängig gemacht werden."/>}
         </div>
       </div>
 
@@ -218,8 +219,8 @@ export default async function InventoryLoanPage({
           den öffentlichen Status-Token abrufbar. */}
       {studentCards.length > 0 && (
         <div className="card p-5">
-          <h2 className="mb-1 font-semibold">Studierendenausweis</h2>
-          <p className="mb-2 text-sm text-slate-500">
+          <h2 className="mb-1 text-base font-semibold text-primary">Studierendenausweis</h2>
+          <p className="mb-3 text-sm text-muted">
             Vom Entleiher mit der Anfrage eingereicht. Nur intern sichtbar — über
             den öffentlichen Status-Link nicht abrufbar.
           </p>
@@ -241,12 +242,12 @@ export default async function InventoryLoanPage({
       )}
 
       {/* Hinweise für den Entleiher (über den Status-Link sichtbar) */}
-      {canEdit ? <BorrowerNoteForm loanId={loan.id} initial={loan.borrowerNote ?? ""} /> : <section className="card p-5"><h2 className="text-base font-semibold text-primary">Hinweise für den Entleiher</h2><p className="whitespace-pre-wrap text-sm">{loan.borrowerNote || "—"}</p></section>}
+      {canEdit ? <BorrowerNoteForm loanId={loan.id} initial={loan.borrowerNote ?? ""} /> : <section className="card p-5"><h2 className="text-base font-semibold text-primary">Hinweise für den Entleiher</h2><p className="mt-2 whitespace-pre-wrap text-sm text-secondary">{loan.borrowerNote || "—"}</p></section>}
 
       {/* Dokumente des Vorgangs (Leihvertrag/-antrag) */}
       <div className="card p-5">
-        <h2 className="mb-1 font-semibold">Dokumente</h2>
-        <p className="mb-2 text-sm text-slate-500">
+        <h2 className="mb-1 text-base font-semibold text-primary">Dokumente</h2>
+        <p className="mb-3 text-sm text-muted">
           Leihvertrag/-antrag für diesen Vorgang. Der bereitgestellte Vertrag
           erscheint auf der öffentlichen Statusseite zum Unterschreiben.
         </p>

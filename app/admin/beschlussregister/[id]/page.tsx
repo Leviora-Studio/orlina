@@ -70,9 +70,9 @@ export default async function AdminRegisterPage({ params }: { params: Promise<{ 
                 <div className="flex flex-wrap items-center gap-2">
                   <form action={updateAccessAction.bind(null, register.id, row.id)} className="flex flex-wrap items-center gap-2">
                     <div className="w-56 max-w-full"><Select name="accessLevel" key={`${row.id}-${row.accessLevel}`} ariaLabel={`Zugriff für ${row.userName ?? row.groupName ?? "Freigabe"}`} defaultValue={row.accessLevel} options={ACCESS_LEVEL_OPTIONS} /></div>
-                    <SubmitButton className="btn-secondary btn-sm">Speichern</SubmitButton>
+                    <SubmitButton className="btn-secondary">Speichern</SubmitButton>
                   </form>
-                  <form action={removeAccessAction.bind(null, register.id, row.id)}><SubmitButton className="btn-secondary btn-sm">Entfernen</SubmitButton></form>
+                  <form action={removeAccessAction.bind(null, register.id, row.id)}><SubmitButton className="btn-secondary">Entfernen</SubmitButton></form>
                 </div>
               </div>
             ))}

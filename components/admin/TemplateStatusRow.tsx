@@ -42,7 +42,7 @@ export function TemplateStatusRow({
         type="button"
         {...attributes}
         {...listeners}
-        className="cursor-grab touch-none px-1 text-muted hover:text-slate-600 active:cursor-grabbing"
+        className="inline-flex h-9 w-7 shrink-0 cursor-grab touch-none items-center justify-center rounded-lg text-muted hover:bg-neutral-100 hover:text-slate-600 active:cursor-grabbing"
         aria-label="Zum Sortieren ziehen"
         title="Ziehen zum Sortieren"
       >
@@ -51,7 +51,7 @@ export function TemplateStatusRow({
 
       <form action={action} className="flex flex-1 items-center gap-2">
         <input name="name" defaultValue={status.name} className="input" />
-        <SubmitButton className="btn-secondary btn-sm">Umbenennen</SubmitButton>
+        <SubmitButton className="btn-secondary">Umbenennen</SubmitButton>
         {state.error && <span className="text-sm text-red-600">{state.error}</span>}
       </form>
 
@@ -60,7 +60,7 @@ export function TemplateStatusRow({
         requireWord={false}
         compact
         buttonLabel="Löschen"
-        buttonClassName="btn-danger btn-sm"
+        buttonClassName="btn-danger"
         title={`Spalte „${status.name}" löschen`}
         message="Die Spalte wird aus dem Template entfernt."
       />

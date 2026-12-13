@@ -6,7 +6,7 @@ import type { Config } from "tailwindcss";
 /**
  * Orlina Studio — Warm Architectural Paper + Executive Ink Design System.
  *
- * Warme Naturstein-/Papier-Neutrals, tiefes Orlina-Executive-Navy als
+ * Zurückhaltend warme Papier-Neutrals (nur ein Hauch Beige), tiefes Orlina-Executive-Navy als
  * Navigationsanker, leuchtendes Royal Cobalt als Aktionsfarbe und harmonisierte
  * redaktionelle Semantiktöne (Waldgrün, Ocker, Terrakotta-Karmin).
  *
@@ -15,19 +15,19 @@ import type { Config } from "tailwindcss";
  */
 const neutral = {
   0: "#ffffff",
-  25: "#fdfcfa",
-  50: "#f5f2eb",
-  100: "#ece7dd",
-  150: "#e3ddd0",
-  200: "#d9d2c5",
-  300: "#c5bcb0",
-  400: "#9b9285",
-  500: "#665f55",
-  600: "#4f4940",
-  700: "#37322c",
-  800: "#24201b",
-  900: "#171411",
-  950: "#0d0b09",
+  25: "#fcfcfb",
+  50: "#f6f6f3",
+  100: "#eeede9",
+  150: "#e6e4df",
+  200: "#dbd8d2",
+  300: "#c6c2bb",
+  400: "#999590",
+  500: "#64615b",
+  600: "#4a4742",
+  700: "#35332f",
+  800: "#23211e",
+  900: "#171614",
+  950: "#0d0c0b",
 };
 
 const brand = {

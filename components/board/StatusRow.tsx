@@ -51,7 +51,7 @@ export function StatusRow({
 
       <form action={action} className="flex flex-1 items-center gap-2">
         <input name="name" defaultValue={status.name} className="input" />
-        <SubmitButton className="btn-secondary px-3 py-1.5">
+        <SubmitButton className="btn-secondary">
           Umbenennen
         </SubmitButton>
         {state.error && <span className="text-sm text-red-600">{state.error}</span>}
@@ -65,7 +65,7 @@ export function StatusRow({
         requireWord={false}
         compact
         buttonLabel="Löschen"
-        buttonClassName="btn-danger px-3 py-1.5"
+        buttonClassName="btn-danger"
         title={`Spalte „${status.name}" löschen`}
         message="Die Spalte wird aus dem Board entfernt. Sie darf keine Karten enthalten und kein Standort-Ziel sein."
       />

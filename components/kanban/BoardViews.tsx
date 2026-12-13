@@ -250,9 +250,9 @@ export function BoardViews({ view, cards, statuses, visible, priorities, prefere
     {view === "calendar" && (dateFields.length === 0 ? <p className="card p-4 text-sm text-muted">Für den Kalender muss das Feld „Deadline“, „Sitzung“ oder „Veranstaltungsdatum“ in den Board-Einstellungen aktiviert sein.</p> : <>
       <div className="mb-3 flex flex-wrap items-center gap-2">
         <div className="w-40"><Select ariaLabel="Kalenderdatum" value={effectiveDateField} options={dateFields} onChange={setDateField} /></div>
-        <button type="button" className="btn-secondary w-10 px-0" aria-label="Vorheriger Monat" onClick={() => shiftMonth(-1)}><Icon icon={ChevronLeft} /></button>
+        <button type="button" className="btn-secondary w-9 px-0" aria-label="Vorheriger Monat" onClick={() => shiftMonth(-1)}><Icon icon={ChevronLeft} /></button>
         <button type="button" className="btn-secondary" onClick={() => setMonth(todayInBerlin().slice(0, 7))}>Heute</button>
-        <button type="button" className="btn-secondary w-10 px-0" aria-label="Nächster Monat" onClick={() => shiftMonth(1)}><Icon icon={ChevronRight} /></button>
+        <button type="button" className="btn-secondary w-9 px-0" aria-label="Nächster Monat" onClick={() => shiftMonth(1)}><Icon icon={ChevronRight} /></button>
         <h2 className="ml-1 text-lg font-semibold text-primary" aria-live="polite">{monthTitle}</h2>
         <button type="button" className="btn-secondary hidden sm:ml-auto sm:inline-flex" aria-pressed={agenda} onClick={() => setAgenda(!agenda)}>{agenda ? "Monatsraster" : "Terminliste"}</button>
       </div>

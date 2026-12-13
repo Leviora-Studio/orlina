@@ -467,7 +467,7 @@ export default function PdfEditor({
           <span className="truncate">{filename}</span>
         </span>
         {/* Zoom bleibt als Einheit zusammen (bricht nicht zwischen − % + um). */}
-        <div className="flex items-center justify-between gap-0.5 rounded-lg bg-neutral-100 p-1 sm:justify-start">
+        <div className="flex items-center justify-between gap-0.5 rounded-lg bg-neutral-100 p-px sm:justify-start">
           <button
             type="button"
             className="inline-flex h-7 w-8 items-center justify-center rounded-md text-secondary transition-colors duration-fast hover:bg-surface hover:text-primary"

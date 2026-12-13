@@ -36,13 +36,13 @@ export function CreatePriorityForm() {
     >
       <div className="w-20">
         <label className="label">Vorschau</label>
-        <span
+        <div className="flex h-9 items-center"><span
           className={`inline-block rounded px-2 py-0.5 text-xs font-medium ${priorityBadgeClass(
             color,
           )}`}
         >
           {label || "—"}
-        </span>
+        </span></div>
       </div>
       <div>
         <label className="label">Neue Priorität</label>

@@ -337,10 +337,10 @@ export default async function BoardSettingsPage({
               </span>
               <form action={updateAccessLevelAction.bind(null, boardId, a.id)} className="flex flex-wrap items-center gap-2">
                 <div className="w-56"><Select name="accessLevel" key={`${a.id}-${a.accessLevel}`} ariaLabel={`Zugriff für ${a.userName ?? a.groupName ?? "Freigabe"}`} defaultValue={a.accessLevel} options={ACCESS_LEVEL_OPTIONS} /></div>
-                <SubmitButton className="btn-secondary btn-sm">Speichern</SubmitButton>
+                <SubmitButton className="btn-secondary">Speichern</SubmitButton>
               </form>
               <form action={removeAccessAction.bind(null, boardId, a.id)}>
-                <SubmitButton className="btn-secondary px-2 py-1">
+                <SubmitButton className="btn-secondary">
                   Entfernen
                 </SubmitButton>
               </form>

@@ -30,11 +30,11 @@ export function ValidityControl({ repealedOn, repealNote, repealAction, reinstat
   }
   return (
     <div className="flex flex-wrap gap-2">
-      <button type="button" className={repealedOn ? "btn-secondary btn-sm" : "btn-secondary"} onClick={() => { setDate(repealedOn ?? ""); setOpen(true); }}>
+      <button type="button" className="btn-secondary btn-wrap max-w-full" onClick={() => { setDate(repealedOn ?? ""); setOpen(true); }}>
         {repealedOn ? "Außer-Kraft-Angaben ändern" : "Außer Kraft setzen …"}
       </button>
       {repealedOn && (
-        <ConfirmButton action={reinstateAction} label="Wieder in Kraft setzen" className="btn-secondary btn-sm" title="Beschluss wieder in Kraft setzen" message="Das Datum „Außer Kraft ab“ und der Hinweis werden entfernt. Der Beschluss gilt danach wieder als in Kraft, auch öffentlich." confirmLabel="Wieder in Kraft setzen" />
+        <ConfirmButton action={reinstateAction} label="Wieder in Kraft setzen" className="btn-secondary btn-wrap max-w-full" title="Beschluss wieder in Kraft setzen" message="Das Datum „Außer Kraft ab“ und der Hinweis werden entfernt. Der Beschluss gilt danach wieder als in Kraft, auch öffentlich." confirmLabel="Wieder in Kraft setzen" />
       )}
       <Modal open={open} onClose={() => setOpen(false)} title={repealedOn ? "Außer-Kraft-Angaben ändern" : "Beschluss außer Kraft setzen"}>
         <form onSubmit={onSubmit} noValidate className="space-y-4">

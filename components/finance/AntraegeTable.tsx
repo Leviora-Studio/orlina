@@ -4,11 +4,14 @@
 "use client";
 
 import { Icon } from "@/components/ui/Icon";
-import { ArrowDown, ArrowUp, ArrowUpDown } from "lucide-react";
+import { EmptyState } from "@/components/ui/EmptyState";
+import { ArrowDown, ArrowUp, ArrowUpDown, FileText, Search, SearchX } from "lucide-react";
 import Link from "next/link";
-import { useMemo, useState } from "react";
+import { useMemo, useState, type ReactNode } from "react";
 import { formatCents } from "@/lib/money";
 import type { AntragRow } from "@/lib/finance-data";
+import type { ExportColumn } from "@/lib/export-selection";
+import { ExportButtons } from "@/components/finance/ExportButtons";
 
 type SortKey =
   | "number"
@@ -25,21 +28,46 @@ const COLUMNS: {
   label: string;
   numeric?: boolean;
   right?: boolean;
+  /** Altfelder: nur anzeigen, wenn mindestens ein Antrag einen Wert hat. */
+  optional?: boolean;
+  width?: string;
 }[] = [
-  { key: "number", label: "Antragsnr." },
-  { key: "budgetTitle", label: "Haushaltstitel" },
-  { key: "title", label: "Titel" },
-  { key: "applicant", label: "Antragsteller" },
-  { key: "instructionDate", label: "Anweisung" },
-  { key: "transferDate", label: "Überweisung" },
-  { key: "approvedAmount", label: "Noch offen (maximal)", numeric: true, right: true },
-  { key: "actualAmount", label: "Gezahlt", numeric: true, right: true },
+  { key: "number", label: "Antragsnr.", width: "w-px" },
+  { key: "budgetTitle", label: "Haushaltstitel", width: "w-px" },
+  { key: "title", label: "Titel", width: "min-w-[16rem]" },
+  { key: "applicant", label: "Antragsteller", width: "min-w-[10rem]" },
+  { key: "instructionDate", label: "Anweisung", optional: true, width: "w-px" },
+  { key: "transferDate", label: "Überweisung", optional: true, width: "w-px" },
+  { key: "approvedAmount", label: "Noch offen (maximal)", numeric: true, right: true, width: "w-px" },
+  { key: "actualAmount", label: "Gezahlt", numeric: true, right: true, width: "w-px" },
 ];
 
-export function AntraegeTable({ rows }: { rows: AntragRow[] }) {
+const Dash = () => <span className="text-disabled">—</span>;
+
+/** ISO-Datum (JJJJ-MM-TT) deutsch anzeigen; andere Werte unverändert. */
+function showDate(v: string | null) {
+  if (!v) return <Dash />;
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(v);
+  return m ? `${m[3]}.${m[2]}.${m[1]}` : v;
+}
+
+/** Ein Wert je Haushaltstitel; gleiche Zeilenhöhe in allen Spalten, damit Titel und Beträge fluchten. */
+function Lines({ values }: { values: ReactNode[] }) {
+  return <>{values.map((v, i) => <div key={i} className="min-h-6 whitespace-nowrap leading-6">{v}</div>)}</>;
+}
+
+/** Exportgruppen der Werkzeugleiste; hier im Client gerendert, damit jede Gruppe einen stabilen Key behält. */
+export type AntraegeExport = { fbId: number; view: string; label: string; columns: ExportColumn[] };
+
+export function AntraegeTable({ rows, exports = [] }: { rows: AntragRow[]; exports?: AntraegeExport[] }) {
   const [q, setQ] = useState("");
   const [sortKey, setSortKey] = useState<SortKey>("number");
   const [dir, setDir] = useState<"asc" | "desc">("asc");
+
+  const columns = useMemo(
+    () => COLUMNS.filter((c) => !c.optional || rows.some((r) => r[c.key] != null && r[c.key] !== "")),
+    [rows],
+  );
 
   const visible = useMemo(() => {
     const term = q.trim().toLowerCase();
@@ -65,6 +93,20 @@ export function AntraegeTable({ rows }: { rows: AntragRow[] }) {
     });
   }, [rows, q, sortKey, dir]);
 
+  const totals = useMemo(() => {
+    let open = 0, paid = 0, hasOpen = false, hasPaid = false;
+    for (const c of visible) {
+      if (c.breakdown) {
+        for (const r of c.breakdown) { open += r.outstanding; paid += r.paid; }
+        if (c.breakdown.length) { hasOpen = true; hasPaid = true; }
+      } else {
+        if (c.approvedAmount != null) { open += c.approvedAmount; hasOpen = true; }
+        if (c.actualAmount != null) { paid += c.actualAmount; hasPaid = true; }
+      }
+    }
+    return { open: hasOpen ? open : null, paid: hasPaid ? paid : null };
+  }, [visible]);
+
   const toggleSort = (k: SortKey) => {
     if (sortKey === k) setDir((d) => (d === "asc" ? "desc" : "asc"));
     else {
@@ -73,89 +115,135 @@ export function AntraegeTable({ rows }: { rows: AntragRow[] }) {
     }
   };
 
+  const filtered = q.trim() !== "";
+  const td = "px-4 align-top";
+
   return (
-    <div className="space-y-3">
-      <div className="flex flex-wrap items-center gap-3">
-        <input
-          className="input sm:w-64"
-          placeholder="Anträge durchsuchen …"
-          value={q}
-          onChange={(e) => setQ(e.target.value)}
-        />
-        <span className="text-xs text-muted">
-          {visible.length} von {rows.length}
-        </span>
+    <section className="card min-w-0 overflow-hidden">
+      <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
+        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-3">
+          <div className="relative w-full sm:w-72">
+            <Icon icon={Search} size={16} className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-muted" />
+            <input
+              type="search"
+              className="input pl-9"
+              placeholder="Anträge durchsuchen …"
+              aria-label="Anträge durchsuchen"
+              value={q}
+              onChange={(e) => setQ(e.target.value)}
+            />
+          </div>
+          <span className="whitespace-nowrap text-small tabular-nums text-muted" aria-live="polite">
+            {visible.length} von {rows.length}
+          </span>
+        </div>
+        {exports.length > 0 && (
+          <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
+            {exports.map((e) => <ExportButtons key={e.view} fbId={e.fbId} view={e.view} columns={e.columns} label={e.label} />)}
+          </div>
+        )}
       </div>
 
-      <div className="overflow-x-auto rounded-xl border border-subtle">
-        <table className="w-full text-sm">
-          <thead className="bg-sunken/65">
-            <tr className="border-b border-default text-left text-xs font-semibold text-secondary">
-              {COLUMNS.map((col) => (
-                <th
-                  key={col.key}
-                  className={`px-3 py-2.5 ${col.right ? "text-right" : ""}`}
-                >
-                  <button
-                    type="button"
-                    onClick={() => toggleSort(col.key)}
-                    className="inline-flex items-center gap-1 uppercase hover:text-slate-700"
-                    title="Sortieren"
-                  >
-                    {col.label}
-                    <span className="text-[10px] text-muted">
-                      <span className="sr-only">{sortKey === col.key ? (dir === "asc" ? "▲" : "▼") : "↕"}</span>{sortKey === col.key ? (dir === "asc" ? <Icon icon={ArrowUp} size={14} /> : <Icon icon={ArrowDown} size={14} />) : <Icon icon={ArrowUpDown} size={14} className="text-disabled" />}
-                    </span>
-                  </button>
-                </th>
-              ))}
-            </tr>
-          </thead>
-          <tbody>
-            {visible.length === 0 && (
+      {rows.length === 0 ? (
+        <div className="border-t border-subtle">
+          <EmptyState icon={FileText} title="Noch keine Anträge" description="Sobald Anträge Beträge auf diesem Konto einplanen oder gebucht werden, erscheinen sie hier." />
+        </div>
+      ) : visible.length === 0 ? (
+        <div className="border-t border-subtle">
+          <EmptyState
+            compact
+            icon={SearchX}
+            title="Keine passenden Anträge."
+            description="Kein Antrag passt zu deiner Suche."
+            action={<button type="button" className="btn-secondary" onClick={() => setQ("")}>Suche zurücksetzen</button>}
+          />
+        </div>
+      ) : (
+        <div className="overflow-x-auto border-t border-subtle">
+          <table className="w-full min-w-[56rem] border-collapse text-left text-sm">
+            <caption className="sr-only">Anträge. Spaltenüberschriften anklicken, um die Sortierung zu ändern.</caption>
+            <thead className="bg-sunken/60">
               <tr>
-                <td colSpan={COLUMNS.length} className="py-3 text-slate-500">
-                  Keine passenden Anträge.
-                </td>
-              </tr>
-            )}
-            {visible.map((c) => (
-              <tr key={c.id} className="border-b border-slate-100">
-                <td className="py-2 pr-3 font-medium">
-                  {c.number ? (
-                    <Link
-                      href={c.href ?? `/intern/card/${c.id}`}
-                      className="text-brand-700 hover:underline"
-                    >
-                      {c.number}
-                    </Link>
-                  ) : (
-                    "—"
-                  )}
-                </td>
-                <td className="py-2 pr-3">{c.breakdown?c.breakdown.map(r=><div key={r.title} className="min-h-7">{r.title}</div>):c.budgetTitle}</td>
-                <td className="py-2 pr-3">
-                  <Link
-                    href={c.href ?? `/intern/card/${c.id}`}
-                    className="text-brand-600 hover:underline"
+                {columns.map((col) => (
+                  <th
+                    key={col.key}
+                    scope="col"
+                    aria-sort={sortKey === col.key ? (dir === "asc" ? "ascending" : "descending") : "none"}
+                    className={`whitespace-nowrap border-b border-default px-4 py-2.5 text-xs font-medium ${col.width ?? ""} ${col.right ? "text-right" : ""}`}
                   >
-                    {c.title}
-                  </Link>
-                </td>
-                <td className="py-2 pr-3">{c.applicant || "—"}</td>
-                <td className="py-2 pr-3">{c.instructionDate ?? "—"}</td>
-                <td className="py-2 pr-3">{c.transferDate ?? "—"}</td>
-                <td className="py-2 pr-3 text-right">
-                  {c.breakdown?c.breakdown.map(r=><div className="min-h-7" key={r.title}>{formatCents(r.outstanding)}</div>):c.approvedAmount != null ? formatCents(c.approvedAmount) : "—"}
-                </td>
-                <td className="py-2 text-right">
-                  {c.breakdown?c.breakdown.map(r=><div className="min-h-7" key={r.title}>{formatCents(r.paid)}</div>):c.actualAmount != null ? formatCents(c.actualAmount) : "—"}
-                </td>
+                    <button
+                      type="button"
+                      onClick={() => toggleSort(col.key)}
+                      className={`group relative inline-flex items-center gap-1 rounded-sm outline-none transition-colors duration-fast hover:text-primary focus-visible:shadow-focus ${col.right ? "flex-row-reverse" : ""} ${sortKey === col.key ? "text-primary" : "text-secondary"}`}
+                      title="Sortieren"
+                    >
+                      {col.label}
+                      <span className="sr-only">{sortKey === col.key ? (dir === "asc" ? "▲" : "▼") : "↕"}</span>
+                      {sortKey === col.key
+                        ? <Icon icon={dir === "asc" ? ArrowUp : ArrowDown} size={14} className="text-brand-600" />
+                        : <Icon icon={ArrowUpDown} size={14} className="text-disabled opacity-0 transition-opacity duration-fast group-hover:opacity-100 group-focus-visible:opacity-100" />}
+                    </button>
+                  </th>
+                ))}
               </tr>
-            ))}
-          </tbody>
-        </table>
-      </div>
-    </div>
+            </thead>
+            <tbody>
+              {visible.map((c) => {
+                const href = c.href ?? `/intern/card/${c.id}`;
+                const cell: Record<SortKey, ReactNode> = {
+                  number: c.number ? (
+                    <Link href={href} className="whitespace-nowrap font-medium tabular-nums text-primary hover:text-link hover:underline">{c.number}</Link>
+                  ) : <Dash />,
+                  budgetTitle: c.breakdown
+                    ? <Lines values={c.breakdown.map((r) => r.title || "—")} />
+                    : c.budgetTitle ? <span className="tabular-nums">{c.budgetTitle}</span> : <Dash />,
+                  title: (
+                    <Link href={href} className="font-medium text-primary hover:text-link hover:underline">{c.title}</Link>
+                  ),
+                  applicant: c.applicant || <Dash />,
+                  instructionDate: showDate(c.instructionDate),
+                  transferDate: showDate(c.transferDate),
+                  approvedAmount: c.breakdown
+                    ? <Lines values={c.breakdown.map((r) => formatCents(r.outstanding))} />
+                    : c.approvedAmount != null ? formatCents(c.approvedAmount) : <Dash />,
+                  actualAmount: c.breakdown
+                    ? <Lines values={c.breakdown.map((r) => formatCents(r.paid))} />
+                    : c.actualAmount != null ? formatCents(c.actualAmount) : <Dash />,
+                };
+                return (
+                  <tr key={c.id} className="border-b border-subtle transition-colors duration-fast last:border-b-0 hover:bg-surface-hover">
+                    {columns.map((col) => (
+                      <td
+                        key={col.key}
+                        className={`${td} ${col.width ?? ""} ${
+                          col.right
+                            ? "whitespace-nowrap text-right tabular-nums text-primary"
+                            : col.key === "title"
+                              ? ""
+                              : col.key === "applicant"
+                                ? "text-secondary"
+                                : "whitespace-nowrap text-secondary"
+                        } ${c.breakdown && (col.key === "budgetTitle" || col.right) ? "py-2.5" : "py-3"}`}
+                      >
+                        {cell[col.key]}
+                      </td>
+                    ))}
+                  </tr>
+                );
+              })}
+            </tbody>
+            <tfoot>
+              <tr className="border-t border-default bg-sunken/45 font-semibold text-primary">
+                <td colSpan={columns.length - 2} className="px-4 py-3">
+                  {filtered ? `Summe der ${visible.length} gefundenen Anträge` : "Summe"}
+                </td>
+                <td className="whitespace-nowrap px-4 py-3 text-right tabular-nums">{totals.open != null ? formatCents(totals.open) : <Dash />}</td>
+                <td className="whitespace-nowrap px-4 py-3 text-right tabular-nums">{totals.paid != null ? formatCents(totals.paid) : <Dash />}</td>
+              </tr>
+            </tfoot>
+          </table>
+        </div>
+      )}
+    </section>
   );
 }

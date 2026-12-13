@@ -120,7 +120,7 @@ export function UserTypeahead({
     <div ref={rootRef} className="relative">
       {name && <input type="hidden" name={name} value={selected?.id ?? ""} />}
       {selected ? (
-        <div className="flex items-center gap-2">
+        <div className="flex min-h-9 items-center gap-2">
           <span className="inline-flex items-center gap-1.5 rounded bg-brand-50 px-2 py-1 text-sm text-brand-700">
             <Avatar username={label(selected)} src={avatarSrc(selected)} size={20} />
             {label(selected)}

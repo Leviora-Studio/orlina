@@ -55,6 +55,9 @@ export function DeleteConfirm({
   const [error, setError] = useState<string | null>(null);
   const [pending, startTransition] = useTransition();
   const armed = !requireWord || text.trim().toUpperCase() === word.toUpperCase();
+  // Steht das Eingabefeld (36 px) neben dem Button, hat auch der Button die
+  // Standardhöhe: ein kompaktes `btn-sm` daneben wäre 6 px niedriger.
+  const triggerClassName = requireWord && !wordInModal ? buttonClassName.replace(/(^|\s)btn-sm(?=\s|$)/g, " ").trim() : buttonClassName;
 
   return (
     <div className="flex flex-wrap items-end gap-2">
@@ -88,7 +91,7 @@ export function DeleteConfirm({
           if (wordInModal) setText("");
           setOpen(true);
         }}
-        className={buttonClassName}
+        className={triggerClassName}
       >
         {buttonLabel}
       </button>

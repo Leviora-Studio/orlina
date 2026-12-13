@@ -89,7 +89,7 @@ export default async function PublicLoanRequestPage({
         <h1 className="text-2xl font-bold text-primary">Ausleihe anfragen</h1>
       </div>
       <p className="mb-8 mt-2 max-w-prose text-base text-secondary">
-        Du fragst <strong className="text-slate-800">{target.name}</strong> an.
+        Du fragst <strong className="text-primary">{target.name}</strong> an.
         Nach dem Absenden erhältst du einen Link, über den du den Status
         verfolgen kannst.
       </p>

@@ -22,8 +22,9 @@ import {
 } from "@/lib/inventory-condition";
 import type { InventoryAttachmentKind } from "@/lib/inventory-attachment-kinds";
 import { SubmitButton } from "@/components/SubmitButton";
-import { AvailabilityBadge } from "./AvailabilityBadge";
+import { AvailabilityBadge, QuantityAvailabilityBadge } from "./AvailabilityBadge";
 import { ItemAttachments } from "./ItemAttachments";
+import { formatEuro } from "./table";
 import {
   ItemFormModal,
   type GroupedOpts,
@@ -47,10 +48,7 @@ function fmtDate(s: string | null): string | null {
   const date = d ? `${d}.${m}.${y}` : datePart;
   return timePart ? `${date}, ${timePart} Uhr` : date;
 }
-function fmtCents(c: number | null): string {
-  if (c == null) return "—";
-  return `${(c / 100).toFixed(2).replace(".", ",")} €`;
-}
+const fmtCents = formatEuro;
 function fmtDateTime(d: Date | string | null): string {
   if (!d) return "";
   const date = typeof d === "string" ? new Date(d) : d;
@@ -112,21 +110,21 @@ export function ItemDetail({
 
   const stamm: { label: string; value: ReactNode }[] = [];
   if (show("number"))
-    stamm.push({ label: "Inventarnummer", value: item.number || "—" });
+    stamm.push({ label: "Inventarnummer", value: item.number ? <span className="tabular-nums">{item.number}</span> : "—" });
   if (show("serial_number"))
-    stamm.push({ label: "Seriennummer", value: item.serialNumber || "—" });
+    stamm.push({ label: "Seriennummer", value: item.serialNumber ? <span className="tabular-nums">{item.serialNumber}</span> : "—" });
   if (show("condition"))
     stamm.push({
       label: "Zustand",
       value: (
-        <span className="inline-flex items-center gap-2">
+        <span className="inline-flex flex-wrap items-center gap-2">
           <span
-            className={`inline-flex h-6 items-center rounded-md px-2 text-xs font-medium ${conditionClass(item.condition)}`}
+            className={`inline-flex h-6 items-center whitespace-nowrap rounded-md px-2 text-xs font-medium ${conditionClass(item.condition)}`}
           >
             {conditionLabel(item.condition)}
           </span>
           {item.conditionNote && (
-            <span className="text-xs text-slate-500">{item.conditionNote}</span>
+            <span className="text-xs text-muted">{item.conditionNote}</span>
           )}
         </span>
       ),
@@ -157,21 +155,17 @@ export function ItemDetail({
       value: item.lendable ? "ja" : "nein",
     });
   if (item.quantity > 1)
-    stamm.push({ label: "Stückzahl", value: `${item.quantity} Stück` });
+    stamm.push({ label: "Stückzahl", value: <span className="tabular-nums">{item.quantity} Stück</span> });
   if (show("availability") && item.condition === "active")
     stamm.push({
       label: "Verfügbarkeit",
       value:
         item.quantity > 1 ? (
-          <span
-            className={`inline-flex rounded px-2 py-0.5 text-xs font-medium ${
-              item.availableQuantity > 0
-                ? "bg-emerald-50 text-emerald-700"
-                : "bg-slate-100 text-slate-500"
-            }`}
-          >
-            {item.availableQuantity} von {item.quantity} verfügbar
-          </span>
+          <QuantityAvailabilityBadge
+            available={item.availableQuantity}
+            total={item.quantity}
+            availability={item.availability}
+          />
         ) : (
           <AvailabilityBadge
             availability={item.availability}
@@ -180,7 +174,7 @@ export function ItemDetail({
         ),
     });
   if (show("price"))
-    stamm.push({ label: "Einzelpreis", value: fmtCents(item.price) });
+    stamm.push({ label: "Einzelpreis", value: <span className="tabular-nums">{fmtCents(item.price)}</span> });
   if (show("purchase_date"))
     stamm.push({ label: "Kaufdatum", value: fmtDate(item.purchaseDate) || "—" });
   if (show("vendor"))
@@ -188,8 +182,8 @@ export function ItemDetail({
 
   return (
     <div className="mx-auto max-w-detail space-y-6">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div>
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <div className="min-w-0">
           <Breadcrumbs className="mb-2" items={[{ label: "Inventar", href: "/intern/inventar" }, { label: boardName, href: `/intern/inventar/${item.boardId}` }, { label: item.name || "Gegenstand" }]} />
           <h1 className="flex flex-wrap items-center gap-2.5 text-2xl font-bold text-primary">
             {item.name || "(ohne Bezeichnung)"}
@@ -213,38 +207,41 @@ export function ItemDetail({
         </button>}
       </div>
 
-      {/* Stammdaten */}
+      <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_20rem]">
+      {/* Stammdaten — Seitenleiste ab lg, mobil oben */}
       {stamm.length > 0 && (
-        <div className="card p-5">
-          <dl className="grid gap-x-6 gap-y-3 sm:grid-cols-2">
+        <aside className="card p-5 lg:sticky lg:top-6 lg:order-2">
+          <h2 className="mb-4 text-base font-semibold text-primary">Angaben</h2>
+          <dl className="grid gap-x-6 gap-y-3.5 sm:grid-cols-2 lg:grid-cols-1">
             {stamm.map((s) => (
-              <div key={s.label}>
+              <div key={s.label} className="min-w-0">
                 <dt className="text-xs font-medium text-muted">
                   {s.label}
                 </dt>
-                <dd className="mt-0.5 text-sm text-primary">{s.value}</dd>
+                <dd className="mt-1 break-words text-sm text-primary">{s.value}</dd>
               </div>
             ))}
           </dl>
           {show("notes") && item.notes && (
-            <div className="mt-4 border-t border-slate-100 pt-3">
-              <dt className="text-xs text-muted">
+            <dl className="mt-4 border-t border-subtle pt-3.5">
+              <dt className="text-xs font-medium text-muted">
                 Notizen
               </dt>
-              <dd className="whitespace-pre-wrap text-sm text-slate-700">
+              <dd className="mt-1 whitespace-pre-wrap text-sm text-secondary">
                 {item.notes}
               </dd>
-            </div>
+            </dl>
           )}
-        </div>
+        </aside>
       )}
 
+      <div className="min-w-0 space-y-6">
       {/* Mängel — bewusst über den Vorgängen */}
       <section className="card p-5">
         <h2 className="mb-3 text-base font-semibold text-primary">Mängel</h2>
-        {canEdit && <form action={createDefectAction} className="mb-4 flex items-end gap-2">
+        {canEdit && <form action={createDefectAction} className="mb-4 flex flex-wrap items-end gap-2">
           <input type="hidden" name="itemId" value={item.id} />
-          <div className="flex-1">
+          <div className="min-w-[12rem] flex-1">
             <label className="label">Mangel melden</label>
             <input
               name="description"
@@ -257,20 +254,20 @@ export function ItemDetail({
         </form>}
 
         {defects.length === 0 ? (
-          <p className="text-sm text-slate-500">Keine Mängel erfasst.</p>
+          <p className="text-sm text-muted">Keine Mängel erfasst.</p>
         ) : (
-          <ul className="space-y-1.5">
+          <ul className="space-y-2">
             {defects.map((d) => (
               <li
                 key={d.id}
-                className={`flex items-center justify-between gap-2 rounded border px-3 py-2 text-sm ${
+                className={`flex flex-wrap items-center justify-between gap-x-3 gap-y-2 rounded-lg border px-3.5 py-2.5 text-sm ${
                   d.resolvedAt
-                    ? "border-slate-100 text-slate-400"
-                    : "border-amber-200 bg-amber-50"
+                    ? "border-subtle text-muted"
+                    : "border-warning-200 bg-warning-50/70"
                 }`}
               >
-                <span>
-                  <span className={d.resolvedAt ? "line-through" : ""}>
+                <span className="min-w-0">
+                  <span className={d.resolvedAt ? "line-through" : "text-primary"}>
                     {d.description}
                   </span>
                   {d.resolvedAt && (
@@ -278,21 +275,21 @@ export function ItemDetail({
                       (behoben am {fmtDateTime(d.resolvedAt)})
                     </span>
                   )}
-                  <span className="ml-1 block text-xs text-muted">
+                  <span className="mt-0.5 block text-xs text-muted">
                     gemeldet von {d.creatorName ?? "—"} am{" "}
                     {fmtDateTime(d.createdAt)}
                   </span>
                 </span>
-                <span className="flex shrink-0 items-center gap-2">
+                <span className="flex shrink-0 items-center gap-1">
                   {canEdit && <form action={toggleDefectAction}>
                     <input type="hidden" name="defectId" value={d.id} />
-                    <SubmitButton className="text-xs text-brand-600 hover:underline">
+                    <SubmitButton className="btn-ghost btn-sm text-link">
                       {d.resolvedAt ? "wieder öffnen" : "behoben"}
                     </SubmitButton>
                   </form>}
                   {canEdit && <form action={deleteDefectAction}>
                     <input type="hidden" name="defectId" value={d.id} />
-                    <SubmitButton className="text-xs text-muted hover:text-red-600">
+                    <SubmitButton className="btn-ghost btn-sm text-muted hover:text-danger-700">
                       löschen
                     </SubmitButton>
                   </form>}
@@ -316,22 +313,23 @@ export function ItemDetail({
         )}
 
         {loans.length > 0 ? (
-          <ul className="space-y-1.5">
+          <ul className="space-y-2">
             {loans.map((l) => (
               <li key={l.id}>
                 <Link
                   href={`/intern/inventar/loan/${l.id}`}
-                  className={`flex items-center justify-between gap-2 rounded-lg border px-3 py-2 text-sm transition hover:bg-slate-50 ${
+                  className={`flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 rounded-lg border px-3.5 py-2.5 text-sm text-primary no-underline transition-colors duration-fast hover:border-strong hover:bg-surface-hover ${
                     PENDING.includes(l.status)
-                      ? "border-blue-200 bg-blue-50/40"
-                      : "border-slate-100"
+                      ? "border-brand-200 bg-brand-50/40"
+                      : "border-subtle"
                   }`}
                 >
-                  <span>
-                    <strong>{l.borrower}</strong> · {period(l.startDate, l.endDate)}
+                  <span className="min-w-0">
+                    <strong className="font-semibold">{l.borrower}</strong>
+                    <span className="text-secondary"> · <span className="tabular-nums">{period(l.startDate, l.endDate)}</span></span>
                   </span>
                   <span
-                    className={`shrink-0 rounded px-2 py-0.5 text-xs font-medium ${loanStageClass(l.status)}`}
+                    className={`inline-flex h-6 shrink-0 items-center whitespace-nowrap rounded-md px-2 text-xs font-medium ${loanStageClass(l.status)}`}
                   >
                     {l.status === "returned"
                       ? `zurück am ${fmtDateTime(l.returnedAt)}`
@@ -342,15 +340,15 @@ export function ItemDetail({
             ))}
           </ul>
         ) : (
-          <p className="text-sm text-slate-500">Noch keine Vorgänge.</p>
+          <p className="text-sm text-muted">Noch keine Vorgänge.</p>
         )}
 
         {canEdit && <form
           action={createLoanAction}
-          className="mt-4 space-y-3 rounded-lg border border-slate-200 p-3"
+          className="mt-4 space-y-3 rounded-xl border border-subtle bg-sunken/40 p-4"
         >
           <input type="hidden" name="itemId" value={item.id} />
-          <p className="text-sm font-medium">Manueller Entleihvorgang</p>
+          <p className="text-sm font-semibold text-primary">Manueller Entleihvorgang</p>
           <div className="grid gap-3 sm:grid-cols-2">
             <div>
               <label className="label">Entleiher</label>
@@ -382,20 +380,22 @@ export function ItemDetail({
                   min={1}
                   max={item.availableQuantity}
                   defaultValue={1}
-                  className="input"
+                  className="input tabular-nums"
                 />
-                <p className="mt-1 text-xs text-slate-500">
+                <p className="mt-1.5 text-xs text-muted">
                   {item.availableQuantity} von {item.quantity} verfügbar.
                 </p>
               </div>
             )}
           </div>
-          <SubmitButton
-            className="btn-primary"
-            disabled={item.quantity > 1 && item.availableQuantity <= 0}
-          >
-            Entleihen
-          </SubmitButton>
+          <div className="flex justify-end">
+            <SubmitButton
+              className="btn-primary"
+              disabled={item.quantity > 1 && item.availableQuantity <= 0}
+            >
+              Entleihen
+            </SubmitButton>
+          </div>
         </form>}
       </section>
 
@@ -406,6 +406,8 @@ export function ItemDetail({
         attachments={attachments}
         hasCert={hasCert}
       />
+      </div>
+      </div>
 
       {canEdit && editing && (
         <ItemFormModal

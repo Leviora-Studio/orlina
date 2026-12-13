@@ -7,6 +7,8 @@ import { getAccessibleFinanceBoards } from "@/lib/finance";
 import { sortByUserFinanceBoardOrder } from "@/lib/board-order";
 import { SortableBoardGrid } from "@/components/SortableBoardGrid";
 import { reorderFinanceBoardsAction } from "./actions";
+import { EmptyState } from "@/components/ui/EmptyState";
+import { Landmark } from "lucide-react";
 
 export default async function FinanzenPage() {
   const user = await requireUser();
@@ -24,11 +26,12 @@ export default async function FinanzenPage() {
       </div>
 
       {boards.length === 0 ? (
-        <div className="card px-6 py-12 text-center text-sm text-muted">
-          <p>Noch keine Finanzübersicht.</p>
-          <p className="mt-1 text-sm">
-            Finanzübersichten werden von Administrationskonten im Admin-Panel angelegt und freigegeben.
-          </p>
+        <div className="card">
+          <EmptyState
+            icon={Landmark}
+            title="Noch keine Finanzübersicht."
+            description="Finanzübersichten werden von Administrationskonten im Admin-Panel angelegt und freigegeben."
+          />
         </div>
       ) : (
         <>

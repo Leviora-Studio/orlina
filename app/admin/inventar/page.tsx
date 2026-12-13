@@ -31,7 +31,7 @@ export default async function AdminInventoryPage() {
           <h2 className="text-lg font-semibold">
             Inventar — öffentliche Sichtbarkeit
           </h2>
-          <p className="text-sm text-slate-500">
+          <p className="text-sm text-muted">
             Öffentlich freigegebene Inventare erscheinen unter{" "}
             <code>/inventar</code> für alle (mit Such-/Filterfunktion und der
             Möglichkeit, einen Gegenstand anzufragen). Öffentlich sichtbar sind
@@ -45,14 +45,14 @@ export default async function AdminInventoryPage() {
       </div>
 
       {boards.length === 0 && (
-        <p className="text-sm text-slate-500">Noch keine Inventare angelegt.</p>
+        <p className="text-sm text-muted">Noch keine Inventare angelegt.</p>
       )}
 
       <div className="space-y-2">
         {boards.map((b) => (
           <div
             key={b.id}
-            className="flex flex-wrap items-start justify-between gap-5 rounded-lg border border-slate-200 px-4 py-3"
+            className="flex flex-wrap items-start justify-between gap-5 rounded-lg border border-subtle px-4 py-3"
           >
             <div>
               <div className="font-medium text-slate-800">{b.name}</div>
@@ -63,7 +63,7 @@ export default async function AdminInventoryPage() {
             </div>
             <div className="flex items-center gap-3">
               <span
-                className={`rounded-full px-2 py-0.5 text-xs font-medium ${
+                className={`inline-flex h-6 items-center whitespace-nowrap rounded-full px-2.5 text-xs font-medium ${
                   b.isPublic
                     ? "bg-emerald-50 text-emerald-700"
                     : "bg-slate-100 text-slate-500"
@@ -71,7 +71,7 @@ export default async function AdminInventoryPage() {
               >
                 {b.isPublic ? "öffentlich" : "privat"}
               </span>
-              <ConfirmButton action={setInventoryBoardPublicConfirmedAction.bind(null,b.id,!b.isPublic)} label={b.isPublic?"Verbergen":"Öffentlich machen"} title={b.isPublic?"Inventar verbergen":"Inventar öffentlich machen"} message={b.isPublic?"Das Inventar wird aus der öffentlichen Ansicht entfernt.":"Das Inventar wird mit seinen öffentlich freigegebenen Angaben sichtbar."} confirmLabel="Bestätigen" requireTyped={b.isPublic?"VERBERGEN":"ÖFFENTLICH"} className="btn-secondary px-3 py-1 text-sm"/>
+              <ConfirmButton action={setInventoryBoardPublicConfirmedAction.bind(null,b.id,!b.isPublic)} label={b.isPublic?"Verbergen":"Öffentlich machen"} title={b.isPublic?"Inventar verbergen":"Inventar öffentlich machen"} message={b.isPublic?"Das Inventar wird aus der öffentlichen Ansicht entfernt.":"Das Inventar wird mit seinen öffentlich freigegebenen Angaben sichtbar."} confirmLabel="Bestätigen" requireTyped={b.isPublic?"VERBERGEN":"ÖFFENTLICH"} className="btn-secondary"/>
             </div>
           </div>
         ))}

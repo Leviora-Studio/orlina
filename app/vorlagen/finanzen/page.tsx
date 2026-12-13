@@ -77,12 +77,12 @@ export default async function FinanceTemplatesPage() {
             <div className="flex items-center gap-2">
               <Link
                 href={`/vorlagen/finanzen/${t.id}`}
-                className="btn-secondary px-3"
+                className="btn-secondary"
               >
                 Bearbeiten
               </Link>
               <form action={duplicateFinanceTemplateAction.bind(null, t.id)}>
-                <SubmitButton className="btn-secondary px-3">
+                <SubmitButton className="btn-secondary">
                   Duplizieren
                 </SubmitButton>
               </form>
@@ -90,7 +90,7 @@ export default async function FinanceTemplatesPage() {
                 action={deleteFinanceTemplateAction.bind(null, t.id)} confirmName={t.name}
                 compact
                 buttonLabel="Löschen"
-                buttonClassName="btn-danger px-3"
+                buttonClassName="btn-danger"
                 title={`Template „${t.name}" löschen`}
                 message="Das Finanz-Template wird gelöscht. Bereits erstellte Finanzübersichten bleiben unverändert."
               />

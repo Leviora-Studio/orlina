@@ -137,7 +137,7 @@ export function UserMultiTypeahead({
 
   return (
     <div ref={rootRef} className="relative">
-      <div className="flex min-h-9 flex-wrap items-center gap-1.5 rounded-lg border border-strong bg-surface px-2.5 py-1.5 text-sm shadow-xs transition-[border-color,box-shadow] duration-fast hover:border-neutral-400 focus-within:border-brand-500 focus-within:shadow-focus">
+      <div className="flex min-h-9 flex-wrap items-center gap-1.5 rounded-lg border border-strong bg-surface px-2.5 py-1 text-sm shadow-xs transition-[border-color,box-shadow] duration-fast hover:border-neutral-400 focus-within:border-brand-500 focus-within:shadow-focus">
         {selected.map((u) => (
           <span
             key={u.id}

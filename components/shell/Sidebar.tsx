@@ -17,12 +17,13 @@ import { SIDEBAR_COOKIE, type SidebarMode } from "./sidebar-mode";
 
 const WIDE = "(min-width: 1280px)";
 
-type Tip = { text: string; top: number };
+type Tip = { text: string; top: number; left: number };
 
 /**
  * Executive-Navy-Seitenleiste (md+): fester dunkler Navigationsanker, der die
- * warme Papier-Arbeitsfläche rahmt. Klappt auf eine 60-px-Icon-Leiste mit
- * Tooltips ein; die Wahl bleibt im Cookie gespeichert.
+ * Papier-Arbeitsfläche rahmt. Eingeklappt schwebt sie als 60 px schmale,
+ * abgerundete Icon-Leiste mit Tooltips über der Fläche; die Wahl bleibt im
+ * Cookie gespeichert.
  */
 export function Sidebar({
   context,
@@ -56,13 +57,14 @@ export function Sidebar({
     const element = target instanceof Element ? target.closest<HTMLElement>("[data-sidebar-tip]") : null;
     if (!element || !collapsedNow() || element.getAttribute("aria-expanded") === "true" || (keyboard && !element.matches(":focus-visible"))) return setTip(null);
     const rect = element.getBoundingClientRect();
-    setTip({ text: element.dataset.sidebarTip ?? "", top: rect.top + rect.height / 2 });
+    const rail = element.closest("aside")?.getBoundingClientRect();
+    setTip({ text: element.dataset.sidebarTip ?? "", top: rect.top + rect.height / 2, left: (rail?.right ?? rect.right) + 10 });
   }
 
   return (
     <aside
       data-sidebar={mode}
-      className="app-sidebar bg-executive-navy sticky top-0 z-sidebar hidden h-screen shrink-0 flex-col overflow-hidden border-r border-white/10 text-chrome-text shadow-[2px_0_16px_rgba(9,18,36,0.12)] md:flex"
+      className="app-sidebar bg-executive-navy z-sidebar hidden shrink-0 flex-col overflow-hidden text-chrome-text md:flex"
       onPointerOver={(event) => showTip(event.target)}
       onPointerLeave={() => setTip(null)}
       onPointerDown={() => setTip(null)}
@@ -139,7 +141,7 @@ export function Sidebar({
         ))}
       </nav>
 
-      <div className="shrink-0 space-y-1 border-t border-white/10 bg-black/15 p-2.5">
+      <div className="sb-footer shrink-0 space-y-1 border-t border-white/10 bg-black/15 p-2.5">
         <button
           type="button"
           onClick={toggle}
@@ -161,8 +163,8 @@ export function Sidebar({
       {tip && (
         <div
           role="tooltip"
-          className="pointer-events-none fixed left-[calc(3.75rem+0.5rem)] z-popover -translate-y-1/2 whitespace-nowrap rounded-lg border border-white/15 bg-[#091224] px-2.5 py-1.5 text-xs font-medium text-white shadow-lg"
-          style={{ top: tip.top }}
+          className="pointer-events-none fixed z-popover -translate-y-1/2 whitespace-nowrap rounded-lg border border-white/15 bg-[#091224] px-2.5 py-1.5 text-xs font-medium text-white shadow-lg"
+          style={{ top: tip.top, left: tip.left }}
         >
           {tip.text}
         </div>

@@ -41,10 +41,10 @@ export function LoanBoardEditor({
           Ein Klick auf eine Karte öffnet die Leih-Detailansicht (Vertrag,
           Hinweise …).
         </p>
-        <div className="flex flex-wrap items-center gap-3 rounded-lg border border-emerald-200 bg-emerald-50/50 px-4 py-3">
+        <div className="flex flex-wrap items-center gap-3 rounded-lg border border-success-200 bg-success-50/50 px-4 py-3">
           <span className="text-sm">
             <span className="font-medium text-slate-800">{loanBoard.name}</span>
-            <span className="ml-2 rounded bg-emerald-100 px-1.5 py-0.5 text-xs font-medium text-emerald-700">
+            <span className="ml-2 inline-flex h-6 items-center rounded-md bg-success-50 px-2 text-xs font-medium text-success-800 ring-1 ring-inset ring-success-200/80">
               aktiv
             </span>
           </span>
@@ -56,7 +56,7 @@ export function LoanBoardEditor({
           </Link>
           <ConfirmButton
             action={deactivateLoanTrackingAction.bind(null, boardId)}
-            className="btn-secondary text-red-600"
+            className="btn-danger-outline"
             label="Entfernen"
             title="Leihvorgang-Board entfernen?"
             message="Das Tracking-Board mit seinen Karten, Kommentaren und Anhängen wird für 30 Tage in den Papierkorb verschoben. Admins können es wiederherstellen. Laufende und abgeschlossene Leihvorgänge sowie ihre Inventar-Dokumente bleiben erhalten; die Tracking-Verknüpfung wird vorübergehend entfernt."

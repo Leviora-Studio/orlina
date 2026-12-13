@@ -144,11 +144,11 @@ export default async function InventoryBoardSettingsPage({
 
       {/* Freigaben */}
       <CollapsibleSection group="Zugriff" title="Freigaben">
-        <p className="mb-3 text-sm text-slate-500">
+        <p className="mb-3 text-sm text-muted">
           Lege fest, welche Nutzer und Gruppen dieses Inventar sehen und
           bearbeiten dürfen. Eigentümer und Admins haben immer Zugriff.
         </p>
-        <p className="mb-3 text-sm text-slate-500">Bei mehreren direkten oder Gruppenfreigaben gelten die höchsten Rechte. Eigentümer und Admins behalten volle Rechte.</p>
+        <p className="mb-3 text-sm text-muted">Bei mehreren direkten oder Gruppenfreigaben gelten die höchsten Rechte. Eigentümer und Admins behalten volle Rechte.</p>
         <div className="grid gap-3 sm:grid-cols-2">
           <form
             action={addInventoryAccessUserAction.bind(null, board.id)}
@@ -201,16 +201,16 @@ export default async function InventoryBoardSettingsPage({
 
         <div className="mt-4 space-y-2">
           {access.length === 0 && (
-            <p className="text-sm text-slate-500">
+            <p className="text-sm text-muted">
               Noch keine Freigaben (nur Eigentümer & Admins haben Zugriff).
             </p>
           )}
           {access.map((a) => (
             <div
               key={a.id}
-              className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 px-3 py-2"
+              className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-subtle px-3.5 py-2.5"
             >
-              <span className="inline-flex items-center gap-2 text-sm">
+              <span className="inline-flex min-w-0 flex-1 items-center gap-2 text-sm">
                 {a.userId ? (
                   <>
                     <Avatar
@@ -225,13 +225,13 @@ export default async function InventoryBoardSettingsPage({
                 )}
               </span>
               <form action={updateInventoryAccessLevelAction.bind(null, board.id, a.id)} className="flex flex-wrap items-center gap-2">
-                <div className="w-56"><Select name="accessLevel" key={`${a.id}-${a.accessLevel}`} ariaLabel={`Zugriff für ${a.userName ?? a.groupName ?? "Freigabe"}`} defaultValue={a.accessLevel} options={ACCESS_LEVEL_OPTIONS} /></div>
-                <SubmitButton className="btn-secondary btn-sm">Speichern</SubmitButton>
+                <div className="w-full sm:w-56"><Select name="accessLevel" key={`${a.id}-${a.accessLevel}`} ariaLabel={`Zugriff für ${a.userName ?? a.groupName ?? "Freigabe"}`} defaultValue={a.accessLevel} options={ACCESS_LEVEL_OPTIONS} /></div>
+                <SubmitButton className="btn-secondary">Speichern</SubmitButton>
               </form>
               <form
                 action={removeInventoryAccessAction.bind(null, board.id, a.id)}
               >
-                <SubmitButton className="btn-secondary px-2 py-1">
+                <SubmitButton className="btn-ghost text-danger-700 hover:bg-danger-50">
                   Entfernen
                 </SubmitButton>
               </form>
@@ -243,7 +243,7 @@ export default async function InventoryBoardSettingsPage({
       {/* Felder */}
       <CollapsibleSection group="Struktur" title="Felder">
         <form action={updateInventoryFieldsAction} className="space-y-4">
-          <p className="text-sm text-slate-500">
+          <p className="text-sm text-muted">
             Welche Felder bei den Gegenständen erscheinen. Die Bezeichnung ist
             immer sichtbar.
           </p>
@@ -252,16 +252,16 @@ export default async function InventoryBoardSettingsPage({
           {INVENTORY_FIELD_KEYS.map((key) => (
             <label
               key={key}
-              className="flex items-center gap-2 rounded-md border border-slate-200 px-3 py-2"
+              className="flex min-h-9 cursor-pointer items-center gap-2.5 rounded-lg border border-subtle px-3 py-2 transition-colors duration-fast hover:bg-surface-hover"
             >
               <input
                 type="checkbox"
                 name="visible"
                 value={key}
                 defaultChecked={visible.has(key)}
-                className="h-4 w-4"
+                className="h-4 w-4 shrink-0 accent-brand-600"
               />
-              <span className="text-sm">
+              <span className="text-sm text-primary">
                 {INVENTORY_FIELD_LABELS[key as InventoryFieldKey]}
               </span>
             </label>
