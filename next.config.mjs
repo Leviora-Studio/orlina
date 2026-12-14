@@ -88,6 +88,17 @@ const nextConfig = {
       // Antragsportal: Der Entwurfslink ist geheim (Token im Pfad) und darf nie als Referrer
       // an verlinkte Shops oder Vergleichsangebote gehen.
       { source: "/antrag/entwurf/:path*", headers: [{ key: "Referrer-Policy", value: "no-referrer" }, { key: "Cache-Control", value: "private, no-store" }] },
+      // Öffentliche Statusseiten tragen den geheimen Status-Token im Pfad: kein
+      // Referrer (auch nicht an die eigene Origin) und kein Zwischenspeichern.
+      // SSE-Streams behalten ihr eigenes Cache-Control (no-transform, sonst puffert die Kompression).
+      ...["/status/:path*", "/feedback/status/:path*", "/inventar/status/:path*", "/api/status/:token/attachment/:path*", "/api/inventar/status/:token/attachment/:path*"].map(source => ({
+        source,
+        headers: [{ key: "Referrer-Policy", value: "no-referrer" }, { key: "Cache-Control", value: "private, no-store" }],
+      })),
+      ...["/api/status/:token/stream", "/api/inventar/status/:token/stream"].map(source => ({
+        source,
+        headers: [{ key: "Referrer-Policy", value: "no-referrer" }],
+      })),
       // Die PDF-Vorschau wird im Assistenten eingebettet (nur gleiche Origin).
       { source: "/antrag/entwurf/:token/vorschau", headers: [{ key: "Content-Security-Policy", value: "frame-ancestors 'self'" }, { key: "X-Frame-Options", value: "SAMEORIGIN" }] },
     ];

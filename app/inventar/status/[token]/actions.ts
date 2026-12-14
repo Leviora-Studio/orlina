@@ -61,7 +61,7 @@ export async function uploadSignedContractAction(
     return { error: "Maximale Anzahl erreicht." };
   }
 
-  await addInventoryAttachment(loan.itemId, "loan_contract", file, null, loan.id);
+  await addInventoryAttachment(loan.itemId, "loan_contract", file, null, loan.id, { publicContract: "Unterschriebener Leihvertrag über den Status-Link" });
   // Nur anhängen — den Status stellt der Entleiher bewusst per „Vertrag
   // einsenden" weiter (submitContractAction), nicht schon beim Hochladen.
   revalidatePath(`/inventar/status/${token}`);

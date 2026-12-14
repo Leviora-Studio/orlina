@@ -8,6 +8,7 @@ import {
   asc,
   desc,
   eq,
+  getTableColumns,
   gt,
   inArray,
   isNotNull,
@@ -36,6 +37,8 @@ import {
   type InventoryLoan,
 } from "@/lib/db/schema";
 import { deleteStoredFile } from "@/lib/attachments";
+import { cardFileFields, inventoryFileFields, knownFileSha, logFileEvent, prehashStoredFiles, PUBLIC_ACTOR, userActor } from "@/lib/file-audit";
+import { finalizeCardFileTrash, prehashCardFiles } from "@/lib/attachment-trash";
 import { dbErrorWithoutParams } from "@/lib/db-errors";
 import { generateToken, isTokenConflict } from "@/lib/token";
 import { sanitizeMultiLine, sanitizeSingleLine } from "@/lib/text";
@@ -169,9 +172,13 @@ function normalizeLoanInput(data: LoanInput): LoanInput {
 }
 
 /** Alle Entleihvorgänge, die ein Gegenstand (mit)betrifft (neueste zuerst). */
-export async function listLoans(itemId: number): Promise<InventoryLoan[]> {
+/** Interne Liste der Vorgänge eines Gegenstands — OHNE öffentlichen Status-Token. */
+export type InternalInventoryLoan = Omit<InventoryLoan, "token">;
+const { token: _publicLoanToken, ...internalLoanColumns } = getTableColumns(inventoryLoans);
+
+export async function listLoans(itemId: number): Promise<InternalInventoryLoan[]> {
   const rows = await db
-    .select({ l: inventoryLoans })
+    .select({ l: internalLoanColumns })
     .from(inventoryLoanItems)
     .innerJoin(inventoryLoans, trashAnd(activeRows.inventoryLoans, eq(inventoryLoans.id, inventoryLoanItems.loanId)))
     .where(eq(inventoryLoanItems.itemId, itemId))
@@ -179,12 +186,13 @@ export async function listLoans(itemId: number): Promise<InventoryLoan[]> {
   return rows.map((r) => r.l);
 }
 
+/** Interner Vorgang — OHNE öffentlichen Status-Token (öffentlich: `getLoanByToken`). */
 export async function getLoanById(
   loanId: number,
-): Promise<InventoryLoan | undefined> {
+): Promise<InternalInventoryLoan | undefined> {
   if (!Number.isInteger(loanId)) return undefined;
   const [row] = await db
-    .select()
+    .select(internalLoanColumns)
     .from(inventoryLoans)
     .where(trashAnd(activeRows.inventoryLoans, eq(inventoryLoans.id, loanId)))
     .limit(1);
@@ -532,7 +540,7 @@ export async function returnLoan(loanId: number): Promise<void> {
     .where(eq(inventoryLoans.id, loanId));
 }
 
-export async function deleteLoan(loanId: number): Promise<void> {
+export async function deleteLoan(loanId: number, actorUserId: number | null = null): Promise<void> {
   // Alle Datenbankschritte in EINER Transaktion. Vorher waren es vier einzelne
   // Anweisungen: Brach eine davon ab (Verbindungsabbruch, Neustart), blieb ein
   // halb gelöschter Vorgang zurück — etwa gelöschte Ausweiszeilen bei noch
@@ -543,14 +551,23 @@ export async function deleteLoan(loanId: number): Promise<void> {
   // Ein Rollback kann eine gelöschte Datei nicht zurückholen, umgekehrt ist ein
   // übrig gebliebenes Dateifragment ohne Datenbankzeile folgenlos.
   const geloeschteDateien: string[] = [];
+  // Prüfsummen der betroffenen Dateien VOR der Transaktion (keine Datei-IO unter Sperren).
+  const [preLoan] = await db.select({ cardId: inventoryLoans.cardId }).from(inventoryLoans).where(eq(inventoryLoans.id, loanId)).limit(1);
+  const preAusweise = await db.select({ id: inventoryAttachments.id, path: inventoryAttachments.path }).from(inventoryAttachments)
+    .where(and(eq(inventoryAttachments.loanId, loanId), eq(inventoryAttachments.kind, "student_card")));
+  const hashes = new Map([
+    ...await prehashStoredFiles(preAusweise.map((file) => ({ fileTable: "inventory_attachments" as const, fileId: file.id, path: file.path }))),
+    ...await prehashCardFiles(preLoan?.cardId != null ? [preLoan.cardId] : []),
+  ]);
   await db.transaction(async (tx) => {
     // Verknüpfte Tracking-Karte mitlöschen, damit keine Karteileiche übrig bleibt.
     const [loan] = await tx
-      .select({ cardId: inventoryLoans.cardId })
+      .select({ cardId: inventoryLoans.cardId, itemId: inventoryLoans.itemId })
       .from(inventoryLoans)
       .where(trashAnd(activeRows.inventoryLoans, eq(inventoryLoans.id, loanId)))
       .limit(1);
     if (!loan) return;
+    const actor = userActor(actorUserId);
 
     // Studierendenausweise dieses Vorgangs VORHER löschen (Zeile + Datei).
     // `inventory_attachments.loan_id` ist ON DELETE SET NULL — der Ausweis bliebe
@@ -564,8 +581,10 @@ export async function deleteLoan(loanId: number): Promise<void> {
           eq(inventoryAttachments.kind, "student_card"),
         ),
       )
-      .returning({ path: inventoryAttachments.path });
+      .returning();
     geloeschteDateien.push(...ausweise.map((a) => a.path));
+    for (const file of ausweise) await logFileEvent(tx, { ...inventoryFileFields(file), action: "delete", actor,
+      sha256: await knownFileSha(tx, "inventory_attachments", file.id, file.path, hashes), details: { source: "web", reason: "Leihvorgang gelöscht", finallyDeleted: true } });
 
     await tx.delete(inventoryLoans).where(eq(inventoryLoans.id, loanId));
     if (loan.cardId != null) {
@@ -575,10 +594,16 @@ export async function deleteLoan(loanId: number): Promise<void> {
       // im Upload-Verzeichnis aber nicht. Pfade deshalb vor dem Löschen sichern
       // (gleiches Muster wie `removeCard` und Papierkorb-Bereinigung).
       const kartenDateien = await tx
-        .select({ path: attachments.path })
+        .select()
         .from(attachments)
         .where(trashAnd(activeRows.attachments, eq(attachments.cardId, loan.cardId)));
       geloeschteDateien.push(...kartenDateien.map((a) => a.path));
+      // Die Karte verschwindet sofort; ihr bisheriges Dateiprotokoll bleibt erhalten
+      // (card_id wird NULL), die Löschung ihrer Dateien steht im Protokoll des Gegenstands.
+      const reason = "Leihvorgang samt Tracking-Karte gelöscht";
+      for (const file of kartenDateien) await logFileEvent(tx, { ...cardFileFields(file), itemId: loan.itemId, loanId, action: "delete", actor,
+        sha256: await knownFileSha(tx, "attachments", file.id, file.path, hashes), details: { source: "web", reason, trackingCardId: loan.cardId, finallyDeleted: true } });
+      geloeschteDateien.push(...await finalizeCardFileTrash(tx, loan.cardId, actor, { itemId: loan.itemId, loanId, reason }, hashes));
       await tx.delete(cards).where(eq(cards.id, loan.cardId));
     }
   });
@@ -661,7 +686,7 @@ const LOAN_ITEMS_LOCK_NS = 0x4c49;
 export async function createLoanRequest(
   units: LoanUnit[],
   rawData: LoanInput,
-  studentCard: { filename: string; relPath: string; mime: string; size: number },
+  studentCard: { filename: string; relPath: string; mime: string; size: number; sha256?: string },
 ): Promise<{ id: number; token: string }> {
   const data = normalizeLoanInput(rawData);
   const totalQty = units.reduce((s, u) => s + u.quantity, 0);
@@ -714,7 +739,7 @@ export async function createLoanRequest(
           );
           // Ausweis am Leit-Stück, fest an diesen Vorgang gebunden. `uploadedBy`
           // bleibt NULL (öffentlicher Upload, kein interner Nutzer).
-          await tx.insert(inventoryAttachments).values({
+          const [ausweis] = await tx.insert(inventoryAttachments).values({
             itemId: leadItemId,
             loanId: row.id,
             kind: "student_card",
@@ -723,7 +748,8 @@ export async function createLoanRequest(
             mime: studentCard.mime,
             size: studentCard.size,
             uploadedBy: null,
-          });
+          }).returning();
+          await logFileEvent(tx, { ...inventoryFileFields(ausweis), action: "upload", actor: PUBLIC_ACTOR, sha256: studentCard.sha256 ?? null, details: { source: "public", loanRequest: true } });
           await maybeCreateTrackingCard(tx, units, row.id, {
             borrower: data.borrower,
             borrowerEmail:data.borrowerEmail,

@@ -42,33 +42,36 @@ export function StatusRow({
         type="button"
         {...attributes}
         {...listeners}
-        className="cursor-grab touch-none px-1 text-muted hover:text-slate-600 active:cursor-grabbing"
+        className="inline-flex h-9 w-7 shrink-0 cursor-grab touch-none items-center justify-center rounded-lg text-muted hover:bg-neutral-100 hover:text-slate-600 active:cursor-grabbing"
         aria-label="Zum Sortieren ziehen"
         title="Ziehen zum Sortieren"
       >
         <Icon icon={GripVertical} />
       </button>
 
-      <form action={action} className="flex flex-1 items-center gap-2">
-        <input name="name" defaultValue={status.name} className="input" />
-        <SubmitButton className="btn-secondary">
+      {/* Mobil: Name in der ersten Zeile, Umbenennen und Löschen darunter gleich breit. */}
+      <form action={action} className="flex min-w-0 flex-1 items-center gap-2 max-sm:contents">
+        <input name="name" defaultValue={status.name} className="input min-w-0 flex-1 max-sm:basis-[calc(100%-2.25rem)]" />
+        <SubmitButton className="btn-secondary max-sm:flex-1">
           Umbenennen
         </SubmitButton>
-        {state.error && <span className="text-sm text-red-600">{state.error}</span>}
+        {state.error && <span className="text-sm text-red-600 max-sm:order-last max-sm:w-full">{state.error}</span>}
         {state.success && (
-          <span className="text-sm text-green-600">{state.success}</span>
+          <span className="text-sm text-green-600 max-sm:order-last max-sm:w-full">{state.success}</span>
         )}
       </form>
 
-      <DeleteConfirm
-        action={deleteStatusAction.bind(null, boardId, status.id)}
-        requireWord={false}
-        compact
-        buttonLabel="Löschen"
-        buttonClassName="btn-danger"
-        title={`Spalte „${status.name}" löschen`}
-        message="Die Spalte wird aus dem Board entfernt. Sie darf keine Karten enthalten und kein Standort-Ziel sein."
-      />
+      <div className="max-sm:flex-1 max-sm:[&>div>button]:w-full">
+        <DeleteConfirm
+          action={deleteStatusAction.bind(null, boardId, status.id)}
+          requireWord={false}
+          compact
+          buttonLabel="Löschen"
+          buttonClassName="btn-danger"
+          title={`Spalte „${status.name}" löschen`}
+          message="Die Spalte wird aus dem Board entfernt. Sie darf keine Karten enthalten und kein Standort-Ziel sein."
+        />
+      </div>
     </div>
   );
 }

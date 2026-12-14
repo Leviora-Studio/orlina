@@ -56,7 +56,7 @@ export function CreateRegisterForm({ action }: { action: Action }) {
     <ActionForm action={action} submit="Unterregister anlegen">
       {nameField()}
       {descriptionField()}
-      <fieldset className="space-y-2">
+      <fieldset className="min-w-0 space-y-2">
         <legend className="text-sm font-semibold text-primary">Beschlussnummer</legend>
         <NumberingFields />
       </fieldset>
@@ -75,17 +75,17 @@ export function RegisterNumberingForm({ action, numbering }: { action: Action; n
 export function AccessAddForm({ action, kind, options }: { action: Action; kind: "user" | "group"; options: { value: string; label: string }[] }) {
   const [state, formAction, pending] = useActionState(action, {});
   return (
-    <form onSubmit={retainedSubmit(formAction)} className="space-y-2" noValidate>
-      <div className="flex flex-wrap items-end gap-2">
-        <div className="min-w-0 flex-1 basis-48">
-          <span className="label">{kind === "user" ? "Person freigeben" : "Gruppe freigeben"}</span>
-          <Select name={kind === "user" ? "userId" : "groupId"} placeholder={kind === "user" ? "Person …" : "Gruppe …"} searchable searchPlaceholder="Suchen …" options={options} />
-        </div>
-        <div className="w-full sm:w-56">
+    <form onSubmit={retainedSubmit(formAction)} className="space-y-3" noValidate>
+      <div>
+        <span className="label">{kind === "user" ? "Person freigeben" : "Gruppe freigeben"}</span>
+        <Select name={kind === "user" ? "userId" : "groupId"} placeholder={kind === "user" ? "Person …" : "Gruppe …"} searchable searchPlaceholder="Suchen …" options={options} />
+      </div>
+      <div className="flex items-end gap-2">
+        <div className="min-w-0 flex-1">
           <span className="label">Zugriff</span>
           <Select name="accessLevel" ariaLabel="Zugriff für neue Freigabe" defaultValue="read" options={ACCESS_LEVEL_OPTIONS} />
         </div>
-        <button className="btn-primary" disabled={pending} aria-label={kind === "user" ? "Person freigeben" : "Gruppe freigeben"}>Freigeben</button>
+        <button className="btn-primary shrink-0" disabled={pending} aria-label={kind === "user" ? "Person freigeben" : "Gruppe freigeben"}>Freigeben</button>
       </div>
       <Feedback state={state} />
     </form>

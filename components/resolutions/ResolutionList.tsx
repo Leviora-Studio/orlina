@@ -68,30 +68,30 @@ export function ResolutionList({
         <table className="w-full text-sm">
           <thead className="border-b border-default bg-sunken/65 text-left text-xs font-semibold text-secondary">
             <tr>
-              <th scope="col" className="h-10 px-4 font-medium">Nummer</th>
+              <th scope="col" className="h-10 w-px whitespace-nowrap px-4 font-medium">Nummer</th>
               <th scope="col" className="h-10 px-4 font-medium">Beschluss</th>
-              {showRegister && <th scope="col" className="h-10 px-4 font-medium">Unterregister</th>}
-              <th scope="col" className="h-10 px-4 font-medium">Beschlussdatum</th>
-              <th scope="col" className="h-10 px-4 font-medium">Gültigkeit</th>
+              {showRegister && <th scope="col" className="h-10 w-px whitespace-nowrap px-4 font-medium">Unterregister</th>}
+              <th scope="col" className="h-10 w-px whitespace-nowrap px-4 font-medium">Beschlussdatum</th>
+              <th scope="col" className="h-10 w-px whitespace-nowrap px-4 font-medium">Gültigkeit</th>
             </tr>
           </thead>
           <tbody>
             {rows.map((row) => (
-              <tr key={row.id} className="relative border-b border-subtle align-top last:border-0 hover:bg-surface-hover has-[a:focus-visible]:outline has-[a:focus-visible]:outline-2 has-[a:focus-visible]:-outline-offset-2 has-[a:focus-visible]:outline-brand-500">
+              <tr key={row.id} className="relative border-b border-subtle align-top transition-colors duration-fast last:border-0 hover:bg-surface-hover has-[a:focus-visible]:outline has-[a:focus-visible]:outline-2 has-[a:focus-visible]:-outline-offset-2 has-[a:focus-visible]:outline-brand-500">
                 <td className="whitespace-nowrap px-4 py-3 text-small font-semibold tabular-nums text-brand-700">
                   <Link href={detailHref(row)} className="after:absolute after:inset-0 focus-visible:outline-none">{row.number}</Link>
                 </td>
-                <td className="px-4 py-3">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="font-medium text-primary">{row.title}</span>
+                <td className="min-w-0 px-4 py-3">
+                  <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+                    <span className="min-w-0 break-words font-semibold text-primary">{row.title}</span>
                     {showVisibility && !row.isPublic && <Badge tone="locked" icon={EyeOff}>Nicht öffentlich</Badge>}
                   </div>
-                  <p className="mt-0.5 line-clamp-2 text-small text-muted">{excerpt(row.body)}</p>
-                  {row.meetingLabel && <p className="mt-1 text-xs text-muted">Sitzung: {row.meetingLabel}</p>}
+                  <p className="mt-0.5 line-clamp-1 text-small text-secondary">{excerpt(row.body)}</p>
+                  {row.meetingLabel && <p className="mt-1 line-clamp-1 text-xs text-muted">Sitzung: {row.meetingLabel}</p>}
                 </td>
-                {showRegister && <td className="px-4 py-3 text-secondary">{row.registerName}</td>}
-                <td className="whitespace-nowrap px-4 py-3 tabular-nums text-secondary">{de(row.decidedOn) ?? <span className="text-disabled">—</span>}</td>
-                <td className="px-4 py-3"><ResolutionStatePill state={resolutionState(row)} row={row} /></td>
+                {showRegister && <td className="px-4 py-3 text-small text-secondary"><span className="block max-w-[15rem] truncate" title={row.registerName}>{row.registerName}</span></td>}
+                <td className="whitespace-nowrap px-4 py-3 text-small tabular-nums text-secondary">{de(row.decidedOn) ?? <span className="text-disabled">—</span>}</td>
+                <td className="whitespace-nowrap px-4 py-3"><ResolutionStatePill state={resolutionState(row)} row={row} /></td>
               </tr>
             ))}
           </tbody>
@@ -101,14 +101,17 @@ export function ResolutionList({
       <ul className="card divide-y divide-subtle md:hidden">
         {rows.map((row) => (
           <li key={row.id}>
-            <Link href={detailHref(row)} className="block space-y-1.5 px-4 py-3 hover:bg-surface-hover focus-visible:shadow-focus focus-visible:outline-none">
-              <span className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-small font-medium tabular-nums text-secondary">{row.number}</span>
+            <Link href={detailHref(row)} className="block space-y-1 px-4 py-3 hover:bg-surface-hover focus-visible:shadow-focus focus-visible:outline-none">
+              <span className="flex items-center justify-between gap-2">
+                <span className="min-w-0 truncate text-small font-semibold tabular-nums text-brand-700">{row.number}</span>
                 <ResolutionStatePill state={resolutionState(row)} row={row} />
               </span>
-              <span className="block font-medium text-primary">{row.title}</span>
-              <span className="block text-small text-muted">{[showRegister ? row.registerName : null, de(row.decidedOn) ? `beschlossen am ${de(row.decidedOn)}` : null].filter(Boolean).join(" · ")}</span>
-              {showVisibility && !row.isPublic && <Badge tone="locked" icon={EyeOff}>Nicht öffentlich</Badge>}
+              <span className="block break-words font-semibold text-primary">{row.title}</span>
+              <span className="line-clamp-2 text-small text-secondary">{excerpt(row.body, 160)}</span>
+              <span className="flex flex-wrap items-center gap-x-2 gap-y-1 pt-0.5 text-xs text-muted">
+                <span className="tabular-nums">{[de(row.decidedOn), showRegister ? row.registerName : null].filter(Boolean).join(" · ")}</span>
+                {showVisibility && !row.isPublic && <Badge tone="locked" icon={EyeOff}>Nicht öffentlich</Badge>}
+              </span>
             </Link>
           </li>
         ))}

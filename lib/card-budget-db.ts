@@ -3,6 +3,7 @@ import { and as trashAnd } from "drizzle-orm";
 import { asc, eq, inArray } from "drizzle-orm";
 import { db } from "@/lib/db";
 import { accounts, cards, cardBudgetPositions, type Card } from "@/lib/db/schema";
+import { internalCardColumns } from "@/lib/db/internal-columns";
 import { AMOUNT_KEYS, BUDGET_FIELDS, budgetPositionsInputSchema, budgetTotals, budgetTitles, canReturnToSingle, type BudgetPosition } from "@/lib/card-budget";
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
@@ -15,7 +16,8 @@ export async function loadBudgetPositions(cardId: number, tx: Tx | typeof db = d
 /** Revisions and position rows must describe the same committed budget. */
 export async function loadBudgetSnapshot(cardId: number) {
   return db.transaction(async tx => {
-    const [card] = await tx.select().from(cards).where(trashAnd(activeRows.cards, eq(cards.id, cardId)));
+    // Ohne öffentlichen Status-Token: Der Schnappschuss wird in interne Ansichten gereicht.
+    const [card] = await tx.select(internalCardColumns).from(cards).where(trashAnd(activeRows.cards, eq(cards.id, cardId)));
     if (!card) throw new BudgetValidationError("Karte nicht gefunden.");
     return { card, rows: await loadBudgetPositions(cardId, tx) };
   }, { isolationLevel: "repeatable read", accessMode: "read only" });

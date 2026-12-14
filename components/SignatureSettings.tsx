@@ -6,6 +6,7 @@
 import { ConfirmButton } from "@/components/ConfirmButton";
 import { useActionState } from "react";
 import { FileInput } from "@/components/FileInput";
+import { UPLOAD_ROW } from "@/components/ui/action-row";
 import { SubmitButton } from "@/components/SubmitButton";
 import {
   removeSignatureAction,
@@ -48,14 +49,16 @@ export function SignatureSettings({
       )}
 
       <form action={action} className="space-y-3">
-        <FileInput
-          name="file"
-          accept="image/png,image/jpeg,.png,.jpg,.jpeg"
-          label={hasSignature ? "Neues Bild wählen" : "Bild wählen"}
-        />
-        <SubmitButton className="btn-primary">
-          {hasSignature ? "Unterschriftsbild ersetzen" : "Unterschriftsbild hinzufügen"}
-        </SubmitButton>
+        <div className={UPLOAD_ROW}>
+          <FileInput
+            name="file"
+            accept="image/png,image/jpeg,.png,.jpg,.jpeg"
+            label={hasSignature ? "Neues Bild wählen" : "Bild wählen"}
+          />
+          <SubmitButton className="btn-primary shrink-0">
+            {hasSignature ? "Unterschriftsbild ersetzen" : "Unterschriftsbild hinzufügen"}
+          </SubmitButton>
+        </div>
         {state.error && <p className="text-sm text-red-600">{state.error}</p>}
         {state.success && (
           <p className="text-sm text-green-600">{state.success}</p>

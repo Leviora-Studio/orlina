@@ -18,6 +18,7 @@ import { formatCents } from "@/lib/money";
 import { PublicGate } from "@/components/PublicGate";
 import { portalPublicView } from "@/lib/application-portal/public-view";
 import { PortalStatusSection } from "@/components/portal/PortalStatusSection";
+import { RECEIPT_TITLE_NOTICE } from "@/lib/application-portal/item-plan";
 
 export const dynamic = "force-dynamic";
 export const metadata = {
@@ -54,7 +55,7 @@ export default async function StatusPage({
   return (
     // Etwas breiter als die übrigen öffentlichen Seiten: Der Status-Link oben
     // ist lang und soll neben dem PDF-Button nicht auf drei Zeilen umbrechen.
-    <main className="mx-auto max-w-5xl px-4 pb-16 pt-8 sm:pt-10"><div className="max-w-public">
+    <main className="mx-auto max-w-5xl px-4 pb-16 pt-8 sm:pt-10">
       <PublicUploadScope>
       <LiveRefresh src={`/api/status/${token}/stream`} />
       <ScrollToTop />
@@ -195,6 +196,10 @@ export default async function StatusPage({
               <p className="font-semibold">Wichtig für deine Quittungen</p>
               <ul className="mt-1 list-disc space-y-1 pl-5">
                 <li>
+                  <strong>{RECEIPT_TITLE_NOTICE}</strong>
+                  {portal?.items.some((item) => item.budgetTitle) ? " Welcher Haushaltstitel zu welchem Gegenstand gehört, siehst du oben in der Tabelle deiner Angaben." : ""}
+                </li>
+                <li>
                   Jede Quittung muss <strong>vollständig sichtbar</strong> und{" "}
                   <strong>nicht abgeschnitten</strong> sein — der gesamte Beleg
                   inklusive <strong>Kaufdatum</strong> muss auf dem Scan klar
@@ -220,6 +225,6 @@ export default async function StatusPage({
       </PublicGate>
 
       </PublicUploadScope>
-    </div></main>
+    </main>
   );
 }

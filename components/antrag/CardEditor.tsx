@@ -50,8 +50,11 @@ export function CardEditor({
   onDirtyChange,
   readOnly = false,
   submissionLocked = false,
+  stacked = false,
 }: {
   readOnly?: boolean;
+  /** Schmale Seitenspalte: Felder untereinander (ab lg einspaltig). */
+  stacked?: boolean;
   /** Portal-Karte: Titel und Antragsangaben stammen aus dem eingereichten Antrag und sind hier nicht bearbeitbar. */
   submissionLocked?: boolean;
   cardId: number;
@@ -412,10 +415,10 @@ export function CardEditor({
   };
 
   return (
-    <div className="grid min-w-0 grid-cols-1 gap-4 sm:grid-cols-2">
+    <div className={stacked ? "flex min-w-0 flex-col gap-4 sm:grid sm:grid-cols-2 lg:flex" : "grid min-w-0 grid-cols-1 gap-4 sm:grid-cols-2"}>
       {submissionLocked ? (
-        <div className="flex flex-wrap items-start justify-between gap-x-3 gap-y-1 sm:col-span-2">
-          <p className="min-w-0 flex-1 text-sm text-muted">Titel, Antragsteller, E-Mail, Veranstaltungsdatum und beantragter Betrag stammen aus dem eingereichten Antrag und stehen oben unter „Antragsinformationen“. Sie ändern sich nur mit einer neuen Fassung.</p>
+        <div className={stacked ? "flex flex-col-reverse items-start gap-1 sm:col-span-2" : "flex flex-wrap items-start justify-between gap-x-3 gap-y-1 sm:col-span-2"}>
+          <p className="min-w-0 flex-1 text-sm text-muted">Titel, Antragsteller, E-Mail, Veranstaltungsdatum und beantragter Betrag stammen aus dem eingereichten Antrag und stehen unter „Antragsinformationen“. Sie ändern sich nur mit einer neuen Fassung.</p>
           {readOnly ? <span className="text-xs text-muted">Lesender Zugriff</span> : <SaveIndicator status={status} errorMsg={errorMsg} />}
         </div>
       ) : (

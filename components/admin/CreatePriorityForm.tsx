@@ -44,18 +44,18 @@ export function CreatePriorityForm() {
           {label || "—"}
         </span></div>
       </div>
-      <div>
+      <div className="min-w-0 flex-1 sm:flex-none">
         <label className="label">Neue Priorität</label>
         <input
           name="label"
           value={label}
           onChange={(e) => setLabel(e.target.value)}
-          className="input w-48"
+          className="input sm:w-48"
           placeholder="Bezeichnung"
           required
         />
       </div>
-      <div className="w-40">
+      <div className="w-full sm:w-40">
         <label className="label">Farbe</label>
         <Select
           name="color"
@@ -67,7 +67,7 @@ export function CreatePriorityForm() {
           }))}
         />
       </div>
-      <button type="submit" disabled={pending} className="btn-primary w-32">
+      <button type="submit" disabled={pending} className="btn-primary w-full sm:w-32">
         Anlegen
       </button>
       {(state.error || state.success) && (

@@ -9,6 +9,8 @@ import * as T from "@/components/inventory/table";
 import { requireInventoryBoardAccess } from "@/lib/inventory";
 import { listInventoryItems } from "@/lib/inventory-items";
 import { getVisibleInventoryFieldKeys } from "@/lib/inventory-fields";
+import { DeletedFileAuditGroups } from "@/components/FileAuditList";
+import { deletedItemsFileAuditView } from "@/lib/file-audit";
 import {
   conditionClass,
   conditionLabel,
@@ -23,9 +25,10 @@ export default async function InventoryArchivePage({
 }) {
   const { id } = await params;
   const { board } = await requireInventoryBoardAccess(Number(id));
-  const [items, visible] = await Promise.all([
+  const [items, visible, deletedItemLogs] = await Promise.all([
     listInventoryItems(board.id, ["defect", "lost"]),
     getVisibleInventoryFieldKeys(board.id),
+    deletedItemsFileAuditView(board.id),
   ]);
 
   return (
@@ -84,6 +87,16 @@ export default async function InventoryArchivePage({
           </div>
         </div>
       )}
+
+      <section className="space-y-3">
+        <h2 className="text-lg font-semibold text-primary">Dateiprotokoll gelöschter Gegenstände ({deletedItemLogs.length})</h2>
+        <p className="text-sm text-muted">
+          Das Dateiprotokoll ist unveränderlich: Auch nach dem Löschen eines
+          Gegenstands bleibt nachvollziehbar, wer wann welche Datei hochgeladen
+          oder gelöscht hat. Es endet erst mit dem endgültigen Löschen des ganzen Inventars.
+        </p>
+        <DeletedFileAuditGroups groups={deletedItemLogs} emptyText="Keine gelöschten Gegenstände mit Dateiprotokoll." />
+      </section>
     </div>
   );
 }

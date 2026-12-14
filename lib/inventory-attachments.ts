@@ -11,6 +11,7 @@ import {
   type InventoryAttachment,
 } from "@/lib/db/schema";
 import { deleteStoredFile, saveNamedFile } from "@/lib/attachments";
+import { inventoryFileFields, logFileEvent, prehashStoredFile, PUBLIC_ACTOR, userActor } from "@/lib/file-audit";
 import {
   INVENTORY_ATTACHMENT_KINDS,
   INVENTORY_ATTACHMENT_LABELS,
@@ -71,30 +72,40 @@ export async function getInventoryAttachmentById(
   return row;
 }
 
-/** Datei speichern + Anhang-Zeile anlegen. Gibt die Anhang-ID zurück. */
+/**
+ * Datei speichern + Anhang-Zeile anlegen. Gibt die Anhang-ID zurück.
+ * Ohne `uploadedBy` stammt die Datei aus dem öffentlichen Status-Link
+ * (Protokoll: „Antragsteller (öffentlich)"). Anhang und Dateiprotokoll werden
+ * gemeinsam gespeichert.
+ */
 export async function addInventoryAttachment(
   itemId: number,
   kind: InventoryAttachmentKind,
   file: File,
   uploadedBy: number | null,
   loanId: number | null = null,
+  details: Record<string, unknown> = {},
 ): Promise<number> {
   const saved = await saveNamedFile(join("inventory", String(itemId)), file);
   try {
-    const [row] = await db
-      .insert(inventoryAttachments)
-      .values({
-        itemId,
-        loanId,
-        kind,
-        filename: saved.filename,
-        path: saved.relPath,
-        mime: saved.mime,
-        size: saved.size,
-        uploadedBy,
-      })
-      .returning({ id: inventoryAttachments.id });
-    return row.id;
+    return await db.transaction(async (tx) => {
+      const [row] = await tx
+        .insert(inventoryAttachments)
+        .values({
+          itemId,
+          loanId,
+          kind,
+          filename: saved.filename,
+          path: saved.relPath,
+          mime: saved.mime,
+          size: saved.size,
+          uploadedBy,
+        })
+        .returning();
+      await logFileEvent(tx, { ...inventoryFileFields(row), action: "upload", actor: uploadedBy == null ? PUBLIC_ACTOR : userActor(uploadedBy), sha256: saved.sha256,
+        details: { source: uploadedBy == null ? "public" : "web", ...details } });
+      return row.id;
+    });
   } catch (e) {
     // DB-Insert gescheitert → frisch geschriebene Datei wieder entfernen.
     await deleteStoredFile(saved.relPath);
@@ -102,15 +113,33 @@ export async function addInventoryAttachment(
   }
 }
 
-export async function deleteInventoryAttachment(id: number): Promise<void> {
+/**
+ * Sofortiges Löschen (kein Papierkorb) — mit unveränderlichem Protokolleintrag.
+ * „changed": Die Datei wurde zwischenzeitlich ersetzt (z. B. PDF-Bearbeitung);
+ * es wird nichts gelöscht.
+ */
+export async function deleteInventoryAttachment(id: number, actorUserId: number): Promise<"deleted" | "missing" | "changed"> {
   const [row] = await db
-    .select({ path: inventoryAttachments.path })
+    .select()
     .from(inventoryAttachments)
     .where(trashAnd(activeRows.inventoryAttachments, eq(inventoryAttachments.id, id)))
     .limit(1);
-  if (!row) return;
-  await db.delete(inventoryAttachments).where(eq(inventoryAttachments.id, id));
-  await deleteStoredFile(row.path);
+  if (!row) return "missing";
+  // Prüfsumme vor dem Löschen und außerhalb der Transaktion ermitteln. Gelöscht
+  // wird nur, wenn der Speicherpfad noch derselbe ist (sonst passten Prüfsumme
+  // und entfernte Datei nicht zusammen).
+  const sha256 = await prehashStoredFile("inventory_attachments", row.id, row.path);
+  const result = await db.transaction(async (tx) => {
+    const [gone] = await tx.delete(inventoryAttachments).where(and(eq(inventoryAttachments.id, id), eq(inventoryAttachments.path, row.path))).returning();
+    if (!gone) {
+      const [still] = await tx.select({ id: inventoryAttachments.id }).from(inventoryAttachments).where(eq(inventoryAttachments.id, id));
+      return still ? "changed" as const : "missing" as const;
+    }
+    await logFileEvent(tx, { ...inventoryFileFields(gone), action: "delete", actor: userActor(actorUserId), sha256, details: { source: "web", finallyDeleted: true } });
+    return "deleted" as const;
+  });
+  if (result === "deleted") await deleteStoredFile(row.path);
+  return result;
 }
 
 /** Anhänge eines Gegenstands einer bestimmten Art (für die öffentliche/interne Anzeige). */

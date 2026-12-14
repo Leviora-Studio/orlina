@@ -190,12 +190,13 @@ export async function deleteInventoryItemAction(
   const itemId = Number(formData.get("itemId"));
   const item = await getInventoryItemById(itemId);
   if (!item) return { error: "Gegenstand nicht gefunden." };
+  let actorId: number;
   try {
-    await requireAccess(item.boardId);
+    actorId = (await requireAccess(item.boardId)).user.id;
   } catch {
     return { error: "Kein Zugriff." };
   }
-  await deleteInventoryItem(itemId);
+  await deleteInventoryItem(itemId, actorId);
   revalidatePath(`/intern/inventar/${item.boardId}`);
   return { ok: true };
 }

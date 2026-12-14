@@ -41,12 +41,12 @@ export default async function AdminResolutionsPage() {
       </div>
 
       <section className="card space-y-3 p-5">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="min-w-0">
+        <div>
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 className="font-semibold">Öffentliche Sichtbarkeit</h3>
-            <p className="mt-1 text-sm text-secondary">Öffentlich erscheint ein gemeinsames Beschlussregister mit allen als öffentlich markierten Beschlüssen; Besucher können nach Unterregistern filtern. Ohne Unterregister steht dort „Aktuell sind keine Beschlüsse veröffentlicht“.</p>
+            <StatusPill tone={enabled ? "success" : "neutral"}>{enabled ? "öffentlich sichtbar" : "nicht öffentlich"}</StatusPill>
           </div>
-          <StatusPill tone={enabled ? "success" : "neutral"}>{enabled ? "öffentlich sichtbar" : "nicht öffentlich"}</StatusPill>
+          <p className="mt-1 text-sm text-secondary">Öffentlich erscheint ein gemeinsames Beschlussregister mit allen als öffentlich markierten Beschlüssen; Besucher können nach Unterregistern filtern. Ohne Unterregister steht dort „Aktuell sind keine Beschlüsse veröffentlicht“.</p>
         </div>
         <div className="flex flex-wrap items-center gap-3">
           <ConfirmButton
@@ -63,7 +63,7 @@ export default async function AdminResolutionsPage() {
       </section>
 
       <section className="card p-5">
-        <h3 className="font-semibold">Unterregister</h3>
+        <h3 className="font-semibold">Unterregister <span className="font-normal tabular-nums text-muted">· {registers.length}</span></h3>
         {registers.length === 0 ? (
           <p className="mt-2 text-sm text-muted">Noch kein Unterregister angelegt.</p>
         ) : (
@@ -71,14 +71,16 @@ export default async function AdminResolutionsPage() {
             {registers.map((register, index) => (
               <li key={register.id} className="flex items-center gap-3 py-3">
                 <div className="flex shrink-0 flex-col">
-                  <form action={moveRegisterAction.bind(null, register.id, "up")}><button className="inline-flex h-6 w-6 items-center justify-center rounded-md text-muted transition-colors duration-fast hover:bg-surface-hover hover:text-primary disabled:opacity-30" disabled={index === 0} aria-label={`${register.name} nach oben`}><Icon icon={ArrowUp} size={14} /></button></form>
-                  <form action={moveRegisterAction.bind(null, register.id, "down")}><button className="inline-flex h-6 w-6 items-center justify-center rounded-md text-muted transition-colors duration-fast hover:bg-surface-hover hover:text-primary disabled:opacity-30" disabled={index === registers.length - 1} aria-label={`${register.name} nach unten`}><Icon icon={ArrowDown} size={14} /></button></form>
+                  <form action={moveRegisterAction.bind(null, register.id, "up")}><button className="inline-flex h-7 w-7 items-center justify-center rounded-md text-muted transition-colors duration-fast hover:bg-surface-hover hover:text-primary disabled:opacity-30" disabled={index === 0} aria-label={`${register.name} nach oben`}><Icon icon={ArrowUp} size={14} /></button></form>
+                  <form action={moveRegisterAction.bind(null, register.id, "down")}><button className="inline-flex h-7 w-7 items-center justify-center rounded-md text-muted transition-colors duration-fast hover:bg-surface-hover hover:text-primary disabled:opacity-30" disabled={index === registers.length - 1} aria-label={`${register.name} nach unten`}><Icon icon={ArrowDown} size={14} /></button></form>
                 </div>
                 <Link href={`/admin/beschlussregister/${register.id}`} className="flex min-w-0 flex-1 items-center justify-between gap-3 rounded-lg px-2 py-1 hover:bg-surface-hover">
                   <span className="min-w-0">
                     <span className="block break-words font-medium text-primary">{register.name}</span>
-                    <span className="block text-small text-muted">
-                      Nächste Nummer <span className="tabular-nums">{formatResolutionNumber(register, register.next)}</span> · {decisionCounts.get(register.id) ?? 0} {decisionCounts.get(register.id) === 1 ? "Beschluss" : "Beschlüsse"} · {grants.get(register.id) ?? 0} {grants.get(register.id) === 1 ? "Freigabe" : "Freigaben"}
+                    <span className="mt-0.5 flex flex-wrap gap-x-3 gap-y-0.5 text-small text-muted">
+                      <span>Nächste Nummer <span className="whitespace-nowrap font-medium tabular-nums text-secondary">{formatResolutionNumber(register, register.next)}</span></span>
+                      <span className="whitespace-nowrap tabular-nums">{decisionCounts.get(register.id) ?? 0} {decisionCounts.get(register.id) === 1 ? "Beschluss" : "Beschlüsse"}</span>
+                      <span className="whitespace-nowrap tabular-nums">{grants.get(register.id) ?? 0} {grants.get(register.id) === 1 ? "Freigabe" : "Freigaben"}</span>
                     </span>
                   </span>
                   <Icon icon={ChevronRight} className="shrink-0 text-disabled" />

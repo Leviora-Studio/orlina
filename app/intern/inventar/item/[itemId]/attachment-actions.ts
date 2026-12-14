@@ -102,7 +102,7 @@ export async function uploadLoanContractAction(
   if (err) return { error: err };
 
   try {
-    await addInventoryAttachment(loan.itemId, kind, file, access.userId, loan.id);
+    await addInventoryAttachment(loan.itemId, kind, file, access.userId, loan.id, { loanProvision: kind === "loan_contract" ? "Leihvertrag bereitgestellt" : "Leihantrag bereitgestellt" });
   } catch {
     return { error: "Upload fehlgeschlagen. Bitte erneut versuchen." };
   }
@@ -120,7 +120,8 @@ export async function deleteInventoryAttachmentAction(formData:FormData):Promise
 export async function deleteInventoryAttachmentConfirmedAction(attachmentId:number,confirmation?:unknown):Promise<{error?:string}|void>{
   const invalid=deleteConfirmationError(confirmation);if(invalid)return invalid;
   const att=await getInventoryAttachmentById(attachmentId);if(!att)return {error:"Datei nicht gefunden."};
-  const {item}=await assertItemAccess(att.itemId);await deleteInventoryAttachment(att.id);
+  const {item,userId}=await assertItemAccess(att.itemId);
+  if(await deleteInventoryAttachment(att.id,userId)==="changed")return {error:"Die Datei wurde inzwischen geändert. Bitte die Seite neu laden."};
   revalidatePath(`/intern/inventar/item/${item.id}`);
   revalidatePath("/intern/inventar/loan/[loanId]","page");
 }

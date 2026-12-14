@@ -16,5 +16,7 @@ export async function GET(
   const loan = await getLoanByToken(token);
   if (!loan) return new Response("Not found", { status: 404 });
 
-  return inventoryChangeSSE(request.signal, (c) => c.token === token);
+  // Token einmalig beim Abonnieren auflösen; die Änderungsereignisse tragen nur IDs.
+  const loanId = loan.id;
+  return inventoryChangeSSE(request.signal, (c) => c.loanId === loanId);
 }

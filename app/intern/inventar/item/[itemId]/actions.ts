@@ -114,8 +114,8 @@ export async function deleteLoanAction(fd: FormData): Promise<{error?:string}|vo
 export async function deleteLoanConfirmedAction(loanId:number,confirmation?:unknown):Promise<{error?:string}|void>{
   const invalid=deleteConfirmationError(confirmation);if(invalid)return invalid;
   const loan=await getLoanById(loanId);if(!loan)return {error:"Vorgang nicht gefunden."};
-  const {item}=await assertItemAccess(loan.itemId);
-  await deleteLoan(loan.id);revItem(item);redirect(`/intern/inventar/item/${item.id}`);
+  const {item,userId}=await assertItemAccess(loan.itemId);
+  await deleteLoan(loan.id,userId);revItem(item);redirect(`/intern/inventar/item/${item.id}`);
 }
 
 export async function approveLoanAction(fd: FormData): Promise<void> {

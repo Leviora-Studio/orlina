@@ -8,6 +8,7 @@ import { Select } from "@/components/Select";
 import { DeleteConfirm } from "@/components/DeleteConfirm";
 import { SubmitButton } from "@/components/SubmitButton";
 import { FileInput } from "@/components/FileInput";
+import { UPLOAD_ROW } from "@/components/ui/action-row";
 import { AttachmentLink } from "@/components/pdf/AttachmentLink";
 import type { InventoryAttachment } from "@/lib/db/schema";
 import {
@@ -81,13 +82,13 @@ export function LoanContractUpload({
       {canEdit && <form
         ref={formRef}
         action={action}
-        className="flex flex-wrap items-center gap-2"
+        className={UPLOAD_ROW}
       >
         <input type="hidden" name="loanId" value={loanId} />
         <Select
           name="kind"
           defaultValue="loan_contract"
-          className="w-44"
+          className="w-full sm:w-44"
           options={[
             { value: "loan_contract", label: "Leihvertrag" },
             { value: "loan_request", label: "Leihantrag" },

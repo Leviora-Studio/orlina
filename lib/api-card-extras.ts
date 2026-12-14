@@ -2,6 +2,9 @@
 // Copyright (C) 2026 Leviora Studio
 
 import { stageAttachmentTrash } from "@/lib/attachment-trash";
+import { internalApiContext } from "@/lib/api-context";
+import { cardFileFields, knownFileSha, logFileEvent, prehashStoredFiles, userActor } from "@/lib/file-audit";
+import { describeCardFile } from "@/lib/file-audit-display";
 import { activeRows } from "@/lib/trash-visibility";
 import { and as trashAnd } from "drizzle-orm";
 import { readFile } from "node:fs/promises";
@@ -259,8 +262,12 @@ export async function storeApiAttachment(
   kind: AttachmentKind,
   file: File,
   purpose?: "receipt",
+  source: "api" | "mcp" = "api",
 ) {
   const saved = await saveAntragFile(cardId, file);
+  // Prüfsummen einer ersetzten Slot-Datei außerhalb der Kartensperre ermitteln.
+  const hashes = kind === "other" ? undefined : await prehashStoredFiles((await db.select({ id: attachments.id, path: attachments.path }).from(attachments)
+    .where(and(eq(attachments.cardId, cardId), eq(attachments.kind, kind)))).map((old) => ({ fileTable: "attachments" as const, fileId: old.id, path: old.path })));
   let result: typeof attachments.$inferSelect;
   try {
     result = await db.transaction(async (tx) => {
@@ -278,10 +285,15 @@ export async function storeApiAttachment(
         filename = receiptFileName(card.number, nextReceiptIndex(card.number, existing.map(a => a.filename)), saved.filename);
       }
       let folderId: number | null = null;
+      const replaced: Record<string, unknown>[] = [];
       if (kind !== "other") {
         const old = await tx.select().from(attachments).where(and(eq(attachments.cardId, cardId), eq(attachments.kind, kind)));
         folderId = old[0]?.folderId ?? null;
-        for(const file of old)await stageAttachmentTrash(tx,cardId,file.id,userId);
+        for (const file of old) {
+          const before = { fileId: file.id, filename: file.filename, size: file.size, mime: file.mime, sha256: await knownFileSha(tx, "attachments", file.id, file.path, hashes) };
+          const trashEntryId = await stageAttachmentTrash(tx, cardId, file.id, userId, { audit: false });
+          replaced.push({ ...before, trashEntryId });
+        }
       }
       const [att] = await tx
         .insert(attachments)
@@ -305,8 +317,10 @@ export async function storeApiAttachment(
         cardId,
         userId,
         type: "attachment_added",
-        detail: `Datei hinzugefügt: ${saved.filename}`,
+        detail: `${replaced.length ? "Datei ersetzt" : purpose === "receipt" ? "Quittung hinzugefügt" : "Datei hinzugefügt"} (${source === "mcp" ? "MCP" : "API"}): ${describeCardFile(att)}${replaced.length ? ` (vorher: ${replaced.map((r) => r.filename).join(", ")})` : ""}`,
       });
+      await logFileEvent(tx, { ...cardFileFields(att), action: replaced.length ? "replace" : "upload", actor: userActor(userId), boardId: card.boardId, sha256: saved.sha256,
+        details: { source, ...(filename !== saved.filename ? { originalFilename: saved.filename } : {}), ...(replaced.length ? { before: replaced.length === 1 ? replaced[0] : replaced } : {}) } });
       return att;
     });
   } catch (e) {
@@ -408,7 +422,7 @@ export async function attachmentsApi(
       return NextResponse.json(
         {
           attachment: attachmentMetadata(
-            await storeApiAttachment(r.card.id, r.ctx.user.id, kind.data, file, purpose === "receipt" ? "receipt" : undefined),
+            await storeApiAttachment(r.card.id, r.ctx.user.id, kind.data, file, purpose === "receipt" ? "receipt" : undefined, internalApiContext(req) ? "mcp" : "api"),
           ),
         },
         { status: 201 },

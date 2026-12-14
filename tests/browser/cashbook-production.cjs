@@ -240,6 +240,8 @@ function exportZip(buffer){const entries=new Map();let offset=0;while(offset+30<
         const entryId = Number(ownerPage.url().split('/').at(-1));
         assert.equal((await query('select data from cashbook_entries where id=$1',[entryId])).rows[0].data.place,'');
         const createdEvent = ownerPage.locator('section').filter({has: ownerPage.getByRole('heading',{name:'Aktivitätsverlauf',exact:true})}).locator('div.rounded-lg').filter({hasText:'Vorgang angelegt'}).first();
+        // Erfasste Angaben sind im Verlauf aufklappbar.
+        await createdEvent.locator('summary').click();
         const applicationReference = createdEvent.getByRole('row').filter({hasText:'Verknüpfter Antrag'});
         await applicationReference.getByRole('cell',{name:'AN-UI',exact:true}).waitFor();
         const receiptReference = createdEvent.getByRole('row').filter({hasText:'Ausgewählte Quittungen'});

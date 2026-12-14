@@ -29,6 +29,8 @@ import {
 } from "@/lib/instruction-form";
 import { applyEditsAndSign } from "@/lib/pdf-apply";
 import { allowRequest } from "@/lib/rate-limit";
+import { cardFileFields, logFileEvent, userActor } from "@/lib/file-audit";
+import { describeCardFile } from "@/lib/file-audit-display";
 import type { SavePdfInput, SavePdfResult } from "./pdf-actions";
 
 /**
@@ -149,7 +151,7 @@ export async function createInstructionPdfAction(
           size: saved.size,
           uploadedBy: user.id,
         })
-        .returning({ id: attachments.id });
+        .returning();
       await tx
         .update(cards)
         .set({ updatedAt: new Date() })
@@ -158,8 +160,10 @@ export async function createInstructionPdfAction(
         cardId: card.id,
         userId: user.id,
         type: "attachment_added",
-        detail: `Anweisung erstellt: ${nextName}`,
+        detail: `Anweisung erstellt${result.signed ? " und signiert" : ""}: ${describeCardFile(row)}`,
       });
+      await logFileEvent(tx, { ...cardFileFields(row), action: "instruction_create", actor: userActor(user.id), boardId: board.id, sha256: saved.sha256,
+        details: { source: "web", signed: result.signed, templateFilename: config.filename } });
       return row.id;
     });
   } catch (error) {

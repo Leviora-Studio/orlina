@@ -98,7 +98,7 @@ function changeSSE<T>(
   });
 }
 
-/** SSE der Karten-Änderungen, gefiltert über `match` (Board-ID / Token). */
+/** SSE der Karten-Änderungen, gefiltert über `match` (Board-/Karten- bzw. Vorgangs-ID). */
 export function cardChangeSSE(
   signal: AbortSignal,
   match: (c: CardChange) => boolean,
@@ -107,7 +107,7 @@ export function cardChangeSSE(
   return changeSSE(signal, subscribeCardChanges, match, authorize);
 }
 
-/** SSE der Inventar-Änderungen, gefiltert über `match` (Board-ID / Token). */
+/** SSE der Inventar-Änderungen, gefiltert über `match` (Board-/Karten- bzw. Vorgangs-ID). */
 export function inventoryChangeSSE(
   signal: AbortSignal,
   match: (c: InventoryChange) => boolean,

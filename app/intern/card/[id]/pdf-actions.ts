@@ -21,6 +21,8 @@ import {
 import { allowRequest } from "@/lib/rate-limit";
 import { applyEditsAndSign, type EditSignInput } from "@/lib/pdf-apply";
 import { MAX_UPLOAD_BYTES } from "@/lib/constants";
+import { cardFileFields, logFileEvent, prehashStoredFile, userActor } from "@/lib/file-audit";
+import { describeCardFile, formatFileSize } from "@/lib/file-audit-display";
 import { getVisibleFieldKeys } from "@/lib/board-fields";
 import { isCardAttachmentVisible } from "@/lib/card-attachment-visibility";
 
@@ -129,6 +131,8 @@ export async function savePdfEditsAction(
   if (mode === "replace") {
     const saved = await saveAntragBuffer(card.id, att.filename, pdf, "application/pdf");
     const oldPath = att.path;
+    // Prüfsumme des Originals außerhalb der Kartensperre ermitteln (Protokoll oder Platte).
+    const beforeSha = await prehashStoredFile("attachments", att.id, oldPath);
     try {
       await db.transaction(async (tx) => {
         const [lockedCard] = await tx
@@ -167,8 +171,10 @@ export async function savePdfEditsAction(
           cardId: card.id,
           userId: user.id,
           type: "attachment_added",
-          detail: `PDF ${noun} (ersetzt): ${att.filename}`,
+          detail: `PDF ${noun} (Original ersetzt): ${describeCardFile({ ...att, size: saved.size })} (vorher ${formatFileSize(att.size)})`,
         });
+        await logFileEvent(tx, { ...cardFileFields({ ...att, folderId: current.folderId, path: saved.relPath, size: saved.size, mime: "application/pdf" }), action: signed ? "sign_replace" : "edit_replace", actor: userActor(user.id), boardId: card.boardId, sha256: saved.sha256,
+          details: { source: "web", before: { kind: att.kind, uploadPurpose: att.uploadPurpose ?? null, size: att.size, mime: att.mime, sha256: beforeSha } } });
         // In derselben Transaktion: Sonst wiese der Download den neuen Bescheid bis zur
         // (womöglich fehlschlagenden) Nachbuchung als „verändert“ ab.
         if (att.kind === "decision") await recordDecisionHash(card.id, att.id, pdf, tx);
@@ -221,7 +227,7 @@ export async function savePdfEditsAction(
           size: saved.size,
           uploadedBy: user.id,
         })
-        .returning({ id: attachments.id });
+        .returning();
       await tx
         .update(cards)
         .set({ updatedAt: new Date() })
@@ -230,8 +236,10 @@ export async function savePdfEditsAction(
         cardId: card.id,
         userId: user.id,
         type: "attachment_added",
-        detail: `PDF ${noun} (neue Datei): ${newName}`,
+        detail: `PDF ${noun} (neue Datei): ${describeCardFile(inserted)} · Quelle: ${att.filename}`,
       });
+      await logFileEvent(tx, { ...cardFileFields(inserted), action: signed ? "sign_new" : "edit_new", actor: userActor(user.id), boardId: card.boardId, sha256: saved.sha256,
+        details: { source: "web", sourceFile: { fileId: att.id, filename: att.filename, kind: att.kind, uploadPurpose: att.uploadPurpose ?? null } } });
       return inserted.id;
     });
   } catch (error) {

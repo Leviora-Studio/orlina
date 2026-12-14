@@ -307,7 +307,7 @@ Maximalbreiten:
 | Name | Wert | Verwendung |
 |---|---|---|
 | `max-w-form` | 40rem (640 px) | einzelne Formulare, Dialog-Inhalte |
-| `max-w-public` | 45rem (720 px) | öffentliche Seiten |
+| `max-w-public` | 45rem (720 px) | schmale Inhaltsspalten (öffentliche Seiten nutzen den Rahmen `max-w-5xl`, §4.4) |
 | `max-w-detail` | 72rem (1152 px) | Detailseiten mit Seitenleiste |
 | `max-w-settings` | 64rem (1024 px) | Einstellungsseiten (inkl. Abschnittsnavigation) |
 | `max-w-wide` | 90rem (1440 px) | Tabellen, Kassenbuch, Finanzen |
@@ -460,7 +460,7 @@ Tailwind-Standard bleibt (`sm 640`, `md 768`, `lg 1024`, `xl 1280`, `2xl 1536`).
 
 ### 4.3 Admin-Navigation
 
-Die 17 Tabs entfallen. `/admin/*` verwendet das **Einstellungs-Layout** (§5.4) mit einer gruppierten Abschnittsnavigation links:
+Die 17 Tabs entfallen. `/admin/*` verwendet das **Einstellungs-Layout** (§5.4) mit einer gruppierten Abschnittsnavigation links. Wie bei den Einstellungsseiten bleibt der Seitenkopf „Admin Panel“ auf großen Bildschirmen oben stehen (`PageHeader sticky`), die Bereichsnavigation (`settings-nav`) direkt darunter; ihre Höhe ist so begrenzt, dass Kopf, Navigation und unterer Seitenabstand ins Fenster passen, längere Listen scrollen in der Navigation selbst. Gruppen:
 
 | Gruppe | Einträge |
 |---|---|
@@ -476,7 +476,7 @@ Mobil: die Abschnittsnavigation wird zu einem `Select` („Bereich wählen“) o
 ### 4.4 Öffentliche Shell (`/`, `/feedback`, `/inventar`, Statusseiten)
 
 - Eigene `PublicShell`: schlanke Kopfzeile 64 px (`bg-surface`, `border-b border-subtle`), links das Orlina-Kompaktlogo, rechts **Segment-Navigation** „Antrag stellen · Feedback geben · Inventar & Ausleihe“ (ersetzt die Emoji-Buttons von `PublicNav`; mobil als horizontal scrollbare Segmente unter der Kopfzeile).
-- **Ein Rahmen für alle öffentlichen Seiten:** `main` ist immer `mx-auto max-w-5xl px-4 pt-8 sm:pt-10 pb-16` (auch Statusseiten, Ausleih-Anfrage und Antragsassistent). Logo, Bereichs-Segmente und Seitenüberschrift stehen dadurch auf jeder Seite an derselben Stelle und springen beim Wechsel zwischen den Bereichen nicht seitlich. Schmale Inhalte (Formulare, Statusseiten, Startkacheln) stehen in `max-w-public`, **linksbündig** unter dem Logo, nicht zentriert; breite Listen (Inventar, Beschlussregister) nutzen die volle Rahmenbreite.
+- **Ein Rahmen für alle öffentlichen Seiten:** `main` ist immer `mx-auto max-w-5xl px-4 pt-8 sm:pt-10 pb-16` (auch Statusseiten, Ausleih-Anfrage und Antragsassistent). Logo, Bereichs-Segmente und Seitenüberschrift stehen dadurch auf jeder Seite an derselben Stelle und springen beim Wechsel zwischen den Bereichen nicht seitlich. Alle Inhalte, auch Formulare, Statusseiten und Startkacheln, nutzen wie das Beschlussregister die **volle Rahmenbreite** und stehen damit zentriert; nur Einleitungstexte bleiben mit `max-w-prose` gut lesbar.
 - Öffentliche Kacheln heben sich beim Hover nicht an (kein `translate`), sie zeigen nur Rahmen und Schatten. Auf öffentlichen Seiten bewegt sich nichts von selbst.
 - Fußzeile: 13 px `text-muted`, Links „Wichtige Dokumente“ (falls vorhanden) und Hinweis auf Status-Links.
 - Kein Login-Link in der Kopfzeile (bewusst: öffentliche Seiten sind getrennt).
@@ -569,7 +569,7 @@ PageHeader (Titel, Status-Badges, Aktionen)
 
 ### 5.6 Öffentliches Formular
 
-Einspaltig `max-w-public`, nummerierte Formular-Schritte als **Gruppen auf einer Seite** (kein Wizard mit Seitenwechsel): jede Gruppe = Überschrift 16/600 + kurzer Hilfetext + Felder. Abschluss-Card mit Absenden-Button `size=lg`, volle Breite mobil.
+Einspaltig in voller Breite des öffentlichen Rahmens (§4.4), nummerierte Formular-Schritte als **Gruppen auf einer Seite** (kein Wizard mit Seitenwechsel): jede Gruppe = Überschrift 16/600 + kurzer Hilfetext + Felder. Abschluss-Card mit Absenden-Button `size=lg`, volle Breite mobil.
 
 ---
 
@@ -600,6 +600,9 @@ Alle Komponenten liegen unter `components/ui/`. Bestehende globale Klassen werde
 - **Mehrzeilige Buttons** (Sitzungsseite) bleiben erlaubt über `wrap`-Prop (`h-auto min-h-9 py-2 whitespace-normal text-left`).
 - Icon-only: `IconButton` (32/40 px quadratisch, `ghost` als Standard), immer `aria-label` + `title`.
 - Button-Reihenfolge in Dialogen und Formular-Fußzeilen: **Abbrechen links, Primär rechts**; mobil gestapelt, Primär oben.
+- **Gestapelte Buttons:** Stehen Buttons untereinander, sind sie gleich breit (`w-full` in dieser Spalte); sonst stehen sie in einer Zeile. Aktionszeilen verwenden `ACTION_ROW` (`components/ui/action-row.ts`), Seitenköpfe `HEADER_ACTIONS`: Bricht die Zeile mobil um, füllen die Buttons ihre Zeile; reine Icon-Buttons (mit `aria-label`) bleiben quadratisch. Neben 36-px-Feldern keine `btn-sm`. Dialog-Fußzeilen immer `ConfirmFooter` (rechtsbündig, mobil gestapelt in voller Breite, Hauptaktion oben). Gleichwertige Aktionen einer Liste (z. B. Freigabe Speichern/Entfernen) verwenden dieselbe Variante und Größe.
+- **Upload- und Listenzeilen:** Upload-Zeilen verwenden `UPLOAD_ROW` (Dateiauswahl und Absenden nebeneinander, mobil untereinander in voller Breite). Listenzeilen mit Aktionen rechts verwenden `LIST_ROW`/`LIST_ROW_ACTIONS`: mobil Text oben, Buttons darunter als gleich breite Hälften, eine Lösch-Bestätigung mit Eingabe als eigene Zeile. Zeilen aus Name + Umbenennen + Löschen: mobil Name in der ersten Zeile, beide Buttons darunter gleich breit. Zeilen mit Auswahlfeld plus zwei Aktionen: mobil Auswahlfeld über zwei gleich breiten Buttons.
+- Formulare mit Fieldset oder einspaltigem Grid setzen `min-w-0` bzw. `grid-cols-1`, damit lange Select-Beschriftungen die Seite mobil nicht verbreitern.
 
 ### 6.2 Segmented Control (`components/ui/SegmentedControl.tsx`)
 
@@ -758,6 +761,7 @@ Ersetzt die Kacheln in `SortableBoardGrid`.
 - Das Icon-Quadrat trägt die **Ressourcenart** (Board `Columns3`, Antragsboard `FileSignature`, System-Board `ArrowRightLeft` in `warning`-Tönung, Finanz `ChartPie`, Inventar `Package`, Kassenbuch `BookOpenText`, Sitzungsbereich `CalendarDays`).
 - **Sortiermodus:** Statt jederzeit ziehbarer Kacheln gibt es in der Toolbar den Schalter „Reihenfolge ändern“; im Modus erscheint je Kachel `GripVertical` links, Kacheln wackeln **nicht**, Fußleiste „Fertig“. Speichern wie bisher über die bestehende Action.
 - Metazeilen-Daten nur, wenn sie ohne neue Abfragen-Last verfügbar sind; sonst nur Beschreibung. (Kartenanzahl und Zuweisungen dürfen über eine aggregierte Abfrage ergänzt werden — reine Leseabfrage, keine Migration.)
+- **Persönlich sortierbare Kachellisten** außerhalb der Boards (Sitzungsbereiche, Unterregister, Kassenbücher) verwenden `components/SortableCardGrid.tsx`: Die Seite übergibt ihre unveränderte Karte (Link mit `.card`, Hover-Effekte als `group-hover:`, `h-full`, `pr-8` in der Titelzeile), der Griff (`GripVertical`, 32 px, rechts oben) liegt darüber und ist mobil immer, ab `sm` bei Hover/Fokus sichtbar. Ohne DragOverlay: Die Karte selbst folgt Zeiger bzw. Pfeiltasten (Ring + Schatten), Verschiebung nur per Translate, damit die Tastatur im Raster keine Positionen überspringt.
 
 ### 6.11 Tabs (`components/ui/Tabs.tsx`)
 
@@ -925,6 +929,7 @@ Detailseite (§5.5).
   3. **Quittungen** (Card): eigene Liste mit Q-Nummern (mono), Upload-Dropzone.
   4. **Verlauf & Kommentare** (Card mit Tabs „Kommentare · Aktivität“, Kommentar-Tab Standard, CountPill): Kommentare als Thread (Avatar 32, Name 14/600, Zeit 12 muted, Text 14 `whitespace-pre-wrap`), Eingabefeld unten mit `AutoTextarea` und „Kommentieren“ (`primary sm`). Aktivität als vertikale Zeitleiste (Punkt 8 px + 1-px-Linie), Ereignis 14, Person · Zeit 12 muted, Vorher/Nachher aufklappbar als zweispaltige Mini-Tabelle (rot durchgestrichen → grün ist **nicht** erlaubt; stattdessen Spalten „Vorher“/„Nachher“ in neutral).
   5. **Gefahrenzone** (nur Schreibende): Card `tone=danger` mit „Karte löschen“.
+- **Stand nach Überarbeitung:** `max-w-wide`, zweispaltig ab lg (Inhalt | 20–22 rem Metadaten, nicht sticky, damit Typeahead-Menüs nicht abgeschnitten werden); untere Bereiche (Anhänge/Quittungen, Kommentare/Verlauf mit Dateiprotokoll, Gefahrenzone) nach einer Trennlinie in voller Breite. Positionslisten mit Zusatzauswahlen je Zeile (Konto, Haushaltstitel) verwenden das Raster `[Nr | Inhalt | Betrag | Betrag]`, Auswahlen in der zweiten Zeile unter dem Inhalt; mobil Beträge als beschriftete Zeile. Ungespeicherte Mehrfachänderungen zeigen eine schwebende Speicherleiste (`sticky bottom-3`, Verwerfen/Speichern). Hinweise für Antragstellende (z. B. Quittungen nur je Haushaltstitel) als Callout `warning`.
 
 ### 8.7 Board-Unterseiten
 
@@ -952,6 +957,7 @@ Detailseite (§5.5).
 - Mobil: Fakten-Leiste zweispaltig, Agenda-Zeilen zweizeilig (Nummer + Zeit oben, Titel darunter), Griff links bleibt.
 
 **TOP-Detail `/intern/sitzungen/top/[id]`:** Detailseite: Hauptspalte Inhalt (Beschreibung, Beschlussvorschlag in `bg-neutral-50 rounded-lg p-4` mit fetter Abstimmungszeile-Vorschau, Ergebnisnotiz), Unterlagen, Kartenverknüpfungen (aufklappbar). Seitenleiste: Status, Bereich, Vortragende, Dauer, Verlauf (`TopicTrail` als Zeitleiste). Bearbeiten im Modal `lg` (wie bisher).
+- **Stand nach Überarbeitung:** Tagesordnungszeile: Griff · Nummer (mono, darunter Startzeit) · Titel mit Klapp-Chevron bei Haupt-TOPs · eine Metazeile (Dauer, Art, Vortrag, Unterlagen, Vertraulich). Status-Pill nur bei abweichendem Status (Eingeplant ist Normalfall; Vertagt/Zurückgezogen rot). Zeilenaktionen: Statusauswahl (13 rem) plus quadratischer Icon-Button `Forward` „In andere Sitzung übernehmen“ (`aria-label`); fehlt er, hält ein 36-px-Platzhalter die Spalte. Mobil stehen die Aktionen in einer eigenen vollbreiten Zeile unter dem Inhalt. Abschnitte als eine umrandete, geteilte Liste je Bereich mit Überschrift, CountPill und Minuten. Sitzungsseite: Kopf mit Statuspill, vier Fakten (Termin, Ort, Leitung, Einreichungsfrist) und Aktionen in der Reihenfolge Standard-TOPs · Einstellungen · Primär „TOP anlegen“; Seitenleiste eine Karte mit Ergebnisprotokoll und Exporten (vollbreite, gleich große Buttons). TOP-Seite: Aktionen im Kopf, Seitenleiste mit Sitzung/Vortrag/Bereich, Verlauf und Gefahrenzone. Gestapelte Kopf- und Themenaktionen sind mobil gleich breit und einzeilig. Aufklappbereiche verwenden Plus-Icon (Anlegen) bzw. Chevron (Ein-/Ausklappen), keine Browser-Dreiecke. Die Tab-Leiste der Sitzung bricht um statt horizontal zu scrollen. Bereichskacheln zählen nur anstehende Sitzungen.
 
 ### 8.9 Finanzen
 
@@ -966,6 +972,7 @@ Detailseite (§5.5).
 - Hinweise (z. B. Kassenbuch-Verknüpfung) als `Callout info`.
 
 **Haushaltsplan-Editor (`/finanzen/[id]/plan`, Vorlagen):** Tabelle mit Inline-Eingaben (Titel-Code mono 96 px, Bezeichnung flexibel, Betrag 140 px rechtsbündig), Zeilen-SaveState-Icon rechts, „Unterpunkt hinzufügen“ als `ghost sm` unter jedem Oberpunkt, Summen-Warnungen als `Callout warning` oben. Bestätigungsdialog vor Anzeige der Eingabefelder bleibt (Modal `sm`).
+- **Haushaltsplan: Haushaltstitel und davon-Positionen.** davon-Positionen erscheinen eingerückt als „davon …“ ohne Titelnummer; ohne eigene Ausgaben zeigen Ausgegeben/Rest „—“ und keine Auslastung. Im Editor steht der aus davon-Beträgen summierte Ansatz in einem schreibgeschützten, abgesetzten Feld (`bg-sunken`, Label „Ansatz“ mit Hinweis „Summe der davon-Positionen“). Mobil steht die Bezeichnung in eigener Zeile, damit eingerückte davon-Zeilen nicht unter den Löschen-Button laufen.
 
 ### 8.10 Kassenbuch
 
@@ -987,6 +994,7 @@ Detailseite (§5.5).
 **Report `/report`:** Zweispaltig ab `lg`: links Konfiguration (Zeitraum: SegmentedControl Monat/Jahr + Monatsauswahl; HHP-Auswahl; **Module als sortierbare Liste** mit Switch, Griff, Modulname 14/500, Beschreibung 12 muted), rechts **Gliederungsvorschau**: eine papierartige Fläche (`bg-surface border shadow-sm rounded-lg aspect-[1/1.414] max-w-sm`) mit dem Inhaltsverzeichnis des zu erzeugenden PDFs (Deckblatt, Inhalt, Module in gewählter Reihenfolge) — spiegelt §9.5. Primär „PDF erstellen“ unter der Konfiguration.
 
 **Einstellungen:** §5.4; Gruppen: Allgemein (Name, Jahr) · Rollen (Sprecher/in, Finanzreferent/in, Bürokraft) · Nummern (Buchungs-, Geschäftsbedarfsnummer mit Live-Vorschau als mono-Chip) · Anweisungsformular (Vorlage, Feldzuordnung, Verwendungszweck) · Quellen (Antragsboards, Haushaltstitel-Katalog) · Zugriff (Freigaben) · Integrationen (Nextcloud) · Gefahrenzone (nur Admin, siehe Fachkonzept).
+- **Vorgang (`/intern/kassenbuch/vorgang/[id]`):** Kopf mit Buchungsnummer (sonst Antrags-/Geschäftsbedarfsnummer) und Status-Pills (Entwurf/Vorgelegt/Angewiesen bzw. Gebucht, Korrektur, Originalstand, Geschäftsbedarf, rot „Rücksprache erforderlich“). Eine offene Notfallmarkierung erscheint als roter Hinweis oberhalb des Steppers. Der Stepper zeigt je Schritt Person und Datum (Korrekturen: Gebucht → Buchungstag), mobil als kompakte Fortschrittsleiste. Hauptspalte: „Zahlung“ (Betrag groß und tabellarisch, Haushaltstitel, Buchungstag, dann Kontoinhaber, gruppierte IBAN mit Kopierknopf, Bank, Verwendungszweck), „Bezug“ (Antrag/Geschäftsbedarf, Kassenbuch, Korrekturkette, Sitzung), „Unterlagen“ gruppiert nach Anweisungsformular (nur der jüngste Stand „Aktuell“), Buchungsbeleg, Antrag und Bescheid, Quittungen, Ergebnisprotokoll und weitere; frühere Stände eingeklappt; „Aktivitätsverlauf“ mit aufklappbaren Vorher-/Nachher-Tabellen. Seitenleiste (mobil oben): Box „Nächster Schritt“ mit genau einer Hauptaktion und gruppierten Nebenaktionen, darunter „Beteiligte“, Beleg-/Archivstatus und die Gefahrenzone „Notfall“. Korrekturbuchungen entstehen in einem zweistufigen Dialog (Bearbeiten, dann Prüfen mit BESTÄTIGEN).
 
 ### 8.11 Inventar
 
@@ -1058,42 +1066,56 @@ Alle erzeugten Dokumente teilen **ein** Dokumentsystem („Orlina-Dokument“), 
 
 ### 9.3 PDF-Tokens
 
+Quelle: `PDF_COLORS` in `lib/pdf-render/document.ts` (Chromium-CSS und `pdfRgb()` für die pdf-lib-Ausweichrenderer).
+
 | Token | Wert |
 |---|---|
-| Seite | A4 595,28 × 841,89 pt (A3 quer für breite Tabellen) |
-| Ränder | links/rechts 51 pt (18 mm), oben 57 pt (20 mm), unten 57 pt |
-| Kopfbereich | 34 pt hoch, Oberkante bei 28 pt vom Seitenrand |
-| Fußbereich | Grundlinie 28 pt über Unterkante |
-| Raster | 8-pt-Grundraster für vertikale Abstände |
-| Farbe Tinte | `#151B24` |
-| Farbe sekundär | `#4C5767` |
-| Farbe gedämpft | `#5F6B7C` |
-| Linie | `#D5DBE3` (0,5 pt), Haarlinie `#E3E7ED` (0,5 pt) |
-| Fläche dezent | `#F5F7FA` |
-| Fläche Tabellenkopf | `#EDF0F4` |
-| Akzent | `#2858C4` (Orlina-Blau, einzige Akzentfarbe; das bisherige Türkis entfällt) |
-| Akzent hell | `#DCE6F9` |
-| Gefahr / Warnung / Erfolg | `#B91C1C` / `#B45309` / `#047857` |
+| Seite | A4 595,28 × 841,89 pt; Tabellenexporte A4 hoch ≤ 4 Spalten, A4 quer 5–6, A3 quer ≥ 7 |
+| Ränder (Chromium) | links/rechts **18 mm** in allen Dokumenten; Briefe (Empfangsbestätigung, Antragsportal, Entwurfslink) und Tagesordnung oben 18 / unten 20 mm; Seiten mit laufendem Kopf oben 24 mm (Exporte mit Auswahl-Kopfzeile ab Seite 2: 30 mm, `@page:first` 24 mm), unten 20 mm |
+| Ränder (pdf-lib-Ausweichweg) | **51 pt** links/rechts in Reports, Exporten, Sitzungsdokumenten, Tagesordnung und Empfangsbestätigung |
+| Laufender Kopf | Oberkante 9 mm, Linie ≈ 15,7 mm vom Seitenrand (Chromium-Vorlage und gestempelte Seiten gleich) |
+| Laufender Fuß | Linie ≈ 14 mm über der Unterkante (`FOOTER_LIFT_MM = 3` für Chromium-Fußvorlagen); Ausweichweg Linie y = 48 pt, Text y = 30 pt |
+| Tinte / sekundär / gedämpft | `#171411` / `#4a4742` / `#64615b` |
+| Linien | stark `#c6c2bb` (0,75 pt), Linie `#d9d6d0` (0,5 pt), Haarlinie `#e6e4df` (0,5 pt) |
+| Flächen | Papier `#f6f6f3`, Zeile hervorgehoben `#f9f9f7`, Tabellenkopf `#f1f0ec`, vertieft `#eeede9` |
+| Akzent | `#204ec4` (Orlina-Blau), hell `#dbe8fe`, Hauch `#eef4ff`, Tinte `#162f7a` |
+| Gefahr | `#c8322b` (Hauch `#fef3f2`, Rahmen `#fccac7`, Tinte `#87201b`) |
+| Warnung | `#c26f0a` (Hauch `#fef9ec`, Rahmen `#fadc95`, Tinte `#7e430f`) |
+| Erfolg | `#0e7c56` (Hauch `#edf8f3`, Rahmen `#a8e0c7`, Tinte `#0b4f38`) |
+| Radius | Karten, Callouts, Faktenraster 6 pt; Chips vollrund |
 
-| Schriftrolle | Größe / Zeilenabstand | Schnitt |
+| Schriftrolle (IBM Plex Sans) | Größe / Zeilenhöhe | Schnitt |
 |---|---|---|
-| Deckblatt-Titel | 28 / 34 | SemiBold |
-| Dokumenttitel (H1) | 18 / 24 | SemiBold |
-| Abschnitt (H2) | 12,5 / 18 | SemiBold |
-| Unterabschnitt (H3) | 10,5 / 15 | SemiBold |
-| Fließtext | 9,5 / 14 | Regular |
-| Tabelle | 8,5 / 12 (A3: 8 / 11,5) | Regular; Kopf Medium 7,5 |
-| Faktenlabel | 7,5 / 10 | Medium, Farbe gedämpft |
-| Faktenwert | 10 / 14 | Regular |
-| Kennungen/IBAN | 9 / 13 | Plex Sans, `tabular-nums` |
-| Fuß/Kopf | 7,5 / 10 | Regular, gedämpft |
+| Deckblatt-Titel (Report) | 28 pt | Bold |
+| Abschnittsdeckblatt-Titel | 22 pt | Bold |
+| Dokumenttitel H1 (alle übrigen Dokumente, Beleg, Verzeichnis, Diagramm, Brief) | **20 pt / 1,25**, −0,022 em | Bold |
+| Abschnitt H2 | 12,5 pt / 1,38 | Bold |
+| Unterabschnitt H3 | 10,5 pt / 1,4 | SemiBold |
+| Fließtext | 9,5 pt / 1,47 | Regular |
+| Lede/Untertitel | 10,5 pt | Regular, sekundär |
+| Tabelle | 8,5 pt / 1,4; Kopf 7,5 pt | Regular; Kopf Medium, sekundär |
+| Faktenlabel | 7,5 pt | Medium, gedämpft |
+| Faktenwert | 10 pt (Infoblock 9,5 pt) | Regular |
+| Große Beträge (Kennzahlen, Belegleiste) | 18 pt (Faktenraster 15 pt) | Bold, `tabular-nums` |
+| Eyebrow (Auswahl-, Inhalts-, Listenköpfe) | 7 pt, Versalien, +0,08 em | SemiBold, sekundär |
+| Kopf/Fuß | 7–8 pt | Kopf: Organisation SemiBold Tinte, Dokumentart gedämpft; Fuß gedämpft |
 
 ### 9.4 Seitenrahmen (alle generierten Seiten)
 
-- **Kopf:** links Logo (Orlina-Signet bzw. Branding-Logo, 16 pt hoch) + Organisations-/„Orlina“-Name (8,5 SemiBold), rechts Dokumentart (7,5 gedämpft, z. B. „Kassenbuch-Report · März 2026“). Darunter 0,5-pt-Linie über die Satzbreite. **Kein** farbiger Vollbalken mehr.
-- **Fuß:** links Dokumenttitel (gekürzt), Mitte „Erstellt am 21.11.2026, 18:30“, rechts „Seite 3 von 12“. 0,5-pt-Linie darüber.
-- Seitenrahmen nur auf **generierten** Seiten; angehängte Original-PDFs bleiben unverändert (bestehende Regel `generated`).
-- Lesezeichen/Outline: bleibt, Struktur §9.5.
+- **Kopf:** links Orlina-Signet bzw. Organisationsname (8 pt **SemiBold**, Tinte), rechts Dokumentart (7–7,5 pt gedämpft), darunter 0,5-pt-Linie mit 2,5 mm Abstand. Chromium-Kopfvorlage (`headerTemplate`) und gestempelter Kopf zusammengesetzter PDFs (`stampRunningElements`) liegen auf derselben Höhe. Optionale zweite Kopfzeile (Exportauswahl) nur auf Folgeseiten.
+- **Fuß:** links Dokumenttitel (gekürzt), Mitte „Erstellt am …“ (wo vorhanden), rechts **„Seite X von Y“** — in allen Dokumenten und beiden Renderwegen; 0,5-pt-Linie darüber.
+- Angehängte Original-PDFs bleiben unverändert; Lesezeichen-Struktur wie in §9.5.
+- **Ausweichweg (pdf-lib):** gleiche Geometrie mit 51 pt Rand: Kopf „Orlina“ bzw. Gremium 10 pt fett links, Dokumentart 7,5 pt gedämpft in Versalien rechts, Linie 10 pt darunter; Fuß Linie y = 48, Text y = 30 (8 pt gedämpft, „Seite X von Y“). Titel 20 pt; Report-Deckblatt 28 pt, Abschnittsdeckblätter 22 pt. Faktenlisten (Beleg, Antragsübersicht) als **eine** weiße Karte mit Haarlinienrahmen und Haarlinien zwischen den Zeilen (Label 8,5 gedämpft, Wert 10) statt Einzelkästen; der Buchungsbeleg passt auf eine Seite.
+
+#### Gemeinsame PDF-Bausteine (`BASE_CSS`)
+
+- `.letterhead` — Briefkopf: Organisation 13 pt Bold links, Logo rechts (max. 39 × 18 mm), 10 pt Abstand, 0,5-pt-Linie.
+- `.doc-top` — Titelzeile der Briefe: Raster `1fr 64 mm`, 18 pt Spaltenabstand, 20 pt Abstand zum Briefkopf; rechts der `.infoblock card paper` (Labels 7,5 Medium gedämpft, Werte 9,5; Chips weiß).
+- `.eyebrow` — kleine Versalien-Überschrift für Exportauswahl, „Inhaltsübersicht“ und „Enthält … Einträge“.
+- `.card` (weiß, Haarlinie, 6 pt) / `.card.paper`; `.callout.info|warning|danger|success` (Fläche Hauch, Rahmen, Text Tinte der Tonfarbe).
+- `.chip` 7,5 pt Medium, Varianten info/success/warning in der Tinte der Tonfarbe; **`.chip.danger` in der Gefahrfarbe `#c8322b`, Gewicht 500** (z. B. „Vertagt“, „Zurückgezogen“, „Abgelehnt“).
+- `factsHtml(rows, {mono, mutedValues})` — Faktenliste; Platzhalterwerte wie „Nicht freigegeben“ werden gedämpft gesetzt.
+- Tabellen `table.data`: Kopf Tabellenkopf-Fläche, Haarlinien, `top` SemiBold auf hervorgehobener Fläche, `sub` eingerückt, `section` Bold mit starker Linie, `total` SemiBold mit 1-pt-Linie darüber und doppelter Linie darunter; negative Beträge in Gefahrrot.
 
 ### 9.5 Kassenbuch-Report (`lib/reports/pdf.ts`, `lib/cashbook/report.ts`)
 
@@ -1148,6 +1170,8 @@ Reihenfolge (Module frei sortierbar wie bisher):
 - Beträge: tabular (Plex hat tabellarische Ziffern via Fontkit-Feature `tnum`; falls Feature nicht anwendbar, rechtsbündig per Breitenmessung — wie bisher), negative Werte mit echtem Minuszeichen in Gefahrrot.
 - Lange Freitexte als Detailtext unter der Zeile (bestehende Regel) mit Label „Verwendungszweck:“ 7,5 Medium.
 - Hinweis bei gefilterten Summen (bestehend) als Callout-Block Info.
+- Die Auswahlkarte (Eyebrow „EXPORTAUSWAHL“, Kriterien in Spalten, Hinweise als Callout Info) steht auf der ersten Seite; die einzeilige Kurzfassung erscheint als zweite Kopfzeile **nur auf Folgeseiten**. Ohne Kriterien entfällt die Karte um den Hinweis (`.xsel.bare`), die Eyebrow bleibt.
+- Ausweichweg: gruppierte IBANs bleiben möglichst einzeilig (Spaltenminimum = gemessene Breite, höchstens 180 pt).
 
 ### 9.8 Empfangsbestätigung (`lib/pdf.ts`, Brief)
 
@@ -1156,6 +1180,7 @@ Reihenfolge (Module frei sortierbar wie bisher):
 - Faktenblock „Antragsgegenstand“ / „Eingereicht von“ als Faktenraster.
 - **Status-Link-Box:** Rahmen 0,75 pt Akzent hell, Fläche `#EEF3FC`, links Titel „Dein Status-Link“ 9,5 SemiBold, Link 9 mono klickbar, darunter Vertraulichkeitshinweis 8 gedämpft. **Rechts in der Box ein QR-Code** (72 × 72 pt, Ruhezone ≥ 4 Module, Fehlerkorrektur `M`, Tinte `#151B24` auf Weiß) mit Bildunterschrift „Status mit dem Handy öffnen“ (7,5 gedämpft). Erzeugt serverseitig mit `qrcode` (`QRCode.create` → Module als Vektorrechtecke über pdf-lib gezeichnet, kein Rasterbild). Gilt für Download und E-Mail-Anhang aller drei Bestätigungsarten (Antrag, Feedback, Inventaranfrage). Der QR-Code enthält ausschließlich den ohnehin gedruckten Status-Link.
 - Grußformel + Organisation; Folgeseiten mit Kopf „Empfangsbestätigung – Fortsetzung“ (bestehend) im neuen Seitenrahmen.
+- Empfangsbestätigung, Antrags-PDF, Bescheid und Entwurfslink verwenden dieselben Bausteine `.letterhead`, `.doc-top` und `.infoblock`, 18-mm-Ränder und H1 20 pt. Die Dokumentart-Chip steht optisch über dem Titel.
 
 ### 9.9 Sitzungsdokumente
 
@@ -1168,6 +1193,8 @@ Reihenfolge (Module frei sortierbar wie bisher):
 **Tagesordnung (PDF, `agenda-pdf.ts`):** Inhalt laut Fachvorgabe **nur** Überschrift „Tagesordnungspunkte“ und nummerierte Titel. Gestaltung: H1 18, danach Liste mit Nummernspalte 40 pt rechtsbündig (11 SemiBold für Haupt-TOPs, 10 Regular für Unter-TOPs mit 20 pt Einzug), Titel 11 / 16, 6 pt Abstand zwischen Haupt-TOPs, 2 pt zwischen Unter-TOPs, hängender Einzug bei Umbruch. Keine weiteren Angaben.
 
 **Wordexport:** vorlagengesteuert — **keine** Gestaltungsänderung (Formatvorlagen kommen aus der hochgeladenen Vorlage).
+- Protokollvorlage: H1 20 pt; Statuschips vertagt/zurückgezogen als `.chip.danger`; Finanzfakten mit gedämpftem „Nicht freigegeben“. Tagesordnung (`agenda-pdf.ts`): H1 20 pt, Ränder 18/18/20/18 mm; Ausweichweg 51 pt Rand, Titel 20 pt.
+- Ausweichweg der Protokollvorlage mit laufendem Kopf (Gremium | PROTOKOLLVORLAGE) und Fuß (Titel gekürzt mit „…“ | Erstellt am | Seite X von Y).
 
 ### 9.10 Antragsexporte (Sitzung, Finanzen)
 

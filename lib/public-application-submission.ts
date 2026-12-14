@@ -35,6 +35,7 @@ import {
 import { sanitizeSingleLine } from "@/lib/text";
 import { assignCardNumberTx } from "@/lib/numbering";
 import { generateToken, isTokenConflict } from "@/lib/token";
+import { cardFileFields, logFileEvent, PUBLIC_ACTOR } from "@/lib/file-audit";
 
 /**
  * Fachliche Einreichungslogik für öffentliche Anträge — EINE Quelle für beide
@@ -460,14 +461,16 @@ export async function submitPublicApplication<T = never>(
           );
 
           for (const {upload:up,saved} of savedUploads) {
-            await tx.insert(attachments).values({
+            const [file] = await tx.insert(attachments).values({
               cardId: inserted.id,
               kind: up.kind,
               filename: slotFileName(up.kind, up.originalName, assignedNumber),
               path: saved.relPath,
               mime: saved.mime,
               size: saved.size,
-            });
+            }).returning();
+            await logFileEvent(tx, { ...cardFileFields(file), action: "upload", actor: PUBLIC_ACTOR, boardId: targetBoardId, sha256: saved.sha256,
+              details: { source: "public", originalFilename: up.originalName } });
           }
 
           await queueConfirmation(tx, "application", targetBoardId, parsed.data.email, { receiptScope:{kind:"location",id:parsed.data.locationId}, title: parsed.data.title, applicant: parsed.data.applicant, number: assignedNumber, statusLink: token, receivedAt: inserted.createdAt.toISOString() });

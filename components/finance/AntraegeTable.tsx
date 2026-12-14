@@ -59,6 +59,9 @@ function Lines({ values }: { values: ReactNode[] }) {
 /** Exportgruppen der Werkzeugleiste; hier im Client gerendert, damit jede Gruppe einen stabilen Key behält. */
 export type AntraegeExport = { fbId: number; view: string; label: string; columns: ExportColumn[] };
 
+/** Mobil untereinander: Bezeichnung links, Excel/PDF in festen Spalten rechts (bündig). */
+const EXPORT_ROW = "grid w-full grid-cols-[minmax(0,1fr)_auto_auto] items-center gap-2 [&>p]:col-span-full sm:flex sm:w-auto sm:flex-wrap";
+
 export function AntraegeTable({ rows, exports = [] }: { rows: AntragRow[]; exports?: AntraegeExport[] }) {
   const [q, setQ] = useState("");
   const [sortKey, setSortKey] = useState<SortKey>("number");
@@ -139,7 +142,7 @@ export function AntraegeTable({ rows, exports = [] }: { rows: AntragRow[]; expor
         </div>
         {exports.length > 0 && (
           <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
-            {exports.map((e) => <ExportButtons key={e.view} fbId={e.fbId} view={e.view} columns={e.columns} label={e.label} />)}
+            {exports.map((e) => <ExportButtons key={e.view} fbId={e.fbId} view={e.view} columns={e.columns} label={e.label} className={EXPORT_ROW} />)}
           </div>
         )}
       </div>

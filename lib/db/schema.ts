@@ -470,13 +470,14 @@ export const cards = pgTable(
 export const cardBudgetPlans = pgTable("card_budget_plans", {
   cardId: integer("card_id").primaryKey().references(() => cards.id, { onDelete: "cascade" }),
   revision: integer("revision").notNull().default(0),
-  allocations: jsonb("allocations").$type<{ amount: number; budgetTitle: string; accountId?:number|null }[]>().notNull().default([]),
+  // itemId: Antragsposition (application_items.id) bei Portal-Anträgen, Migration 0131.
+  allocations: jsonb("allocations").$type<{ amount: number; budgetTitle: string; accountId?:number|null; itemId?:number }[]>().notNull().default([]),
 }, (t) => ({ array: check("card_budget_plans_array", sql`jsonb_typeof(${t.allocations}) = 'array'`) }));
 
 export const cardBudgetPlanCorrections = pgTable("card_budget_plan_corrections", {
   id:serial("id").primaryKey(), cardId:integer("card_id").notNull().references(()=>cards.id,{onDelete:"restrict"}),
-  revision:integer("revision").notNull(), beforeAllocations:jsonb("before_allocations").$type<{amount:number;budgetTitle:string;accountId?:number|null}[]>().notNull(),
-  afterAllocations:jsonb("after_allocations").$type<{amount:number;budgetTitle:string;accountId?:number|null}[]>().notNull(),
+  revision:integer("revision").notNull(), beforeAllocations:jsonb("before_allocations").$type<{amount:number;budgetTitle:string;accountId?:number|null;itemId?:number}[]>().notNull(),
+  afterAllocations:jsonb("after_allocations").$type<{amount:number;budgetTitle:string;accountId?:number|null;itemId?:number}[]>().notNull(),
   reason:text("reason").notNull(),userId:integer("user_id").notNull().references(()=>users.id,{onDelete:"restrict"}),createdAt:createdAt(),
   transactionId:bigint("transaction_id",{mode:"number"}).notNull().default(sql`txid_current()`),
 },t=>({revisionUnique:uniqueIndex("card_budget_plan_corrections_revision_unique").on(t.cardId,t.revision)}));
@@ -642,6 +643,62 @@ export const cardActivity = pgTable("card_activity", {
   detail: text("detail"), // vorgerenderter deutscher Text
   createdAt: createdAt(),
 });
+// Migration 0129: append-only (Trigger `append_only`); nur Papierkorb-Purge der
+// ganzen Karte bzw. der FK-Cascade einer endgültig gelöschten Karte entfernt Zeilen.
+
+// ---------------------------------------------------------------------------
+// Unveränderliches Dateiprotokoll (Migration 0129) für Kartenanhänge und
+// Inventaranhänge. Jede Dateiänderung schreibt in derselben Transaktion genau
+// eine Zeile. UPDATE/DELETE weist ein Trigger ab (Ausnahmen: Papierkorb-Purge
+// eines ganzen Boards/Inventars; ON DELETE SET NULL von card_id/item_id, wenn
+// Karte bzw. Gegenstand endgültig gelöscht sind — die Zeile selbst bleibt).
+// Datei-, Vorgangs-, Board- und Nutzer-ID sind bewusst einfache Zahlen ohne FK.
+// Nie über REST/MCP ausgegeben.
+// ---------------------------------------------------------------------------
+export const fileAuditLog = pgTable(
+  "file_audit_log",
+  {
+    id: serial("id").primaryKey(),
+    createdAt: createdAt(),
+    // FK nur, solange Karte/Gegenstand existieren (danach NULL); card_ref/item_ref
+    // und die Beschriftung bleiben als Schnappschuss erhalten.
+    cardId: integer("card_id").references(() => cards.id, { onDelete: "set null" }),
+    cardRef: integer("card_ref"),
+    cardLabel: text("card_label"), // Kartentitel zum Ereigniszeitpunkt
+    cardNumber: text("card_number"), // Antragsnummer zum Ereigniszeitpunkt
+    itemId: integer("item_id").references((): AnyPgColumn => inventoryItems.id, { onDelete: "set null" }),
+    itemRef: integer("item_ref"),
+    itemLabel: text("item_label"),
+    loanId: integer("loan_id"),
+    boardId: integer("board_id"), // Kanban-Board (boards.id) der Karte
+    inventoryBoardId: integer("inventory_board_id"), // Inventar (inventory_boards.id) des Gegenstands
+    fileTable: text("file_table", { enum: ["attachments", "inventory_attachments"] }).notNull(),
+    fileId: integer("file_id"),
+    action: text("action").notNull(),
+    actorKind: text("actor_kind", { enum: ["user", "system", "public"] }).notNull(),
+    actorUserId: integer("actor_user_id"),
+    actorName: text("actor_name"),
+    filename: text("filename"),
+    kind: text("kind"),
+    uploadPurpose: text("upload_purpose"),
+    folderId: integer("folder_id"),
+    folderName: text("folder_name"),
+    size: bigint("size", { mode: "number" }),
+    mime: text("mime"),
+    sha256: text("sha256"), // null = nicht ermittelbar
+    storagePath: text("storage_path"), // intern, nie angezeigt
+    details: jsonb("details").$type<Record<string, unknown>>().notNull().default({}),
+  },
+  (t) => ({
+    cardIdx: index("file_audit_log_card_idx").on(t.cardId, t.id),
+    cardRefIdx: index("file_audit_log_card_ref_idx").on(t.cardRef, t.id),
+    boardIdx: index("file_audit_log_board_idx").on(t.boardId, t.id).where(sql`${t.cardId} IS NULL`),
+    inventoryBoardIdx: index("file_audit_log_inventory_board_idx").on(t.inventoryBoardId, t.id).where(sql`${t.itemId} IS NULL`),
+    itemIdx: index("file_audit_log_item_idx").on(t.itemId, t.id),
+    fileIdx: index("file_audit_log_file_idx").on(t.fileTable, t.fileId, t.id),
+  }),
+);
+export type FileAuditLogRow = typeof fileAuditLog.$inferSelect;
 
 // ---------------------------------------------------------------------------
 // Antragsformular-Dokumente: vom Admin verwaltete Dateien, die auf der
@@ -838,6 +895,10 @@ export const financePlanItems = pgTable("finance_plan_items", {
   title: text("title").notNull().default(""),
   plannedAmount: integer("planned_amount"), // Cent
   position: integer("position").notNull().default(0),
+  // Restbetrag zum Jahresende (Cent, Migration 0130): nur Ausgaben-Haushaltstitel
+  // (parent_id NULL, kind expense), 0 … 20 Mio. €; DB-Check
+  // finance_plan_items_year_end_reserve_check.
+  yearEndReserve: integer("year_end_reserve"),
 });
 
 // Finanz-Templates (Haushaltsplan-Vorlagen, vom Admin verwaltet).
@@ -865,6 +926,8 @@ export const financeTemplateItems = pgTable("finance_template_items", {
   title: text("title").notNull().default(""),
   plannedAmount: integer("planned_amount"),
   position: integer("position").notNull().default(0),
+  // Restbetrag zum Jahresende (Cent), wie finance_plan_items.year_end_reserve.
+  yearEndReserve: integer("year_end_reserve"),
 });
 
 // ---------------------------------------------------------------------------
@@ -1960,3 +2023,49 @@ export const resolutionActivity = pgTable("resolution_activity", {
 
 export type ResolutionRegister = typeof resolutionRegisters.$inferSelect;
 export type Resolution = typeof resolutions.$inferSelect;
+
+// ---------------------------------------------------------------------------
+// Persönliche Reihenfolge der Sitzungsbereiche, Beschluss-Unterregister und
+// Kassenbücher (Migration 0132, wie user_board_order; rein darstellerisch).
+// ---------------------------------------------------------------------------
+export const userMeetingAreaOrder = pgTable(
+  "user_meeting_area_order",
+  {
+    userId: integer("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+    areaId: integer("area_id").notNull().references(() => meetingAreas.id, { onDelete: "cascade" }),
+    position: integer("position").notNull().default(0),
+  },
+  (t) => ({
+    pk: primaryKey({ columns: [t.userId, t.areaId] }),
+    areaIdx: index("user_meeting_area_order_area_id_idx").on(t.areaId),
+    positionCheck: check("user_meeting_area_order_position_check", sql`${t.position} >= 0`),
+  }),
+);
+
+export const userResolutionRegisterOrder = pgTable(
+  "user_resolution_register_order",
+  {
+    userId: integer("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+    registerId: integer("register_id").notNull().references(() => resolutionRegisters.id, { onDelete: "cascade" }),
+    position: integer("position").notNull().default(0),
+  },
+  (t) => ({
+    pk: primaryKey({ columns: [t.userId, t.registerId] }),
+    registerIdx: index("user_resolution_register_order_register_id_idx").on(t.registerId),
+    positionCheck: check("user_resolution_register_order_position_check", sql`${t.position} >= 0`),
+  }),
+);
+
+export const userCashbookOrder = pgTable(
+  "user_cashbook_order",
+  {
+    userId: integer("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+    cashbookId: integer("cashbook_id").notNull().references(() => cashbooks.id, { onDelete: "cascade" }),
+    position: integer("position").notNull().default(0),
+  },
+  (t) => ({
+    pk: primaryKey({ columns: [t.userId, t.cashbookId] }),
+    cashbookIdx: index("user_cashbook_order_cashbook_id_idx").on(t.cashbookId),
+    positionCheck: check("user_cashbook_order_position_check", sql`${t.position} >= 0`),
+  }),
+);

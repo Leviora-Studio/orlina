@@ -16,6 +16,8 @@ import { getVisibleFieldKeys } from "@/lib/board-fields";
 import { isCardAttachmentVisible } from "@/lib/card-attachment-visibility";
 import { organizationName } from "@/lib/attachment-organization";
 import type { State } from "./actions";
+import { cardFileFields, knownFileSha, logFileEvent, prehashStoredFiles, userActor } from "@/lib/file-audit";
+import { describeCardFile } from "@/lib/file-audit-display";
 
 function validId(id: unknown): id is number {
   return Number.isSafeInteger(id) && Number(id) > 0 && Number(id) <= 2_147_483_647;
@@ -42,9 +44,10 @@ export async function createAttachmentFolderAction(cardId: number, _prev: State,
     if (folders.some((f) => f.name.toLocaleLowerCase("de-DE") === name.toLocaleLowerCase("de-DE"))) {
       return { error: "Ein Ordner mit diesem Namen existiert bereits." };
     }
-    await tx.insert(attachmentFolders).values({ cardId: card.id, name });
+    const [folder] = await tx.insert(attachmentFolders).values({ cardId: card.id, name }).returning({ id: attachmentFolders.id });
     await tx.update(cards).set({ updatedAt: new Date() }).where(eq(cards.id, card.id));
     await tx.insert(cardActivity).values({ cardId: card.id, userId: user.id, type: "attachment_folder_created", detail: `Ordner erstellt: ${name}` });
+    await logFileEvent(tx, { action: "folder_create", actor: userActor(user.id), cardId: card.id, boardId: current.boardId, fileTable: "attachments", folderId: folder.id, folderName: name });
     return { success: "Ordner erstellt." };
   });
   revalidatePath(`/intern/card/${card.id}`);
@@ -60,6 +63,9 @@ export async function organizeAttachmentAction(cardId: number, attachmentId: num
   const folderId = rawFolder === "" ? null : typeof rawFolder === "string" && /^\d+$/.test(rawFolder) ? Number(rawFolder) : NaN;
   if (typeof rawName !== "string") return { error: "Bitte einen Dateinamen eingeben." };
   if (folderId !== null && !validId(folderId)) return { error: "Bitte einen gültigen Zielordner auswählen." };
+  // Prüfsumme außerhalb der Kartensperre (Protokoll, nur bei Altbestand von der Platte).
+  const [preFile] = await db.select({ path: attachments.path }).from(attachments).where(and(eq(attachments.id, attachmentId), eq(attachments.cardId, card.id)));
+  const hashes = await prehashStoredFiles(preFile ? [{ fileTable: "attachments", fileId: attachmentId, path: preFile.path }] : []);
   const result = await db.transaction(async (tx): Promise<State> => {
     const [currentCard] = await tx.select().from(cards).where(trashAnd(activeRows.cards, eq(cards.id, card.id))).for("update");
     if (!currentCard) return { error: "Das Ticket wurde gelöscht." };
@@ -77,9 +83,15 @@ export async function organizeAttachmentAction(cardId: number, attachmentId: num
     const [folder] = folderId == null ? [] : await tx.select().from(attachmentFolders).where(trashAnd(activeRows.attachmentFolders, and(eq(attachmentFolders.id, folderId), eq(attachmentFolders.cardId, card.id))));
     if (folderId != null && !folder) return { error: "Der Zielordner gehört nicht zu diesem Ticket." };
     if (att.filename === name && att.folderId === folderId) return { success: "Keine Änderung erforderlich." };
+    const [previousFolder] = att.folderId == null ? [] : await tx.select({ name: attachmentFolders.name }).from(attachmentFolders).where(and(eq(attachmentFolders.id, att.folderId), eq(attachmentFolders.cardId, card.id)));
     await tx.update(attachments).set({ filename: name, folderId }).where(eq(attachments.id, att.id));
     await tx.update(cards).set({ updatedAt: new Date() }).where(eq(cards.id, card.id));
-    await tx.insert(cardActivity).values({ cardId: card.id, userId: user.id, type: "attachment_organized", detail: `Datei organisiert: ${att.filename} → ${folder ? `${folder.name}/` : ""}${name}` });
+    const renamed = att.filename !== name, moved = att.folderId !== folderId;
+    const where = (folderName: string | null | undefined) => folderName ?? "Hauptordner";
+    await tx.insert(cardActivity).values({ cardId: card.id, userId: user.id, type: "attachment_organized", detail: `Datei organisiert: ${describeCardFile(att)}${renamed ? ` · umbenannt in ${name}` : ""}${moved ? ` · verschoben von ${where(previousFolder?.name)} nach ${where(folder?.name)}` : ""}` });
+    await logFileEvent(tx, { ...cardFileFields({ ...att, filename: name, folderId }), action: renamed && moved ? "rename_move" : renamed ? "rename" : "move", actor: userActor(user.id), boardId: currentCard.boardId,
+      folderName: folder?.name ?? null, sha256: await knownFileSha(tx, "attachments", att.id, att.path, hashes),
+      details: { ...(renamed ? { filenameBefore: att.filename, filenameAfter: name } : {}), ...(moved ? { folderBefore: att.folderId == null ? null : { id: att.folderId, name: previousFolder?.name ?? null }, folderAfter: folderId == null ? null : { id: folderId, name: folder?.name ?? null } } : {}) } });
     return { success: "Datei gespeichert." };
   });
   revalidatePath(`/intern/card/${card.id}`);

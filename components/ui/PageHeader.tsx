@@ -4,6 +4,10 @@
 import type { ReactNode } from "react";
 import { Breadcrumbs, type Crumb } from "./Breadcrumbs";
 import { StickyHeaderFrame } from "./StickyHeaderFrame";
+import { ACTION_ROW } from "./action-row";
+
+/** Aktionsleiste im Seitenkopf; auch für eigene Köpfe nutzbar (z. B. Kassenbuch). */
+export const HEADER_ACTIONS = `${ACTION_ROW} w-full sm:w-auto sm:shrink-0 sm:justify-end`;
 
 /**
  * Shared page header (DESIGN.md §5.1): breadcrumbs, one h1, optional badges,
@@ -44,7 +48,7 @@ export function PageHeader({
           {description && <div className="mt-1.5 max-w-prose text-sm text-secondary">{description}</div>}
           {meta && <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-small text-muted">{meta}</div>}
         </div>
-        {actions && <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto sm:shrink-0 sm:justify-end">{actions}</div>}
+        {actions && <div className={HEADER_ACTIONS}>{actions}</div>}
       </div>
       {tabs && <div className="mt-4 -mb-px">{tabs}</div>}
     </header>

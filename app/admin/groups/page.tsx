@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Leviora Studio
 
+import { LIST_ROW, LIST_ROW_ACTIONS } from "@/components/ui/action-row";
 import { activeRows } from "@/lib/trash-visibility";
 import { and as trashAnd } from "drizzle-orm";
 import Link from "next/link";
@@ -44,9 +45,9 @@ export default async function GroupsPage() {
         {rows.map((g) => (
           <div
             key={g.id}
-            className="card flex items-center justify-between p-4"
+            className={LIST_ROW}
           >
-            <div>
+            <div className="min-w-0">
               <Link
                 href={`/admin/groups/${g.id}`}
                 className="font-medium text-brand-600 hover:underline"
@@ -60,10 +61,10 @@ export default async function GroupsPage() {
                 <p className="text-sm text-slate-500">{g.description}</p>
               )}
             </div>
-            <div className="flex gap-2">
+            <div className={LIST_ROW_ACTIONS}>
               <Link
                 href={`/admin/groups/${g.id}`}
-                className="btn-secondary"
+                className="btn-secondary max-sm:col-span-2"
               >
                 Mitglieder
               </Link>

@@ -27,7 +27,7 @@ export function OverviewExport() {
       />
       <a
         href={`/api/inventory/overview/export?sort=${sort}`}
-        className="btn-secondary shrink-0"
+        className="btn-secondary shrink-0 max-sm:grow"
       >
         Export (CSV)
       </a>

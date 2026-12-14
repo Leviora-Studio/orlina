@@ -152,9 +152,9 @@ export default async function InventoryBoardSettingsPage({
         <div className="grid gap-3 sm:grid-cols-2">
           <form
             action={addInventoryAccessUserAction.bind(null, board.id)}
-            className="flex flex-wrap items-end gap-2"
+            className="grid grid-cols-[minmax(0,1fr)_auto] items-end gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto]"
           >
-            <div className="flex-1">
+            <div className="col-span-2 min-w-0 sm:col-span-1">
               <label className="label">Nutzer freigeben</label>
               <Select
                 name="userId"
@@ -167,7 +167,7 @@ export default async function InventoryBoardSettingsPage({
                 }))}
               />
             </div>
-            <div className="w-full sm:w-56">
+            <div className="min-w-0">
               <label className="label">Zugriff</label>
               <Select name="accessLevel" ariaLabel="Zugriff für neue Freigabe" defaultValue="read" options={ACCESS_LEVEL_OPTIONS} />
             </div>
@@ -176,9 +176,9 @@ export default async function InventoryBoardSettingsPage({
 
           <form
             action={addInventoryAccessGroupAction.bind(null, board.id)}
-            className="flex flex-wrap items-end gap-2"
+            className="grid grid-cols-[minmax(0,1fr)_auto] items-end gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto]"
           >
-            <div className="flex-1">
+            <div className="col-span-2 min-w-0 sm:col-span-1">
               <label className="label">Gruppe freigeben</label>
               <Select
                 name="groupId"
@@ -191,7 +191,7 @@ export default async function InventoryBoardSettingsPage({
                 }))}
               />
             </div>
-            <div className="w-full sm:w-56">
+            <div className="min-w-0">
               <label className="label">Zugriff</label>
               <Select name="accessLevel" ariaLabel="Zugriff für neue Freigabe" defaultValue="read" options={ACCESS_LEVEL_OPTIONS} />
             </div>
@@ -208,9 +208,9 @@ export default async function InventoryBoardSettingsPage({
           {access.map((a) => (
             <div
               key={a.id}
-              className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-subtle px-3.5 py-2.5"
+              className="flex flex-wrap items-center gap-2 rounded-lg border border-subtle px-3.5 py-2.5"
             >
-              <span className="inline-flex min-w-0 flex-1 items-center gap-2 text-sm">
+              <span className="inline-flex min-w-0 flex-1 basis-40 items-center gap-2 text-sm">
                 {a.userId ? (
                   <>
                     <Avatar
@@ -224,14 +224,14 @@ export default async function InventoryBoardSettingsPage({
                   <><Icon icon={UsersRound} size={14} className="text-muted" /> {a.groupName} (Gruppe)</>
                 )}
               </span>
-              <form action={updateInventoryAccessLevelAction.bind(null, board.id, a.id)} className="flex flex-wrap items-center gap-2">
+              <form action={updateInventoryAccessLevelAction.bind(null, board.id, a.id)} className="flex flex-wrap items-center gap-2 max-sm:contents">
                 <div className="w-full sm:w-56"><Select name="accessLevel" key={`${a.id}-${a.accessLevel}`} ariaLabel={`Zugriff für ${a.userName ?? a.groupName ?? "Freigabe"}`} defaultValue={a.accessLevel} options={ACCESS_LEVEL_OPTIONS} /></div>
-                <SubmitButton className="btn-secondary">Speichern</SubmitButton>
+                <SubmitButton className="btn-secondary max-sm:flex-1">Speichern</SubmitButton>
               </form>
               <form
                 action={removeInventoryAccessAction.bind(null, board.id, a.id)}
-              >
-                <SubmitButton className="btn-ghost text-danger-700 hover:bg-danger-50">
+               className="max-sm:flex-1">
+                <SubmitButton className="btn-secondary w-full">
                   Entfernen
                 </SubmitButton>
               </form>

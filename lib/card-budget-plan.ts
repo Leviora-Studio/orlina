@@ -6,8 +6,9 @@ import { sanitizeSingleLine } from "./text";
 
 export class BudgetPlanError extends Error {}
 
-export type BudgetPlanAllocation = { amount: number; budgetTitle: string; accountId?:number|null };
-export type BudgetPlanDraft = { amount: string; budgetTitle: string; accountId?:number|null };
+/** `itemId`: Antragsposition eines Portal-Antrags (application_items.id); fehlt bei pauschalen Zeilen. */
+export type BudgetPlanAllocation = { amount: number; budgetTitle: string; accountId?:number|null; itemId?:number };
+export type BudgetPlanDraft = { amount: string; budgetTitle: string; accountId?:number|null; itemId?:number };
 
 /** Validate the entire draft before writing; blank or partial rows are never silently dropped. */
 export function parseBudgetPlan(input: unknown, defaultAccountId?:number|null): BudgetPlanAllocation[] {
@@ -24,7 +25,9 @@ export function parseBudgetPlan(input: unknown, defaultAccountId?:number|null): 
     if (!budgetTitle || budgetTitle.length > 200) throw new BudgetPlanError(`Zeile ${index + 1}: Haushaltstitel mit höchstens 200 Zeichen erforderlich.`);
     const accountId = Object.hasOwn(row,"accountId") ? row.accountId : defaultAccountId;
     if (accountId != null && (!Number.isSafeInteger(accountId) || accountId<1 || accountId>2147483647)) throw new BudgetPlanError(`Zeile ${index+1}: Bitte ein gültiges Konto auswählen.`);
-    return { amount, budgetTitle, ...(accountId !== undefined ? {accountId} : {}) };
+    const itemId = Object.hasOwn(row,"itemId") ? row.itemId : undefined;
+    if (itemId !== undefined && (!Number.isSafeInteger(itemId) || itemId<1 || itemId>2147483647)) throw new BudgetPlanError(`Zeile ${index+1}: Ungültige Antragsposition.`);
+    return { amount, budgetTitle, ...(accountId !== undefined ? {accountId} : {}), ...(itemId !== undefined ? {itemId} : {}) };
   });
 }
 

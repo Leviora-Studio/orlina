@@ -3,7 +3,7 @@
 
 import { mkdir, unlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { env } from "@/lib/env";
 import { MAX_UPLOAD_BYTES, type AttachmentKind } from "@/lib/constants";
 import { sanitizeSingleLine } from "@/lib/text";
@@ -203,11 +203,15 @@ export function absPath(relPath: string): string {
   return join(env.UPLOAD_DIR, relPath);
 }
 
+/** Gespeicherte Datei inkl. SHA-256 der geschriebenen Bytes (für das Dateiprotokoll). */
+export type StoredFile = { relPath: string; filename: string; mime: string; size: number; sha256: string };
+const sha256Of = (buf: Buffer) => createHash("sha256").update(buf).digest("hex");
+
 /** Datei eines Antrags speichern; gibt relativen Pfad + Metadaten zurück. */
 export async function saveAntragFile(
   cardId: number,
   file: File,
-): Promise<{ relPath: string; filename: string; mime: string; size: number }> {
+): Promise<StoredFile> {
   const buf = Buffer.from(await file.arrayBuffer());
   const rel = join(
     "cards",
@@ -222,6 +226,7 @@ export async function saveAntragFile(
     filename: displayFileName(file.name),
     mime: resolveMime(file),
     size: buf.length,
+    sha256: sha256Of(buf),
   };
 }
 
@@ -229,7 +234,7 @@ export async function saveAntragFile(
 export async function saveNamedFile(
   subdir: string,
   file: File,
-): Promise<{ relPath: string; filename: string; mime: string; size: number }> {
+): Promise<StoredFile> {
   const buf = Buffer.from(await file.arrayBuffer());
   const rel = join(subdir, `${randomUUID()}-${sanitize(file.name)}`);
   const abs = absPath(rel);
@@ -240,6 +245,7 @@ export async function saveNamedFile(
     filename: displayFileName(file.name),
     mime: resolveMime(file),
     size: buf.length,
+    sha256: sha256Of(buf),
   };
 }
 
@@ -249,12 +255,12 @@ export async function saveNamedBuffer(
   filename: string,
   buf: Buffer,
   mime: string,
-): Promise<{ relPath: string; filename: string; mime: string; size: number }> {
+): Promise<StoredFile> {
   const rel = join(subdir, `${randomUUID()}-${sanitize(filename)}`);
   const abs = absPath(rel);
   await mkdir(dirname(abs), { recursive: true });
   await writeFile(abs, buf);
-  return { relPath: rel, filename, mime, size: buf.length };
+  return { relPath: rel, filename, mime, size: buf.length, sha256: sha256Of(buf) };
 }
 
 /** Wie saveAntragFile, aber für bereits aufbereitete Bytes (z. B. signiertes PDF). */
@@ -263,7 +269,7 @@ export async function saveAntragBuffer(
   filename: string,
   buf: Buffer,
   mime: string,
-): Promise<{ relPath: string; filename: string; mime: string; size: number }> {
+): Promise<StoredFile> {
   const rel = join(
     "cards",
     String(cardId),
@@ -272,7 +278,7 @@ export async function saveAntragBuffer(
   const abs = absPath(rel);
   await mkdir(dirname(abs), { recursive: true });
   await writeFile(abs, buf);
-  return { relPath: rel, filename, mime, size: buf.length };
+  return { relPath: rel, filename, mime, size: buf.length, sha256: sha256Of(buf) };
 }
 
 export async function deleteStoredFile(relPath: string): Promise<void> {

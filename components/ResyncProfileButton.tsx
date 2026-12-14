@@ -13,10 +13,10 @@ export function ResyncProfileButton() {
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
   return (
-    <div className="flex flex-wrap items-center gap-3">
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
       <button
         type="button"
-        className="btn-secondary"
+        className="btn-secondary max-sm:w-full"
         disabled={pending}
         onClick={() =>
           start(async () => {

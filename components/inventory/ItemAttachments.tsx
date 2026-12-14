@@ -7,6 +7,7 @@ import { useActionState, useEffect, useRef, useState } from "react";
 import { DeleteConfirm } from "@/components/DeleteConfirm";
 import { SubmitButton } from "@/components/SubmitButton";
 import { FileInput } from "@/components/FileInput";
+import { UPLOAD_ROW } from "@/components/ui/action-row";
 import { AttachmentLink } from "@/components/pdf/AttachmentLink";
 import type { InventoryAttachment } from "@/lib/db/schema";
 import {
@@ -127,7 +128,7 @@ function AttachmentKindSection({
       {canEdit && <form
         ref={formRef}
         action={action}
-        className="flex flex-wrap items-center gap-2"
+        className={UPLOAD_ROW}
       >
         <input type="hidden" name="itemId" value={itemId} />
         <input type="hidden" name="kind" value={kind} />

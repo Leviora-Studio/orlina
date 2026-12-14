@@ -19,7 +19,13 @@ import { activeRows } from "@/lib/trash-visibility";
 import { documentHasSignatures } from "@/lib/pdf-incremental";
 import { getReceiptBranding } from "@/lib/receipt-branding";
 import { renderDecisionPdf } from "@/lib/application-portal/pdf";
+import { cardFileFields, knownFileSha, logFileEvent, prehashStoredFiles, userActor } from "@/lib/file-audit";
+import { describeCardFile } from "@/lib/file-audit-display";
 import { cardVersions, currentVersion, decisionFingerprint, itemTotals, versionItems, versionPayload } from "@/lib/application-portal/versions";
+import { itemPlanTitleCodes, itemPlanTitles } from "@/lib/application-portal/item-plan-db";
+
+/** Der Annahmebescheid nennt die eingeplanten Haushaltstitel; die Ablehnung nicht. */
+const decisionTitles = (decision: string, cardId: number, reader: Reader) => decision === "approved" ? itemPlanTitleCodes(cardId, reader) : Promise.resolve(new Map<number, string>());
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 type Reader = Pick<typeof db, "select">;
@@ -44,13 +50,13 @@ async function pdfSigned(path: string): Promise<boolean> {
   catch { return false; }
 }
 
-/** Ist der Bescheid veraltet (andere Entscheidung, Fassung, Beträge oder Hinweis)? */
+/** Ist der Bescheid veraltet (andere Entscheidung, Fassung, Beträge, Haushaltstitel oder Hinweis)? */
 export async function decisionStale(card: Pick<Card, "id" | "applicationDecision" | "decisionDataHash" | "applicantNote">, reader: Reader = db): Promise<boolean> {
   if (!card.applicationDecision || !card.decisionDataHash) return false;
   const version = await currentVersion(card.id, reader);
   if (!version) return false;
   const items = await versionItems(version.id, reader);
-  return decisionFingerprint({ decision: card.applicationDecision, versionId: version.id, items, applicantNote: card.applicantNote }) !== card.decisionDataHash;
+  return decisionFingerprint({ decision: card.applicationDecision, versionId: version.id, items, applicantNote: card.applicantNote, titles: await decisionTitles(card.applicationDecision, card.id, reader) }) !== card.decisionDataHash;
 }
 
 export type ReviewData = Awaited<ReturnType<typeof loadReview>>;
@@ -60,7 +66,7 @@ export type ReviewData = Awaited<ReturnType<typeof loadReview>>;
  * erscheinen nur, wenn die Person deren Board lesen darf (sie können auf einem anderen
  * Board liegen).
  */
-export async function loadReview(user: User, card: Card) {
+export async function loadReview(user: User, card: Omit<Card, "token">) {
   const version = await currentVersion(card.id);
   if (!version) return null;
   const items = await versionItems(version.id);
@@ -85,7 +91,7 @@ export async function loadReview(user: User, card: Card) {
     version: { id: version.id, number: version.version, submittedAt: version.submittedAt, pdfState: version.pdfState, pdfSha256: version.pdfSha256 },
     payload, items, totals: itemTotals(items),
     versions: versions.map((row) => ({ id: row.id, number: row.version, submittedAt: row.submittedAt, supersededAt: row.supersededAt, pdfState: row.pdfState, pdf: pdfs.find((pdf) => pdf.id === row.pdfAttachmentId) ?? null, seal: sealInfo(row.sealCertificateId) })),
-    decision: decision ? { id: decision.id, filename: decision.filename, mime: decision.mime, signed: await pdfSigned(decision.path), stale: await decisionStale(card) } : null,
+    decision: decision ? { id: decision.id, filename: decision.filename, mime: decision.mime, signed: await pdfSigned(decision.path), stale: !card.lockedAt && await decisionStale(card) } : null,
     replacedBy: replacements.filter((row) => row.oldCardId === card.id).map((row) => linked.find((entry) => entry.id === row.newCardId)).filter(Boolean),
     replaces: replacements.filter((row) => row.newCardId === card.id).map((row) => linked.find((entry) => entry.id === row.oldCardId)).filter(Boolean),
   };
@@ -169,12 +175,16 @@ export async function generateDecision(user: User, cardId: number, decision: "ap
   if (decision === "approved" && items.some((item) => item.approvedCents == null)) throw new ReviewError("Bitte zuerst für alle Positionen einen genehmigten Betrag eintragen (0 € = nicht genehmigt).");
   const payload = versionPayload(version);
   const decidedAt = new Date();
+  const titles = decision === "approved" ? await itemPlanTitles(cardId) : new Map<number, { code: string; label: string }>();
   const bytes = Buffer.from(await renderDecisionPdf({
     decision, number: preview.number, title: preview.title, applicant: payload.applicant.name, decidedAt,
-    items: items.map((item) => ({ position: item.position, annex: item.annex, label: item.label, productName: item.productName, requestedCents: item.requestedCents, approvedCents: item.approvedCents, productUrl: item.productUrl, offers: item.offers, offerReason: item.offerReason })),
+    items: items.map((item) => ({ position: item.position, annex: item.annex, label: item.label, productName: item.productName, requestedCents: item.requestedCents, approvedCents: item.approvedCents, productUrl: item.productUrl, offers: item.offers, offerReason: item.offerReason, budgetTitle: titles.get(item.id)?.label ?? null })),
     applicantNote: preview.applicantNote, branding: await getReceiptBranding(payload.locationId != null ? { kind: "location", id: payload.locationId } : undefined),
   }));
   const saved = await saveAntragBuffer(cardId, decisionFileName(preview.number, decision), bytes, "application/pdf");
+  // Prüfsumme eines zu ersetzenden Bescheids außerhalb der Kartensperre ermitteln.
+  const previous = await decisionAttachment(cardId);
+  const hashes = previous ? await prehashStoredFiles([{ fileTable: "attachments", fileId: previous.id, path: previous.path }]) : undefined;
   let removedPath: string | null = null;
   try {
     await db.transaction(async (tx) => {
@@ -183,14 +193,18 @@ export async function generateDecision(user: User, cardId: number, decision: "ap
       const fresh = await currentVersion(cardId, tx);
       if (!fresh || fresh.id !== version.id) throw new ReviewError("Inzwischen ist eine neue Fassung eingegangen. Bitte neu laden.");
       const freshItems = await versionItems(version.id, tx);
-      if (freshItems.some((item, index) => item.approvedCents !== items[index]?.approvedCents) || card.applicantNote !== preview.applicantNote) throw new ReviewError("Die genehmigten Beträge oder der Hinweis haben sich gerade geändert. Bitte erneut erzeugen.");
+      const freshTitles = await decisionTitles(decision, cardId, tx);
+      if (freshItems.some((item, index) => item.approvedCents !== items[index]?.approvedCents || (freshTitles.get(item.id) ?? null) !== (titles.get(item.id)?.code ?? null)) || card.applicantNote !== preview.applicantNote) throw new ReviewError("Die genehmigten Beträge, Haushaltstitel oder der Hinweis haben sich gerade geändert. Bitte erneut erzeugen.");
       const existing = await decisionAttachment(cardId, tx);
       if (existing && !replace) throw new ReviewError("Es gibt bereits einen Bescheid. Bitte das Ersetzen bestätigen.");
+      const before = existing ? { fileId: existing.id, filename: existing.filename, size: existing.size, mime: existing.mime, sha256: await knownFileSha(tx, "attachments", existing.id, existing.path, hashes), finallyDeleted: true } : null;
       if (existing) { await tx.delete(attachments).where(eq(attachments.id, existing.id)); removedPath = existing.path; }
-      const [attachment] = await tx.insert(attachments).values({ cardId, kind: "decision", filename: saved.filename, path: saved.relPath, mime: "application/pdf", size: saved.size, uploadedBy: user.id }).returning({ id: attachments.id });
+      const [attachment] = await tx.insert(attachments).values({ cardId, kind: "decision", filename: saved.filename, path: saved.relPath, mime: "application/pdf", size: saved.size, uploadedBy: user.id }).returning();
+      await logFileEvent(tx, { ...cardFileFields(attachment), action: before ? "decision_replace" : "decision_create", actor: userActor(user.id), sha256: saved.sha256,
+        details: { source: "web", decision, ...(before ? { before } : {}) } });
       await recordDecisionHash(cardId, attachment.id, bytes, tx);
-      await tx.update(cards).set({ applicationDecision: decision, decidedAt, decidedBy: user.id, decisionDataHash: decisionFingerprint({ decision, versionId: version.id, items: freshItems, applicantNote: card.applicantNote }), updatedAt: decidedAt }).where(eq(cards.id, cardId));
-      await tx.insert(cardActivity).values({ cardId, userId: user.id, type: "decision", detail: existing ? `Antragsbescheid ersetzt: ${decision === "approved" ? "Antragsannahme" : "Antragsablehnung"} (bisheriger Bescheid endgültig gelöscht)` : `Antragsbescheid erzeugt: ${decision === "approved" ? "Antragsannahme" : "Antragsablehnung"}` });
+      await tx.update(cards).set({ applicationDecision: decision, decidedAt, decidedBy: user.id, decisionDataHash: decisionFingerprint({ decision, versionId: version.id, items: freshItems, applicantNote: card.applicantNote, titles: freshTitles }), updatedAt: decidedAt }).where(eq(cards.id, cardId));
+      await tx.insert(cardActivity).values({ cardId, userId: user.id, type: "decision", detail: existing ? `Antragsbescheid ersetzt: ${decision === "approved" ? "Antragsannahme" : "Antragsablehnung"} – ${describeCardFile(attachment)} (bisheriger Bescheid ${existing.filename} endgültig gelöscht)` : `Antragsbescheid erzeugt: ${decision === "approved" ? "Antragsannahme" : "Antragsablehnung"} – ${describeCardFile(attachment)}` });
     });
   } catch (error) { await deleteStoredFile(saved.relPath); throw error; }
   if (removedPath) await deleteStoredFile(removedPath);

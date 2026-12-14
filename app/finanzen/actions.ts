@@ -11,13 +11,14 @@ import { and as trashAnd } from "drizzle-orm";
 import { parseAccessLevel } from "@/lib/access-level";
 
 import { revalidatePath } from "next/cache";
-import { and, eq, max } from "drizzle-orm";
+import { and, eq, inArray, max } from "drizzle-orm";
 import { db } from "@/lib/db";
 import { accounts, boardStatuses, financeBoards, financeBoardAccess, financeBoardAccounts, financeBoardExpenseAccounts, financeBoardSources, financePlanItems, groups, userFinanceBoardOrder, users } from "@/lib/db/schema";
 import { requireAdmin, requireUser } from "@/lib/auth";
 import { canAccessBoard, getBoardById } from "@/lib/authz";
 import { getAccessibleFinanceBoards, requireFinanceManage, requireFinanceWrite, resolveSourceBoards } from "@/lib/finance";
 import { parseEuroToCents } from "@/lib/money";
+import { canCarryYearEndReserve, davonSum, davonSumWithinLimit, parseYearEndReserveInput } from "@/lib/finance-plan";
 
 export type State = { error?: string; success?: string };
 
@@ -310,20 +311,22 @@ export async function addPlanItemAction(
   kind: "income" | "expense" = "expense",
 ): Promise<void> {
   await requireFinanceWrite(id);
-  // Unterpunkte erben das Kind (Einnahme/Ausgabe) ihres Oberpunkts.
+  // davon-Positionen erben die Art (Einnahme/Ausgabe) ihres Haushaltstitels und
+  // erhalten nie eine eigene Titelnummer.
   let effectiveKind: "income" | "expense" = kind === "income" ? "income" : "expense";
   if (parentId) {
     const [p] = await db
       .select({
         kind: financePlanItems.kind,
         boardId: financePlanItems.financeBoardId,
+        parentId: financePlanItems.parentId,
       })
       .from(financePlanItems)
       .where(trashAnd(activeRows.financePlanItems, eq(financePlanItems.id, parentId)))
       .limit(1);
-    // Oberpunkt muss zu DIESEM Finanzboard gehören (keine board-übergreifende
-    // Verknüpfung über manipuliertes parentId).
-    if (!p || p.boardId !== id) return;
+    // Haushaltstitel muss zu DIESEM Finanzboard gehören (keine board-übergreifende
+    // Verknüpfung über manipuliertes parentId) und selbst ein Titel sein (eine Ebene).
+    if (!p || p.boardId !== id || p.parentId != null) return;
     effectiveKind = p.kind;
   }
   const [row] = await db
@@ -348,6 +351,32 @@ async function planItemBoardId(itemId: number): Promise<number | null> {
   return it?.fb ?? null;
 }
 
+type PlanTx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+
+/** Summe der davon-Beträge eines Haushaltstitels (innerhalb der Transaktion gelesen). */
+async function planDavonSum(tx: PlanTx, titleId: number): Promise<number | null> {
+  const children = await tx
+    .select({ plannedAmount: financePlanItems.plannedAmount })
+    .from(financePlanItems)
+    .where(trashAnd(activeRows.financePlanItems, eq(financePlanItems.parentId, titleId)));
+  return davonSum(children);
+}
+
+/**
+ * Hält den gespeicherten Ansatz eines Haushaltstitels synchron mit der Summe
+ * seiner davon-Beträge. Ohne davon-Beträge bleibt der zuletzt gespeicherte
+ * Ansatz stehen (er ist dann wieder manuell editierbar).
+ */
+async function syncPlanTitleAmount(tx: PlanTx, titleId: number): Promise<string | null> {
+  const sum = await planDavonSum(tx, titleId);
+  if (sum == null) return null;
+  if (!davonSumWithinLimit(sum)) return "Die Summe der davon-Positionen ist zu groß (max. 20.000.000,00 €).";
+  await tx.update(financePlanItems).set({ plannedAmount: sum }).where(eq(financePlanItems.id, titleId));
+  return null;
+}
+
+class PlanItemError extends Error {}
+
 export async function editPlanItemAction(
   itemId: number,
   _prev: State,
@@ -356,18 +385,47 @@ export async function editPlanItemAction(
   const fbId = await planItemBoardId(itemId);
   if (!fbId) return { error: "Position nicht gefunden." };
   await requireFinanceWrite(fbId);
-  const haushaltstitel = String(formData.get("haushaltstitel") ?? "").slice(0, 60);
   const title = String(formData.get("title") ?? "").slice(0, 200);
   const rawAmount = String(formData.get("plannedAmount") ?? "").trim();
-  const plannedAmount = parseEuroToCents(rawAmount);
-  // Nicht-leere, aber ungültige/zu große Eingabe NICHT still als „leer" speichern.
-  if (rawAmount !== "" && plannedAmount === null) {
-    return { error: "Betrag ungültig oder zu groß (max. 20.000.000,00 €)." };
+  const parsedAmount = parseEuroToCents(rawAmount);
+  const invalidAmount = rawAmount !== "" && parsedAmount === null;
+  try {
+    await db.transaction(async (tx) => {
+      const [item] = await tx
+        .select({ id: financePlanItems.id, parentId: financePlanItems.parentId, fb: financePlanItems.financeBoardId })
+        .from(financePlanItems)
+        .where(trashAnd(activeRows.financePlanItems, eq(financePlanItems.id, itemId)))
+        .limit(1);
+      if (!item || item.fb !== fbId) throw new PlanItemError("Position nicht gefunden.");
+      // Den Haushaltstitel sperren: serialisiert parallele Änderungen seiner
+      // davon-Positionen, damit die gespeicherte Summe stimmt.
+      const titleId = item.parentId ?? item.id;
+      await tx.select({ id: financePlanItems.id }).from(financePlanItems).where(eq(financePlanItems.id, titleId)).for("update");
+      if (item.parentId != null) {
+        // davon-Position: nur Bezeichnung + Betrag. Eine gesendete Titelnummer
+        // wird ignoriert; eine bisherige (Alt-)Nummer bleibt unverändert gespeichert.
+        if (invalidAmount) throw new PlanItemError("Betrag ungültig oder zu groß (max. 20.000.000,00 €).");
+        await tx.update(financePlanItems).set({ title, plannedAmount: parsedAmount }).where(eq(financePlanItems.id, itemId));
+        const error = await syncPlanTitleAmount(tx, titleId);
+        if (error) throw new PlanItemError(error);
+        return;
+      }
+      const haushaltstitel = String(formData.get("haushaltstitel") ?? "").slice(0, 60);
+      const sum = await planDavonSum(tx, item.id);
+      if (sum != null) {
+        // Ansatz = Summe der davon-Beträge; eine manuelle Eingabe wird ignoriert.
+        if (!davonSumWithinLimit(sum)) throw new PlanItemError("Die Summe der davon-Positionen ist zu groß (max. 20.000.000,00 €).");
+        await tx.update(financePlanItems).set({ haushaltstitel, title, plannedAmount: sum }).where(eq(financePlanItems.id, itemId));
+        return;
+      }
+      // Nicht-leere, aber ungültige/zu große Eingabe NICHT still als „leer" speichern.
+      if (invalidAmount) throw new PlanItemError("Betrag ungültig oder zu groß (max. 20.000.000,00 €).");
+      await tx.update(financePlanItems).set({ haushaltstitel, title, plannedAmount: parsedAmount }).where(eq(financePlanItems.id, itemId));
+    });
+  } catch (error) {
+    if (error instanceof PlanItemError) return { error: error.message };
+    throw error;
   }
-  await db
-    .update(financePlanItems)
-    .set({ haushaltstitel, title, plannedAmount })
-    .where(eq(financePlanItems.id, itemId));
   rev(fbId);
   return { success: "Gespeichert." };
 }
@@ -376,7 +434,72 @@ export async function deletePlanItemAction(itemId: number): Promise<void> {
   const fbId = await planItemBoardId(itemId);
   if (!fbId) return;
   await requireFinanceWrite(fbId);
-  await db.delete(financePlanItems).where(eq(financePlanItems.id, itemId));
+  await db.transaction(async (tx) => {
+    const [item] = await tx
+      .select({ parentId: financePlanItems.parentId, fb: financePlanItems.financeBoardId })
+      .from(financePlanItems)
+      .where(eq(financePlanItems.id, itemId))
+      .limit(1);
+    if (!item || item.fb !== fbId) return;
+    if (item.parentId != null) await tx.select({ id: financePlanItems.id }).from(financePlanItems).where(eq(financePlanItems.id, item.parentId)).for("update");
+    await tx.delete(financePlanItems).where(eq(financePlanItems.id, itemId));
+    // Löschen einer davon-Position aktualisiert den Ansatz ihres Haushaltstitels.
+    if (item.parentId != null) await syncPlanTitleAmount(tx, item.parentId);
+  });
+  rev(fbId);
+}
+
+// --- Restbetrag zum Jahresende ------------------------------------------
+
+/**
+ * Legt den Restbetrag zum Jahresende eines Ausgaben-Haushaltstitels fest oder
+ * ändert ihn. `previousItemId` ist der Titel, an dem der Restbetrag bisher hing
+ * (Wechsel des Titels in einer Zeile): Er wird in derselben Transaktion geleert.
+ * Beide Titelzeilen werden gesperrt (aufsteigend, deadlock-frei), damit parallele
+ * Änderungen nicht zwei Zeilen auf denselben Titel legen.
+ */
+export async function saveYearEndReserveAction(
+  fbId: number,
+  previousItemId: number | null,
+  _prev: State,
+  formData: FormData,
+): Promise<State> {
+  await requireFinanceWrite(fbId);
+  const input = parseYearEndReserveInput(formData, previousItemId);
+  if ("error" in input) return { error: input.error };
+  const { itemId, amount, previous } = input;
+  try {
+    await db.transaction(async (tx) => {
+      const ids = [...new Set([itemId, previous].filter((v): v is number => v != null))].sort((a, b) => a - b);
+      const rows = await tx
+        .select({ id: financePlanItems.id, fb: financePlanItems.financeBoardId, parentId: financePlanItems.parentId, kind: financePlanItems.kind, reserve: financePlanItems.yearEndReserve })
+        .from(financePlanItems)
+        .where(inArray(financePlanItems.id, ids))
+        .orderBy(financePlanItems.id)
+        .for("update");
+      const target = rows.find((r) => r.id === itemId);
+      if (!target || target.fb !== fbId || !canCarryYearEndReserve(target)) throw new PlanItemError("Bitte einen Ausgaben-Haushaltstitel auswählen.");
+      if (target.id !== previous && target.reserve != null) throw new PlanItemError("Für diesen Haushaltstitel ist bereits ein Restbetrag festgelegt.");
+      await tx.update(financePlanItems).set({ yearEndReserve: amount }).where(eq(financePlanItems.id, target.id));
+      const old = previous != null && previous !== target.id ? rows.find((r) => r.id === previous) : undefined;
+      if (old && old.fb === fbId) await tx.update(financePlanItems).set({ yearEndReserve: null }).where(eq(financePlanItems.id, old.id));
+    });
+  } catch (error) {
+    if (error instanceof PlanItemError) return { error: error.message };
+    throw error;
+  }
+  rev(fbId);
+  return { success: "Gespeichert." };
+}
+
+/** Entfernt den Restbetrag zum Jahresende eines Haushaltstitels (der Titel bleibt). */
+export async function removeYearEndReserveAction(fbId: number, itemId: number): Promise<void> {
+  await requireFinanceWrite(fbId);
+  if (!Number.isSafeInteger(itemId) || itemId < 1) return;
+  await db
+    .update(financePlanItems)
+    .set({ yearEndReserve: null })
+    .where(and(eq(financePlanItems.id, itemId), eq(financePlanItems.financeBoardId, fbId)));
   rev(fbId);
 }
 

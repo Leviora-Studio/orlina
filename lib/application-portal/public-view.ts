@@ -2,8 +2,8 @@
 // Copyright (C) 2026 Leviora Studio
 
 // Öffentliche Sicht eines Portal-Antrags über den Status-Link (docs/ANTRAGSPORTAL_PLAN.md).
-// Eingereichte Angaben sind immer sichtbar (IBAN gekürzt), genehmigte Beträge und der
-// Antragsbescheid erst nach der Kartensperre. Die öffentliche API bleibt unverändert.
+// Eingereichte Angaben und eingeplante Haushaltstitel je Position sind immer sichtbar
+// (IBAN gekürzt), genehmigte Beträge und der Antragsbescheid erst nach der Kartensperre. Die öffentliche API bleibt unverändert.
 import { and, eq, inArray } from "drizzle-orm";
 import { db } from "@/lib/db";
 import { attachments, boards, cards } from "@/lib/db/schema";
@@ -13,6 +13,7 @@ import { maskIban } from "@/lib/application-portal/model";
 import { amendmentGateTx } from "@/lib/application-portal/submission";
 import { withdrawalGate } from "@/lib/application-portal/withdrawal";
 import { cardVersions, currentVersion, itemTotals, versionItems, versionPayload } from "@/lib/application-portal/versions";
+import { itemPlanTitles } from "@/lib/application-portal/item-plan-db";
 
 export async function portalPublicView(statusToken: string) {
   const cardId = await resolveApplicationCardId(statusToken);
@@ -31,7 +32,10 @@ export async function portalPublicView(statusToken: string) {
   const [decision] = locked ? await db.select({ id: attachments.id, filename: attachments.filename, mime: attachments.mime }).from(attachments).where(and(eq(attachments.cardId, card.id), eq(attachments.kind, "decision"))) : [];
   const amendment = await amendmentGateTx(db, card, board);
   const withdraw = await withdrawalGate(card);
-  const publicItems = items.map((item) => ({ id: item.id, annex: item.annex, label: item.label, productName: item.productName, requestedCents: item.requestedCents, approvedCents: locked ? item.approvedCents : null }));
+  // Eingeplanter Haushaltstitel je Position (Nummer und Bezeichnung, kein Konto): nicht vertraulich,
+  // damit Antragstellende Käufe verschiedener Titel auf getrennten Quittungen abrechnen.
+  const titles = await itemPlanTitles(card.id);
+  const publicItems = items.map((item) => ({ id: item.id, annex: item.annex, label: item.label, productName: item.productName, requestedCents: item.requestedCents, approvedCents: locked ? item.approvedCents : null, budgetTitle: titles.get(item.id)?.label ?? null }));
   return {
     locked,
     version: version.version,

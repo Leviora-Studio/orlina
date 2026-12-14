@@ -3,10 +3,11 @@
 
 import { createHash, randomBytes } from "node:crypto";
 import { deflateRawSync } from "node:zlib";
+import { PDF_COLORS } from "@/lib/pdf-render/document";
 
 // Minimaler, abhängigkeitsfreier XLSX-Writer: mehrere Blätter, Spaltenbreiten,
-// fette Kopfzeile, Euro-Format, sowie hervorgehobene Abschnitts- (gefüllt) und
-// Summenzeilen (fett + Oberlinie). Eigener Code → im Standalone-Build immer
+// fette Kopfzeile im App-Tabellenkopf-Ton, Euro-Format, sowie hervorgehobene
+// Abschnitts- (Papierfläche) und Summenzeilen (fett, Oberlinie, Doppellinie). Eigener Code → im Standalone-Build immer
 // mitgebündelt.
 
 export type XlsxCell = string | number | null;
@@ -64,9 +65,11 @@ function sheetName(name: string, i: number): string {
   return name.replace(/[[\]:*?/\\]/g, " ").slice(0, 31) || `Tabelle${i + 1}`;
 }
 
-// cellXfs-Indizes: 0 default | 1 Kopfzeile (fett, #EDF0F4, Linie unten) | 2 Geld | 3 Abschnitt-Text
-// | 4 Abschnitt-Geld | 5 Summe-Text | 6 Summe-Geld | 7 Oberpunkt-Text
-// | 8 Oberpunkt-Geld. „sub" (Unterpunkt) = normal (Einrückung im Titel).
+// cellXfs-Indizes: 0 default | 1 Kopfzeile (fett, App-Tabellenkopf #F1F0EC,
+// Schrift sekundär, Linie unten) | 2 Geld | 3 Abschnitt-Text | 4 Abschnitt-Geld
+// | 5 Summe-Text | 6 Summe-Geld | 7 Oberpunkt-Text | 8 Oberpunkt-Geld
+// | 9 Datum | 10 Datum+Zeit. „sub" (Unterpunkt) = normal (Einrückung im Titel).
+// Farben = App-Tokens (lib/pdf-render/document.ts, PDF_COLORS).
 function cellStyle(
   isHeader: boolean,
   rowStyle: XlsxRowStyle | undefined,
@@ -150,19 +153,35 @@ function sheetXml(sheet: XlsxSheet, verifier?:PasswordVerifier): string {
   return out.join("");
 }
 
+/** App-Tokens als Excel-ARGB-Werte (ohne „#“), abgeleitet aus PDF_COLORS. */
+const token = (key: keyof typeof PDF_COLORS) => PDF_COLORS[key].slice(1).toUpperCase();
+const XLSX_COLORS = {
+  ink: token("ink"),
+  secondary: token("secondary"),
+  head: token("head"),
+  paper: token("paper"),
+  fill: token("fill"),
+  hairline: token("hairline"),
+  rule: token("rule"),
+  strong: token("strong"),
+};
+/** Vollständiges border-Element (left, right, top, bottom, diagonal in Schemareihenfolge); sonst zeichnen manche Betrachter Standardränder. */
+const xlsxBorder = (bottomHex: string, bottom = `<bottom style="thin"><color rgb="FF${bottomHex}"/></bottom>`, top = "<top/>") => `<border><left/><right/>${top}${bottom}<diagonal/></border>`;
+const solidFill = (hex: string) => `<fill><patternFill patternType="solid"><fgColor rgb="FF${hex}"/><bgColor rgb="FF${hex}"/></patternFill></fill>`;
+
 const STYLES_XML = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
 <numFmts count="3"><numFmt numFmtId="164" formatCode="#,##0.00\\ &quot;€&quot;"/><numFmt numFmtId="165" formatCode="dd.mm.yyyy"/><numFmt numFmtId="166" formatCode="dd.mm.yyyy hh:mm"/></numFmts>
-<fonts count="2"><font><sz val="11"/><name val="Calibri"/></font><font><b/><sz val="11"/><name val="Calibri"/></font></fonts>
-<fills count="5"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFD9E1F2"/><bgColor rgb="FFD9E1F2"/></patternFill></fill><fill><patternFill patternType="solid"><fgColor rgb="FFEDF2FB"/><bgColor rgb="FFEDF2FB"/></patternFill></fill><fill><patternFill patternType="solid"><fgColor rgb="FFEDF0F4"/><bgColor rgb="FFEDF0F4"/></patternFill></fill></fills>
-<borders count="4"><border/><border><top style="thin"><color rgb="FF000000"/></top></border><border><left style="thin"><color rgb="FF9BA6B8"/></left><right style="thin"><color rgb="FF9BA6B8"/></right><top style="thin"><color rgb="FF9BA6B8"/></top></border><border><bottom style="thin"><color rgb="FFC9D0DA"/></bottom></border></borders>
+<fonts count="3"><font><sz val="11"/><color rgb="FF${XLSX_COLORS.ink}"/><name val="Calibri"/></font><font><b/><sz val="11"/><color rgb="FF${XLSX_COLORS.ink}"/><name val="Calibri"/></font><font><b/><sz val="11"/><color rgb="FF${XLSX_COLORS.secondary}"/><name val="Calibri"/></font></fonts>
+<fills count="5"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill>${solidFill(XLSX_COLORS.paper)}${solidFill(XLSX_COLORS.fill)}${solidFill(XLSX_COLORS.head)}</fills>
+<borders count="5"><border><left/><right/><top/><bottom/><diagonal/></border>${xlsxBorder("", `<bottom style="double"><color rgb="FF${XLSX_COLORS.ink}"/></bottom>`, `<top style="thin"><color rgb="FF${XLSX_COLORS.ink}"/></top>`)}${xlsxBorder(XLSX_COLORS.hairline)}${xlsxBorder(XLSX_COLORS.rule)}${xlsxBorder(XLSX_COLORS.strong)}</borders>
 <cellStyleXfs count="1"><xf/></cellStyleXfs>
 <cellXfs count="11">
 <xf/>
-<xf fontId="1" fillId="4" borderId="3" applyFont="1" applyFill="1" applyBorder="1"/>
+<xf fontId="2" fillId="4" borderId="3" applyFont="1" applyFill="1" applyBorder="1"/>
 <xf numFmtId="164" applyNumberFormat="1"/>
-<xf fontId="1" fillId="2" applyFont="1" applyFill="1"/>
-<xf numFmtId="164" fontId="1" fillId="2" applyNumberFormat="1" applyFont="1" applyFill="1"/>
+<xf fontId="1" fillId="2" borderId="4" applyFont="1" applyFill="1" applyBorder="1"/>
+<xf numFmtId="164" fontId="1" fillId="2" borderId="4" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1"/>
 <xf fontId="1" borderId="1" applyFont="1" applyBorder="1"/>
 <xf numFmtId="164" fontId="1" borderId="1" applyNumberFormat="1" applyFont="1" applyBorder="1"/>
 <xf fontId="1" fillId="3" borderId="2" applyFont="1" applyFill="1" applyBorder="1"/>

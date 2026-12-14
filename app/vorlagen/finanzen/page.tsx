@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Leviora Studio
 
+import { LIST_ROW, LIST_ROW_ACTIONS } from "@/components/ui/action-row";
 import { and as trashAnd } from "drizzle-orm";
 import { activeRows } from "@/lib/trash-visibility";
 import Link from "next/link";
@@ -58,9 +59,9 @@ export default async function FinanceTemplatesPage() {
         {rows.map((t) => (
           <div
             key={t.id}
-            className="card flex flex-wrap items-center justify-between gap-2 p-4"
+            className={LIST_ROW}
           >
-            <div>
+            <div className="min-w-0">
               <Link
                 href={`/vorlagen/finanzen/${t.id}`}
                 className="font-medium text-brand-600 hover:underline"
@@ -74,7 +75,7 @@ export default async function FinanceTemplatesPage() {
                 {t.items} Position(en)
               </div>
             </div>
-            <div className="flex items-center gap-2">
+            <div className={LIST_ROW_ACTIONS}>
               <Link
                 href={`/vorlagen/finanzen/${t.id}`}
                 className="btn-secondary"

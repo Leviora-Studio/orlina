@@ -63,16 +63,16 @@ export default async function AdminRegisterPage({ params }: { params: Promise<{ 
           <div className="mt-4 space-y-2">
             {visibleAccess.length === 0 && <p className="text-sm text-muted">Noch keine Freigaben – nur Admins haben Zugriff.</p>}
             {visibleAccess.map((row) => (
-              <div key={row.id} className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-subtle px-3 py-2">
+              <div key={row.id} className="flex flex-col gap-3 rounded-lg border border-subtle px-3 py-2.5 sm:flex-row sm:items-center sm:justify-between">
                 <span className="inline-flex min-w-0 items-center gap-2 break-words text-sm">
                   {row.userId ? <><Avatar username={row.userName ?? "?"} src={row.avatarPath ? `/api/avatar/${row.userId}` : null} size={22} />{row.displayName || row.userName}</> : <><Icon icon={UsersRound} size={14} className="text-muted" />{row.groupName} (Gruppe)</>}
                 </span>
-                <div className="flex flex-wrap items-center gap-2">
-                  <form action={updateAccessAction.bind(null, register.id, row.id)} className="flex flex-wrap items-center gap-2">
-                    <div className="w-56 max-w-full"><Select name="accessLevel" key={`${row.id}-${row.accessLevel}`} ariaLabel={`Zugriff für ${row.userName ?? row.groupName ?? "Freigabe"}`} defaultValue={row.accessLevel} options={ACCESS_LEVEL_OPTIONS} /></div>
-                    <SubmitButton className="btn-secondary">Speichern</SubmitButton>
+                <div className="grid grid-cols-2 gap-2 sm:flex sm:shrink-0 sm:items-center">
+                  <form action={updateAccessAction.bind(null, register.id, row.id)} className="contents">
+                    <div className="col-span-2 min-w-0 sm:w-56"><Select name="accessLevel" key={`${row.id}-${row.accessLevel}`} ariaLabel={`Zugriff für ${row.userName ?? row.groupName ?? "Freigabe"}`} defaultValue={row.accessLevel} options={ACCESS_LEVEL_OPTIONS} /></div>
+                    <SubmitButton className="btn-secondary w-full sm:w-auto">Speichern</SubmitButton>
                   </form>
-                  <form action={removeAccessAction.bind(null, register.id, row.id)}><SubmitButton className="btn-secondary">Entfernen</SubmitButton></form>
+                  <form action={removeAccessAction.bind(null, register.id, row.id)} className="contents"><SubmitButton className="btn-secondary w-full sm:w-auto">Entfernen</SubmitButton></form>
                 </div>
               </div>
             ))}

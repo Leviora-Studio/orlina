@@ -41,102 +41,130 @@ const MAX_IMPORT_BYTES = 300 * 1024 * 1024;
 const MAX_PAGES = 2500;
 
 const REPORT_CSS = `
+  /* Deckblatt */
   .cover{min-height:228mm;display:flex;flex-direction:column}
   .cover .spacer{flex:1 1 0;max-height:70mm}
-  .cover h1{font-size:28pt;line-height:1.15;letter-spacing:-.02em;max-width:150mm}
-  .cover .sub{margin-top:8pt;font-size:14pt;color:${PDF_COLORS.secondary}}
-  .cover .lines{margin-top:26pt;max-width:150mm}
-  .cover .lines p{padding:6pt 0;border-bottom:.5pt solid ${PDF_COLORS.hairline};font-size:10.5pt}
-  .cover .lines p:first-child{border-top:.5pt solid ${PDF_COLORS.hairline}}
-  .cover .lines p.heading{font-weight:600;color:${PDF_COLORS.secondary};font-size:9pt;border-top:0;padding-top:14pt}
+  .cover h1{font-size:28pt;line-height:1.15;letter-spacing:-.025em;max-width:150mm}
+  .cover .sub{margin-top:7pt;font-size:13pt;color:${PDF_COLORS.secondary}}
+  .cover .lines{margin-top:24pt;max-width:150mm;border:.5pt solid ${PDF_COLORS.hairline};border-radius:6pt;overflow:hidden}
+  .cover .lines p{padding:6.5pt 12pt;border-top:.5pt solid ${PDF_COLORS.hairline};font-size:10pt}
+  .cover .lines p:first-child{border-top:0}
+  .cover .lines p.heading{background:${PDF_COLORS.head};border-top-color:${PDF_COLORS.rule};font-size:7pt;padding-top:5.5pt;padding-bottom:5.5pt}
+  .cover .lines p.heading+p{border-top-color:${PDF_COLORS.rule}}
+  .cover .created{margin-top:auto;padding-top:18pt}
+  /* Abschnittsdeckblatt */
   .section{min-height:228mm;display:flex;flex-direction:column}
   .section .spacer{flex:1 1 0;max-height:46mm}
-  .section .no{font-size:9pt;font-weight:500;color:${PDF_COLORS.brand}}
-  .section h1{font-size:22pt;margin-top:4pt;letter-spacing:-.015em}
-  .section .sub{margin-top:6pt;font-size:11pt;color:${PDF_COLORS.secondary}}
-  .section .lines{margin-top:20pt;max-width:160mm}
-  .section .lines p{margin-top:6pt;font-size:10pt;color:${PDF_COLORS.ink}}
-  .section .contents{margin-top:22pt;max-width:160mm}
-  .section .contents .label{font-size:9pt;font-weight:600;color:${PDF_COLORS.secondary};padding-bottom:4pt;border-bottom:.5pt solid ${PDF_COLORS.hairline}}
+  .section h1{font-size:22pt;margin-top:8pt;letter-spacing:-.022em}
+  .section .sub{margin-top:5pt;font-size:11pt;color:${PDF_COLORS.secondary}}
+  .section .lines{margin-top:16pt;max-width:160mm}
+  .section .lines p{margin-top:5pt;font-size:9.5pt;color:${PDF_COLORS.secondary}}
+  .section .contents{margin-top:20pt;max-width:160mm;border:.5pt solid ${PDF_COLORS.hairline};border-radius:6pt;overflow:hidden}
+  .section .contents .eyebrow{padding:5.5pt 12pt;background:${PDF_COLORS.head};border-bottom:.5pt solid ${PDF_COLORS.rule}}
   .section .contents ol{list-style:none;margin:0;padding:0}
-  .section .contents li{padding:4pt 0;border-bottom:.5pt solid ${PDF_COLORS.hairline};font-size:9.5pt;overflow-wrap:anywhere}
-  .section .contents .more{margin-top:5pt;font-size:9pt;color:${PDF_COLORS.secondary}}
-  .facts-page h1{font-size:20pt}
+  .section .contents li{padding:5pt 12pt;border-top:.5pt solid ${PDF_COLORS.hairline};font-size:9.5pt;overflow-wrap:anywhere}
+  .section .contents li:first-child{border-top:0}
+  .section .contents .more{padding:5pt 12pt;border-top:.5pt solid ${PDF_COLORS.hairline};font-size:8.5pt;color:${PDF_COLORS.muted}}
+  /* Fakten-, Hinweis- und Übersichtsseiten */
   .facts-page .sub{margin-top:3pt;color:${PDF_COLORS.secondary}}
-  .facts-page .facts{margin-top:16pt}
-  .facts-page .facts dt{width:auto}
-  .amount{display:inline-grid;margin-top:12pt;padding:10pt 14pt;border:.5pt solid ${PDF_COLORS.rule};background:${PDF_COLORS.fill};border-radius:4pt}
-  .amount .value{font-size:20pt;font-weight:600;font-variant-numeric:tabular-nums;margin-top:1pt}
-  .group{margin-top:12pt;break-inside:avoid}
+  .factcard{margin-top:16pt;padding:1pt 12pt;break-inside:auto;-webkit-box-decoration-break:clone;box-decoration-break:clone}
+  .factcard .facts,.group .facts{border-top:0}
+  .factcard .facts>div:last-child>*,.group .facts>div:last-child>*{border-bottom:0}
+  .amount{display:inline-grid;margin-top:12pt;padding:9pt 12pt;border:.5pt solid ${PDF_COLORS.hairline};background:${PDF_COLORS.paper};border-radius:6pt}
+  .amount .value{font-size:18pt;font-weight:700;letter-spacing:-.02em;font-variant-numeric:tabular-nums;margin-top:2pt}
+  .amount .muted-value{font-size:11pt;font-weight:500;letter-spacing:0;color:${PDF_COLORS.muted};padding-top:5pt}
+  /* Buchungsbeleg */
   .vch{font-size:9.5pt;line-height:1.4;color:${PDF_COLORS.ink}}
   .vch .num{font-variant-numeric:tabular-nums}
   .vch .muted{color:${PDF_COLORS.muted}}
-  .vch-head{display:flex;justify-content:space-between;align-items:flex-end;gap:18pt;padding-bottom:10pt;border-bottom:1.25pt solid ${PDF_COLORS.ink}}
-  .vch-kicker{font-size:7.5pt;font-weight:600;letter-spacing:.12em;text-transform:uppercase;color:${PDF_COLORS.brand}}
-  .vch-id h1{margin-top:3pt;font-size:17pt;line-height:1.2;font-weight:600;letter-spacing:-.01em;overflow-wrap:anywhere}
-  .vch-meta{display:grid;grid-template-columns:auto auto;column-gap:12pt;row-gap:2pt;margin:0;flex-shrink:0}
+  .vch-head{display:flex;justify-content:space-between;align-items:flex-end;gap:18pt;padding-bottom:12pt;border-bottom:.75pt solid ${PDF_COLORS.strong}}
+  .vch-id h1{margin-top:6pt;overflow-wrap:anywhere}
+  .vch-meta{display:grid;grid-template-columns:auto auto;column-gap:10pt;row-gap:3pt;margin:0;flex-shrink:0;align-items:center}
   .vch-meta div{display:contents}
-  .vch-meta dt{font-size:7.5pt;color:${PDF_COLORS.muted};text-align:right;padding-top:1.5pt}
+  .vch-meta dt{font-size:7.5pt;font-weight:500;color:${PDF_COLORS.muted};text-align:right}
   .vch-meta dd{margin:0;font-size:9.5pt;white-space:nowrap}
-  .vch-meta dd.strong{font-size:11pt;font-weight:600}
-  .vch-note{margin-top:10pt;padding:6pt 9pt;border-left:2pt solid ${PDF_COLORS.warning};background:${PDF_COLORS.warningWash};color:${PDF_COLORS.warningInk};font-size:9pt}
-  .vch-strip{display:grid;grid-template-columns:1.25fr 1fr 1fr;margin-top:14pt;border-top:.5pt solid ${PDF_COLORS.rule};border-bottom:.5pt solid ${PDF_COLORS.rule}}
-  .vch-strip>div{display:flex;flex-direction:column;justify-content:flex-end;gap:2pt;padding:8pt 10pt}
+  .vch-meta dd.strong{font-size:11pt;font-weight:700;letter-spacing:-.005em}
+  .vch-note{margin-top:12pt}
+  .vch-strip{display:grid;grid-template-columns:1.25fr 1fr 1fr;margin-top:12pt;border:.5pt solid ${PDF_COLORS.hairline};border-radius:6pt;background:${PDF_COLORS.paper};overflow:hidden;break-inside:avoid}
+  .vch-strip>div{display:flex;flex-direction:column;justify-content:flex-end;gap:2pt;padding:9pt 12pt}
   .vch-strip>div+div{border-left:.5pt solid ${PDF_COLORS.hairline}}
-  .vch-strip>.main{padding-left:0}
-  .vch-strip .l{font-size:7.5pt;color:${PDF_COLORS.muted}}
-  .vch-strip .v{font-size:19pt;line-height:1.15;font-weight:600;font-variant-numeric:tabular-nums;letter-spacing:-.01em}
-  .vch-strip .v2{font-size:11pt;font-weight:500;overflow-wrap:anywhere}
-  .vch-sec{margin-top:15pt;break-inside:avoid}
-  .vch-sec h2{display:flex;align-items:center;gap:6pt;font-size:7.5pt;font-weight:600;letter-spacing:.1em;text-transform:uppercase;color:${PDF_COLORS.secondary};padding-bottom:4pt;border-bottom:.5pt solid ${PDF_COLORS.rule}}
-  .vch-sec h2 .count{font-weight:500;letter-spacing:0;color:${PDF_COLORS.muted}}
-  .vch-grid{display:grid;grid-template-columns:1fr 1fr;column-gap:18pt;margin:0}
-  .vch-grid .vf{padding:5pt 0;border-bottom:.5pt solid ${PDF_COLORS.hairline}}
+  .vch-strip .l{font-size:7.5pt;font-weight:500;color:${PDF_COLORS.muted}}
+  .vch-strip .v{font-size:18pt;line-height:1.15;font-weight:700;font-variant-numeric:tabular-nums;letter-spacing:-.02em}
+  .vch-strip .v2{font-size:11pt;font-weight:600;overflow-wrap:anywhere}
+  .vch-sec{margin-top:10pt;border:.5pt solid ${PDF_COLORS.hairline};border-radius:6pt;overflow:hidden;break-inside:avoid}
+  .vch-sec h2{display:flex;align-items:center;gap:6pt;font-size:10pt;font-weight:700;letter-spacing:-.005em;padding:7pt 12pt 6pt;border-bottom:.5pt solid ${PDF_COLORS.hairline}}
+  .vch-grid{display:grid;grid-template-columns:1fr 1fr;margin:0;padding:0 12pt}
+  .vch-grid .vf{padding:5pt 12pt 5pt 0;border-bottom:.5pt solid ${PDF_COLORS.hairline}}
+  .vch-grid .vf:last-child{border-bottom:0}
   .vch-grid .vf.wide{grid-column:1 / -1}
-  .vch-grid dt{font-size:7.5pt;color:${PDF_COLORS.muted}}
+  .vch-grid dt{font-size:7.5pt;font-weight:500;color:${PDF_COLORS.muted}}
   .vch-grid dd{margin:1pt 0 0;overflow-wrap:anywhere}
   .vch-steps{width:100%;border-collapse:collapse;font-size:9pt}
   .vch-steps th,.vch-steps td{text-align:left;padding:4.5pt 8pt 4.5pt 0;border-bottom:.5pt solid ${PDF_COLORS.hairline};vertical-align:top}
-  .vch-steps thead th{font-size:7.5pt;font-weight:500;color:${PDF_COLORS.muted};padding-top:5pt}
-  .vch-steps tbody th{font-weight:500;width:34%}
+  .vch-steps th:first-child{padding-left:12pt}
+  .vch-steps thead th{background:${PDF_COLORS.head};font-size:7.5pt;font-weight:500;color:${PDF_COLORS.secondary};border-bottom-color:${PDF_COLORS.rule}}
+  .vch-steps tbody tr:last-child>*{border-bottom:0}
+  .vch-steps tbody th{font-weight:600;width:34%}
   .vch-steps td.num{white-space:nowrap;width:26%}
-  .vch-docs{margin:5pt 0 0;padding-left:15pt;columns:2;column-gap:22pt;font-size:8.5pt}
+  .vch-docs{margin:0;padding:6pt 12pt 8pt 27pt;columns:2;column-gap:22pt;font-size:8.5pt}
   .vch-docs li{padding:1.5pt 0;break-inside:avoid;overflow-wrap:anywhere}
-  .vch-empty{margin-top:5pt}
-  .application .kicker{font-size:9pt;font-weight:500;color:${PDF_COLORS.brand};text-transform:uppercase;letter-spacing:.06em}
-  .application h1{margin-top:2pt;overflow-wrap:anywhere}
+  .vch-docs li::marker{color:${PDF_COLORS.muted}}
+  .vch-empty{padding:6pt 12pt 8pt}
+  /* Antragsübersicht */
+  .app-head{display:flex;justify-content:space-between;align-items:flex-start;gap:18pt;padding-bottom:12pt;border-bottom:.75pt solid ${PDF_COLORS.strong}}
+  .application h1{margin-top:6pt;overflow-wrap:anywhere}
+  .app-head .number{flex-shrink:0;margin-top:1pt;padding:3pt 9pt;border:.5pt solid ${PDF_COLORS.rule};border-radius:99pt;background:${PDF_COLORS.paper};font-size:9.5pt;font-weight:600;font-variant-numeric:tabular-nums;white-space:nowrap}
   .amounts{display:flex;flex-wrap:wrap;gap:8pt;margin-top:12pt}
   .amounts .amount{margin-top:0;min-width:58mm}
-  .amount .muted-value{font-size:12pt;font-weight:500;color:${PDF_COLORS.secondary}}
-  .application ol{margin:6pt 0 0;padding-left:14pt}
-  .application li{padding:2pt 0;overflow-wrap:anywhere}
-  .group h2{font-size:10.5pt;padding-bottom:3pt;border-bottom:.75pt solid ${PDF_COLORS.brand};margin-bottom:0}
-  .group ul{margin:6pt 0 0;padding-left:12pt}
-  .group li{margin-top:2pt}
-  .facts-page .group .facts{margin-top:0;border-top:0}
-  .chart h1{font-size:18pt}
+  .group{margin-top:10pt;border:.5pt solid ${PDF_COLORS.hairline};border-radius:6pt;overflow:hidden;break-inside:avoid}
+  .group h2{font-size:10pt;letter-spacing:-.005em;padding:7pt 12pt 6pt;border-bottom:.5pt solid ${PDF_COLORS.hairline}}
+  .group .facts{padding:0 12pt}
+  .group .facts dt{padding-left:0}
+  .group>p{padding:6pt 12pt 8pt}
+  .group ul,.group ol{margin:0;padding:6pt 12pt 8pt 27pt}
+  .group li{padding:1.5pt 0;overflow-wrap:anywhere}
+  .group li::marker{color:${PDF_COLORS.muted}}
+  /* Diagramme */
   .chart .sub{margin-top:3pt;color:${PDF_COLORS.secondary};max-width:160mm}
-  .chart .bars{margin-top:18pt}
-  .chart .legend{margin-top:16pt;display:flex;gap:16pt;font-size:7.5pt;color:${PDF_COLORS.muted}}
-  .chart .legend i{display:inline-block;width:10pt;height:6pt;margin-right:4pt;vertical-align:middle}
+  .chart .plot{margin-top:16pt;padding:14pt 14pt 12pt;border:.5pt solid ${PDF_COLORS.hairline};border-radius:6pt}
+  .chart .bars .track{height:8pt;background:${PDF_COLORS.sunken};border-radius:99pt}
+  .chart .bars .fill{border-radius:99pt}
+  .chart .bars .marker{border-left-color:${PDF_COLORS.ink}}
+  .chart .legend{margin-top:12pt;padding-top:9pt;border-top:.5pt solid ${PDF_COLORS.hairline};display:flex;gap:16pt;font-size:7.5pt;color:${PDF_COLORS.muted}}
+  .chart .legend i{display:inline-block;width:10pt;height:6pt;margin-right:4pt;vertical-align:middle;border-radius:99pt}
+  .chart .legend i.mark{width:0;height:9pt;border-radius:0;border-left:.75pt dashed ${PDF_COLORS.ink}}
+  /* Bilder */
   .image-page{text-align:center}
-  .image-page img{max-width:100%;max-height:220mm;object-fit:contain;box-shadow:0 0 0 .5pt ${PDF_COLORS.rule}}
+  .image-page img{max-width:100%;max-height:220mm;object-fit:contain;border-radius:4pt;box-shadow:0 0 0 .5pt ${PDF_COLORS.rule}}
   .image-page p{margin-top:8pt;font-size:8pt;color:${PDF_COLORS.muted}}
-  .toc h1{font-size:20pt;margin-bottom:14pt}
-  .toc ol{list-style:none;padding:0;margin:0}
+  /* Inhaltsverzeichnis */
+  .toc h1{margin-bottom:14pt}
+  .toc ol{list-style:none;padding:3pt 12pt;margin:0;border:.5pt solid ${PDF_COLORS.hairline};border-radius:6pt}
   .toc li{display:flex;align-items:baseline;gap:6pt;padding:3.5pt 0;font-size:10pt;break-inside:avoid}
-  .toc li.l0{font-weight:600;padding-top:9pt}
-  .toc li.l1{padding-left:6mm}
-  .toc li.l2{padding-left:12mm;font-size:9pt;color:${PDF_COLORS.secondary}}
+  .toc li.l0{font-weight:600;padding-top:7pt;margin-top:3pt;border-top:.5pt solid ${PDF_COLORS.hairline}}
+  .toc li.l0:first-child{border-top:0;margin-top:0;padding-top:5pt}
+  .toc li.l1{padding-left:6mm;color:${PDF_COLORS.secondary}}
+  .toc li.l2{padding-left:12mm;font-size:9pt;color:${PDF_COLORS.muted}}
   .toc .title{flex:0 1 auto;overflow:hidden}
-  .toc .dots{flex:1 1 auto;border-bottom:.75pt dotted ${PDF_COLORS.rule};transform:translateY(-3pt);min-width:12pt}
+  .toc .dots{flex:1 1 auto;border-bottom:.75pt dotted ${PDF_COLORS.strong};transform:translateY(-3pt);min-width:12pt}
   .toc .page{flex:0 0 auto;font-variant-numeric:tabular-nums}
 `;
 
 const MONO_LABELS = new Set(["IBAN", "Antragsnummer", "Antrag / Geschäftsbedarf", "Buchungsnummer"]);
 
+const DECISION_TONES: [string, string][] = [["Angenommen", "success"], ["Abgelehnt", "danger"], ["Zurückgezogen", ""], ["Noch nicht entschieden", ""]];
+
+/** Entscheidung als Status-Chip (wie in der App); der Text bleibt unverändert. */
+function factValue(label: string, value: string): string {
+  const text = value || "—";
+  if (label !== "Entscheidung") return escLines(text);
+  const tone = DECISION_TONES.find(([status]) => text.startsWith(status));
+  if (!tone) return escLines(text);
+  return `<span class="chip${tone[1] ? ` ${tone[1]}` : ""}">${esc(tone[0])}</span>${escLines(text.slice(tone[0].length))}`;
+}
+
 function factsGrid(rows: [string, string][]): string {
-  return `<dl class="facts">${rows.map(([label, value]) => `<div><dt>${esc(label)}</dt><dd${MONO_LABELS.has(label) ? ' class="mono"' : ""}>${escLines(value || "—")}</dd></div>`).join("")}</dl>`;
+  return `<dl class="facts">${rows.map(([label, value]) => `<div><dt>${esc(label)}</dt><dd${MONO_LABELS.has(label) ? ' class="mono"' : ""}>${factValue(label, value)}</dd></div>`).join("")}</dl>`;
 }
 
 const MAX_COVER_CONTENTS = 14;
@@ -160,15 +188,15 @@ function contentsHtml(contents: string[]): string {
   if (!contents.length) return "";
   const shown = contents.slice(0, MAX_COVER_CONTENTS);
   const rest = contents.length - shown.length;
-  return `<div class="contents"><p class="label">Enthält ${contents.length === 1 ? "1 Eintrag" : `${contents.length} Einträge`}</p><ol>${shown.map((title) => `<li>${esc(title)}</li>`).join("")}</ol>${rest > 0 ? `<p class="more">… und ${rest} weitere</p>` : ""}</div>`;
+  return `<div class="contents"><p class="eyebrow">Enthält ${contents.length === 1 ? "1 Eintrag" : `${contents.length} Einträge`}</p><ol>${shown.map((title) => `<li>${esc(title)}</li>`).join("")}</ol>${rest > 0 ? `<p class="more">… und ${rest} weitere</p>` : ""}</div>`;
 }
 
 function coverHtml(op: Extract<Op, { type: "cover" }>, first: boolean, sectionNo: number, contents: string[] = []): string {
-  const lines = op.lines.map((line) => (line === "Inhaltsübersicht" ? `<p class="heading">${esc(line)}</p>` : `<p>${escLines(line)}</p>`)).join("");
+  const lines = op.lines.map((line) => (line === "Inhaltsübersicht" ? `<p class="heading eyebrow">${esc(line)}</p>` : `<p>${escLines(line)}</p>`)).join("");
   if (first) {
-    return `<div class="cover"><div class="spacer"></div><h1>${esc(op.title)}</h1><p class="sub">${esc(op.subtitle)}</p>${lines ? `<div class="lines">${lines}</div>` : ""}<p class="small muted" style="margin-top:auto;padding-top:18pt">Erstellt am ${esc(formatDateTimeDe())}</p></div>`;
+    return `<div class="cover"><div class="spacer"></div><h1>${esc(op.title)}</h1><p class="sub">${esc(op.subtitle)}</p>${lines ? `<div class="lines">${lines}</div>` : ""}<p class="small muted created">Erstellt am ${esc(formatDateTimeDe())}</p></div>`;
   }
-  return `<div class="section"><div class="spacer"></div><div class="no">Abschnitt ${sectionNo}</div><h1>${esc(op.title)}</h1><p class="sub">${esc(op.subtitle)}</p>${lines ? `<div class="lines">${lines}</div>` : ""}${contentsHtml(contents)}</div>`;
+  return `<div class="section"><div class="spacer"></div><div><span class="chip info">Abschnitt ${sectionNo}</span></div><h1>${esc(op.title)}</h1><p class="sub">${esc(op.subtitle)}</p>${lines ? `<div class="lines">${lines}</div>` : ""}${contentsHtml(contents)}</div>`;
 }
 
 const APPLICATION_AMOUNTS = ["Beantragter Betrag", "Genehmigter / eingeplanter Betrag"];
@@ -186,12 +214,12 @@ function applicationHtml(op: Extract<Op, { type: "facts" }>): string {
   const rest = op.facts.filter(([label]) => !used.has(label));
   const files = (map.get("Unterlagen") ?? "").split(";").map((file) => file.trim()).filter(Boolean);
   const noFiles = !files.length || map.get("Unterlagen") === "Keine freigegebenen Antragsunterlagen vorhanden";
-  return `<div class="facts-page voucher application">
-    <div class="voucher-head"><div><p class="kicker">Antrag</p><h1>${esc(title)}</h1><p class="sub">${esc(op.subtitle)}</p></div>${number ? `<div class="number">${esc(number)}</div>` : ""}</div>
+  return `<div class="facts-page application">
+    <div class="app-head"><div><span class="chip info">Antrag</span><h1>${esc(title)}</h1><p class="sub">${esc(op.subtitle)}</p></div>${number ? `<div class="number">${esc(number)}</div>` : ""}</div>
     ${amounts ? `<div class="amounts">${amounts}</div>` : ""}
     ${rest.length ? `<section class="group"><h2>Angaben</h2>${factsGrid(rest)}</section>` : ""}
-    ${map.has("Haushaltstitel") ? `<section class="group"><h2>Haushaltstitel</h2>${titles.length > 1 ? `<ul>${titles.map((entry) => `<li>${esc(entry)}</li>`).join("")}</ul>` : `<p style="margin-top:6pt">${esc(titles[0] ?? "—")}</p>`}</section>` : ""}
-    ${map.has("Unterlagen") ? `<section class="group"><h2>Unterlagen in diesem Export</h2>${noFiles ? `<p style="margin-top:6pt" class="muted">${esc(map.get("Unterlagen"))}</p>` : `<ol>${files.map((file) => `<li>${esc(file)}</li>`).join("")}</ol>`}</section>` : ""}
+    ${map.has("Haushaltstitel") ? `<section class="group"><h2>Haushaltstitel</h2>${titles.length > 1 ? `<ul>${titles.map((entry) => `<li>${esc(entry)}</li>`).join("")}</ul>` : `<p>${esc(titles[0] ?? "—")}</p>`}</section>` : ""}
+    ${map.has("Unterlagen") ? `<section class="group"><h2>Unterlagen in diesem Export</h2>${noFiles ? `<p class="muted">${esc(map.get("Unterlagen"))}</p>` : `<ol>${files.map((file) => `<li>${esc(file)}</li>`).join("")}</ol>`}</section>` : ""}
   </div>`;
 }
 
@@ -234,16 +262,16 @@ function voucherHtml(op: Extract<Op, { type: "facts" }>): string {
     `<div class="vf${wide ? " wide" : ""}"><dt>${esc(label)}</dt><dd${numeric ? ' class="num"' : ""}>${escLines(content)}</dd></div>`;
   return `<article class="vch">
     <header class="vch-head">
-      <div class="vch-id"><p class="vch-kicker">Buchungsbeleg</p><h1>${esc(op.subtitle)}</h1></div>
+      <div class="vch-id"><span class="chip info">Buchungsbeleg</span><h1>${esc(op.subtitle)}</h1></div>
       <dl class="vch-meta">
         <div><dt>Beleg-Nr.</dt><dd class="num strong">${esc(number)}</dd></div>
         <div><dt>Buchungstag</dt><dd class="num">${esc(value("Buchungstag"))}</dd></div>
-        <div><dt>Buchungsstand</dt><dd>${esc(stateShort)}</dd></div>
+        <div><dt>Buchungsstand</dt><dd><span class="chip${correction ? " warning" : ""}">${esc(stateShort)}</span></dd></div>
       </dl>
     </header>
-    ${correction ? `<p class="vch-note"><strong>Korrekturbuchung.</strong> ${esc(stateShort)}${reason ? ` · Begründung: ${esc(reason)}` : ""}</p>` : ""}
+    ${correction ? `<p class="callout warning vch-note"><strong>Korrekturbuchung.</strong> ${esc(stateShort)}${reason ? ` · Begründung: ${esc(reason)}` : ""}</p>` : ""}
     <section class="vch-strip">
-      <div class="main"><span class="l">Auszahlungsbetrag</span><span class="v">${esc(value("Betrag"))}</span></div>
+      <div><span class="l">Auszahlungsbetrag</span><span class="v">${esc(value("Betrag"))}</span></div>
       <div><span class="l">Haushaltstitel</span><span class="v2 num">${esc(value("Haushaltstitel"))}</span></div>
       <div><span class="l">Antrag / Geschäftsbedarf</span><span class="v2 num">${esc(value("Antrag / Geschäftsbedarf"))}</span></div>
     </section>
@@ -268,7 +296,7 @@ function voucherHtml(op: Extract<Op, { type: "facts" }>): string {
       </table>
     </section>
     <section class="vch-sec">
-      <h2>Unterlagen${noFiles ? "" : ` <span class="count">${files.length}</span>`}</h2>
+      <h2>Unterlagen${noFiles ? "" : ` <span class="chip">${files.length}</span>`}</h2>
       ${noFiles ? `<p class="muted vch-empty">${esc(map.get("Unterlagen") || "Keine Unterlagen")}</p>` : `<ol class="vch-docs">${files.map((file) => `<li>${esc(file)}</li>`).join("")}</ol>`}
     </section>
   </article>`;
@@ -278,7 +306,7 @@ function factsHtml(op: Extract<Op, { type: "facts" }>): string {
   if (op.facts.some(([label]) => label === "Antragsnummer") && op.facts.some(([label]) => label === APPLICATION_AMOUNTS[1])) return applicationHtml(op);
   const voucher = /^Buchungsbeleg\b/.test(op.title);
   if (!voucher) {
-    return `<div class="facts-page"><h1>${esc(op.title)}</h1><p class="sub">${esc(op.subtitle)}</p>${factsGrid(op.facts)}</div>`;
+    return `<div class="facts-page"><h1>${esc(op.title)}</h1><p class="sub">${esc(op.subtitle)}</p><div class="card factcard">${factsGrid(op.facts)}</div></div>`;
   }
   return voucherHtml(op);
 }
@@ -291,7 +319,7 @@ function chartHtml(op: Extract<Op, { type: "chart" }>): string {
     const width = Math.max(0, (row.value / max) * 100);
     return `<div class="lbl">${esc(row.label)}</div><div class="track"><span class="fill${over ? " over" : ""}" style="width:${width.toFixed(2)}%"></span>${markerPct != null ? `<span class="marker" style="left:${markerPct.toFixed(2)}%"></span>` : ""}</div><div class="val${over ? " over" : ""}">${esc(row.display)}</div>`;
   }).join("");
-  return `<div class="chart"><h1>${esc(op.title)}</h1><p class="sub">${esc(op.subtitle)}</p><div class="bars">${rows}</div><div class="legend"><span><i style="background:${PDF_COLORS.brand}"></i>Wert</span>${op.marker != null ? `<span><i style="background:${PDF_COLORS.danger}"></i>über der Markierung</span><span><i style="border-left:.75pt dashed ${PDF_COLORS.secondary};width:1pt"></i>Markierung (Zeitanteil)</span>` : ""}</div></div>`;
+  return `<div class="chart"><h1>${esc(op.title)}</h1><p class="sub">${esc(op.subtitle)}</p><div class="plot"><div class="bars">${rows}</div><div class="legend"><span><i style="background:${PDF_COLORS.brand}"></i>Wert</span>${op.marker != null ? `<span><i style="background:${PDF_COLORS.danger}"></i>über der Markierung</span><span><i class="mark"></i>Markierung (Zeitanteil)</span>` : ""}</div></div></div>`;
 }
 
 export class ReportPdf {

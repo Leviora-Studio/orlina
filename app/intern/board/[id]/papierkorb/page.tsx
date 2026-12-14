@@ -6,6 +6,9 @@ import { requireBoardAccess, canEditBoard } from "@/lib/authz";
 import { boardCardTrash } from "@/lib/card-trash";
 import { boardAttachmentTrash } from "@/lib/attachment-trash";
 import { ConfirmButton } from "@/components/ConfirmButton";
+import { DeletedFileAuditGroups } from "@/components/FileAuditList";
+import { deletedCardsFileAuditView } from "@/lib/file-audit";
+import { getVisibleFieldKeys } from "@/lib/board-fields";
 import { FilterableList } from "@/components/FilterableList";
 import { formatDateTime } from "@/lib/dates";
 import { restoreCardAction,purgeCardAction,restoreFileAction, purgeFileAction } from "./actions";
@@ -15,6 +18,7 @@ export default async function BoardTrashPage({ params }: { params: Promise<{ id:
   const writable = await canEditBoard(user, board);
   const rows = await boardAttachmentTrash(user, boardId);
   const cardRows=await boardCardTrash(user,boardId);
+  const deletedCardLogs=await deletedCardsFileAuditView(boardId,await getVisibleFieldKeys(boardId));
   return <div className="mx-auto max-w-5xl space-y-5">
     <div className="space-y-2"><BackLink href={`/intern/board/${boardId}`}>{board.name}</BackLink>
       <h1 className="text-2xl font-bold text-primary">Papierkorb <span className="text-slate-500">({rows.length+cardRows.length})</span></h1>
@@ -22,7 +26,7 @@ export default async function BoardTrashPage({ params }: { params: Promise<{ id:
       {!writable && <p className="text-sm text-slate-600">Du hast Leserechte. Zum Wiederherstellen oder endgültigen Löschen ist Schreibzugriff erforderlich.</p>}
     </div>
     <h2 className="text-lg font-semibold">Gelöschte Karten ({cardRows.length})</h2>
-    <FilterableList placeholder="Karte suchen …" emptyText="Keine gelöschten Karten." items={cardRows.map(row=>({key:row.id,search:`${row.title} ${row.number??""}`,element:<section className="card space-y-4 p-5"><h3 className="break-words font-semibold">{row.number?`${row.number} · `:""}{row.title||"Unbenannte Karte"}</h3><dl className="grid gap-3 text-sm sm:grid-cols-3"><div><dt className="text-slate-500">Gelöscht von</dt><dd>{row.deletedBy}</dd></div><div><dt className="text-slate-500">Im Papierkorb seit</dt><dd>{formatDateTime(row.deletedAt)}</dd></div><div><dt className="text-slate-500">Wiederherstellbar bis</dt><dd>{formatDateTime(row.expiresAt)}</dd></div></dl>{row.lastError&&<p role="alert" className="text-sm text-amber-800">{row.lastError}</p>}{row.state==="purging"?<p className="text-sm text-slate-600">Die Karte ist endgültig gelöscht. Ausstehende Dateien werden noch bereinigt.</p>:row.expiresAt<=new Date()?<p className="text-sm text-slate-600">Die Aufbewahrungsfrist ist abgelaufen.</p>:null}{writable&&<div className="flex flex-wrap gap-3">{row.restorable&&<ConfirmButton action={restoreCardAction.bind(null,boardId,row.id)} label="Wiederherstellen" className="btn-secondary" title="Karte wiederherstellen" message="Die Karte wird mit ihren ursprünglichen Inhalten und Anhängen in diesem Board wiederhergestellt." confirmLabel="Wiederherstellen" requireTyped="WIEDERHERSTELLEN"/>}<ConfirmButton action={purgeCardAction.bind(null,boardId,row.id)} label="Endgültig löschen" className="btn-danger" title="Karte endgültig löschen" message="Die Karte mit ihren Inhalten und Anhängen wird endgültig entfernt. Eigenständige Kassenbuchkopien und Nextcloud-Archive bleiben erhalten." confirmLabel="Endgültig löschen" confirmClassName="btn-danger" requireTyped="ENDGÜLTIG"/></div>}</section>}))}/>
+    <FilterableList placeholder="Karte suchen …" emptyText="Keine gelöschten Karten." items={cardRows.map(row=>({key:row.id,search:`${row.title} ${row.number??""}`,element:<section className="card space-y-4 p-5"><h3 className="break-words font-semibold">{row.number?`${row.number} · `:""}{row.title||"Unbenannte Karte"}</h3><dl className="grid gap-3 text-sm sm:grid-cols-3"><div><dt className="text-slate-500">Gelöscht von</dt><dd>{row.deletedBy}</dd></div><div><dt className="text-slate-500">Im Papierkorb seit</dt><dd>{formatDateTime(row.deletedAt)}</dd></div><div><dt className="text-slate-500">Wiederherstellbar bis</dt><dd>{formatDateTime(row.expiresAt)}</dd></div></dl>{row.lastError&&<p role="alert" className="text-sm text-amber-800">{row.lastError}</p>}{row.state==="purging"?<p className="text-sm text-slate-600">Die Karte ist endgültig gelöscht. Ausstehende Dateien werden noch bereinigt.</p>:row.expiresAt<=new Date()?<p className="text-sm text-slate-600">Die Aufbewahrungsfrist ist abgelaufen.</p>:null}{writable&&<div className="flex flex-wrap gap-3">{row.restorable&&<ConfirmButton action={restoreCardAction.bind(null,boardId,row.id)} label="Wiederherstellen" className="btn-secondary" title="Karte wiederherstellen" message="Die Karte wird mit ihren ursprünglichen Inhalten und Anhängen in diesem Board wiederhergestellt." confirmLabel="Wiederherstellen" requireTyped="WIEDERHERSTELLEN"/>}<ConfirmButton action={purgeCardAction.bind(null,boardId,row.id)} label="Endgültig löschen" className="btn-danger" title="Karte endgültig löschen" message="Die Karte mit ihren Inhalten und Anhängen wird endgültig entfernt. Ihr Dateiprotokoll bleibt unveränderlich erhalten. Eigenständige Kassenbuchkopien und Nextcloud-Archive bleiben erhalten." confirmLabel="Endgültig löschen" confirmClassName="btn-danger" requireTyped="ENDGÜLTIG"/></div>}</section>}))}/>
     <h2 className="text-lg font-semibold">Dateien ({rows.length})</h2>
     <FilterableList placeholder="Dateiname oder Karte suchen …" emptyText={rows.length ? "Keine passenden Dateien." : "Der Datei-Papierkorb ist leer."} items={rows.map(row => ({ key: row.id, search: `${row.filename} ${row.cardTitle} ${row.cardNumber ?? ""}`, element:
       <section className="card space-y-4 p-5">
@@ -41,5 +45,8 @@ export default async function BoardTrashPage({ params }: { params: Promise<{ id:
         </div>}
       </section>
     }))} />
+    <h2 className="text-lg font-semibold">Dateiprotokoll endgültig gelöschter Karten ({deletedCardLogs.length})</h2>
+    <p className="text-sm leading-relaxed text-slate-600">Das Dateiprotokoll ist unveränderlich: Auch nach dem endgültigen Löschen einer Karte bleibt nachvollziehbar, wer wann welche Datei hochgeladen, ersetzt oder gelöscht hat. Es endet erst mit dem endgültigen Löschen des ganzen Boards.</p>
+    <DeletedFileAuditGroups groups={deletedCardLogs} emptyText="Keine endgültig gelöschten Karten mit Dateiprotokoll." />
   </div>;
 }

@@ -6,6 +6,8 @@
 import { bookedFinalStatusError } from "@/lib/card-final-status";
 import { moveToTrash, TrashError } from "@/lib/trash";
 import { stageAttachmentTrash } from "@/lib/attachment-trash";
+import { cardFileFields, knownFileSha, logFileEvent, prehashStoredFiles, userActor } from "@/lib/file-audit";
+import { describeCardFile } from "@/lib/file-audit-display";
 import { activeRows } from "@/lib/trash-visibility";
 import { and as trashAnd } from "drizzle-orm";
 import { effectiveDoneStatusId } from "@/lib/board-trigger-policy";
@@ -477,6 +479,11 @@ export async function uploadAttachmentAction(
       CARD_ATTACHMENT_FIELD[kind] as keyof typeof CARD_FIELD_LABELS
     ];
 
+  // Prüfsummen der zu ersetzenden Datei außerhalb der Kartensperre ermitteln.
+  const hashes = kind === "other" ? undefined : await prehashStoredFiles((await db
+    .select({ id: attachments.id, path: attachments.path })
+    .from(attachments)
+    .where(trashAnd(activeRows.attachments, and(eq(attachments.cardId, card.id), eq(attachments.kind, kind))))).map((ex) => ({ fileTable: "attachments" as const, fileId: ex.id, path: ex.path })));
   // Replaced slot files share the same 30-day recycle bin as manual deletions.
   try {
     await db.transaction(async (tx) => {
@@ -489,6 +496,7 @@ export async function uploadAttachmentAction(
         .where(trashAnd(activeRows.cards, eq(cards.id, card.id)))
         .for("update");
       let folderId: number | null = null;
+      const replaced: Record<string, unknown>[] = [];
       if (kind !== "other") {
         const existing = await tx
           .select()
@@ -496,10 +504,13 @@ export async function uploadAttachmentAction(
           .where(trashAnd(activeRows.attachments, and(eq(attachments.cardId, card.id), eq(attachments.kind, kind))));
         for (const ex of existing) {
           folderId = ex.folderId;
-          await stageAttachmentTrash(tx, card.id, ex.id, user.id);
+          const before = { fileId: ex.id, filename: ex.filename, size: ex.size, mime: ex.mime, sha256: await knownFileSha(tx, "attachments", ex.id, ex.path, hashes) };
+          // Das ersetzte Original bleibt 30 Tage im Datei-Papierkorb; protokolliert wird EIN „replace"-Ereignis.
+          const trashEntryId = await stageAttachmentTrash(tx, card.id, ex.id, user.id, { audit: false });
+          replaced.push({ ...before, trashEntryId });
         }
       }
-      await tx.insert(attachments).values({
+      const [inserted] = await tx.insert(attachments).values({
         cardId: card.id,
         kind,
         filename: saved.filename,
@@ -508,14 +519,16 @@ export async function uploadAttachmentAction(
         mime: saved.mime,
         size: saved.size,
         uploadedBy: user.id,
-      });
+      }).returning();
       await tx.update(cards).set({ updatedAt: new Date() }).where(eq(cards.id, card.id));
       await tx.insert(cardActivity).values({
         cardId: card.id,
         userId: user.id,
         type: "attachment_added",
-        detail: `Datei hinzugefügt: ${saved.filename} (${label})`,
+        detail: `${replaced.length ? "Datei ersetzt" : "Datei hinzugefügt"}: ${describeCardFile(inserted)}${replaced.length ? ` (vorher: ${replaced.map((r) => r.filename).join(", ")})` : ""}`,
       });
+      await logFileEvent(tx, { ...cardFileFields(inserted), action: replaced.length ? "replace" : "upload", actor: userActor(user.id), boardId: board.id, sha256: saved.sha256,
+        details: { source: "web", area: label, ...(replaced.length ? { before: replaced.length === 1 ? replaced[0] : replaced } : {}) } });
     });
   } catch (e) {
     // Transaktion gescheitert → frisch geschriebene Datei wieder entfernen.
@@ -553,7 +566,8 @@ export async function deleteAttachmentAction(
   if (!att) return;
   const visible = await visibleFields(board.id);
   if (!isCardAttachmentVisible(att, visible)) return;
-  await db.transaction(async tx => { await stageAttachmentTrash(tx, card.id, att.id, user.id); });
+  const hashes = await prehashStoredFiles([{ fileTable: "attachments", fileId: att.id, path: att.path }]);
+  await db.transaction(async tx => { await stageAttachmentTrash(tx, card.id, att.id, user.id, { details: { source: "web" }, hashes }); });
   revalidatePath(`/intern/board/${board.id}/papierkorb`);
   revalidatePath(`/intern/card/${card.id}`);
 }

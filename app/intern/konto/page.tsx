@@ -101,12 +101,12 @@ export default async function KontoPage() {
           Gremien-Konto verwaltet. Änderungen werden beim nächsten Login
           übernommen.
         </p>
-        <div className="flex flex-wrap items-center gap-3">
+        <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
           <a
             href={ssoAccountUrl}
             target="_blank"
             rel="noopener"
-            className="btn-secondary"
+            className="btn-secondary max-sm:w-full"
           >
             Gremien-Konto öffnen
           </a>

@@ -21,7 +21,7 @@ export default async function DraftPage({ params, searchParams }: { params: Prom
   try { state = await draftState(token); }
   catch (error) {
     if (!(error instanceof DraftError)) throw error;
-    return <main className="mx-auto max-w-5xl px-4 pb-16 pt-8 sm:pt-10"><PublicNav current="antrag" /><div className="max-w-public"><div className="card space-y-3 p-6 text-center"><h1 className="text-xl font-semibold text-primary">Entwurf nicht gefunden</h1><p className="text-sm text-secondary">{error.message}</p><Link className="btn-primary inline-flex" href="/antrag/neu">Neuen Antrag stellen</Link></div></div></main>;
+    return <main className="mx-auto max-w-5xl px-4 pb-16 pt-8 sm:pt-10"><PublicNav current="antrag" /><div className="card space-y-3 p-6 text-center"><h1 className="text-xl font-semibold text-primary">Entwurf nicht gefunden</h1><p className="text-sm text-secondary">{error.message}</p><Link className="btn-primary inline-flex" href="/antrag/neu">Neuen Antrag stellen</Link></div></main>;
   }
   const settings = await getApplicationSettings();
   const [source] = state.draft.sourceCardId ? await db.select({ number: cards.number }).from(cards).where(eq(cards.id, state.draft.sourceCardId)) : [];

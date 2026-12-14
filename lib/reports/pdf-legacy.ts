@@ -3,8 +3,17 @@
 import { PDFDocument, PDFHexString, PDFName, StandardFonts, rgb, type PDFFont, type PDFPage, type PDFRef } from "pdf-lib";
 import { tablesToPdf, type Table } from "@/lib/export";
 import { formatDateTime } from "@/lib/dates";
+import { pdfRgb } from "@/lib/pdf-render/document";
 
-const ink = rgb(.08,.14,.23), muted = rgb(.38,.44,.52), brand = rgb(.12,.32,.48), accent = rgb(.07,.65,.61), light = rgb(.94,.96,.98);
+// App-Tokens wie im Chromium-Weg (lib/pdf-render/document.ts).
+const ink = rgb(...pdfRgb("ink")), secondary = rgb(...pdfRgb("secondary")), muted = rgb(...pdfRgb("muted")), brand = rgb(...pdfRgb("brand")), danger = rgb(...pdfRgb("danger"));
+const sunken = rgb(...pdfRgb("sunken")), hairline = rgb(...pdfRgb("hairline")), rule = rgb(...pdfRgb("rule"));
+/** Abgerundetes Rechteck (App: rounded-xl ≈ 6 pt); y ist die Oberkante. */
+function roundedRect(page: PDFPage, x: number, top: number, width: number, height: number, radius: number, options: { color?: ReturnType<typeof rgb>; borderColor?: ReturnType<typeof rgb>; borderWidth?: number }) {
+  if (width <= 0 || height <= 0) return;
+  const r = Math.min(radius, width / 2, height / 2), w = width, h = height;
+  page.drawSvgPath(`M ${r} 0 H ${w - r} Q ${w} 0 ${w} ${r} V ${h - r} Q ${w} ${h} ${w - r} ${h} H ${r} Q 0 ${h} 0 ${h - r} V ${r} Q 0 0 ${r} 0 Z`, { x, y: top, ...options });
+}
 export const safeText = (value: string) => value.replace(/[\r\n\t]/g," ").replace(/[–—]/g,"-").replace(/[„“”]/g,'"').replace(/[’‘]/g,"'").replace(/[^\x20-\x7e\xa0-\xff€]/g,"?");
 export function wrapText(value: string, font: PDFFont, size: number, width: number) {
   const lines: string[] = []; let line = "";
@@ -16,36 +25,49 @@ export function wrapText(value: string, font: PDFFont, size: number, width: numb
   if (line) lines.push(line); return lines.length ? lines : ["-"];
 }
 type Bookmark = { title: string; page: number; level: number };
+// Gemeinsame Ausweich-Geometrie: 18 mm Rand, Titel 20 pt (Deckblatt 28 pt, Abschnittsdeckblatt 22 pt wie im Chromium-Weg).
+const W = 595.28, M = 51, R = W - M, INNER = R - M;
 /** Server-local composition. Original files and signed byte streams are never modified. */
 export class LegacyReportPdf {
   private constructor(readonly doc: PDFDocument, readonly font: PDFFont, readonly bold: PDFFont) {}
   private marks: Bookmark[] = [];
   private generated = new Set<PDFPage>();
   private importedBytes = 0;
+  private covers = 0;
   static async create(title: string) { const doc=await PDFDocument.create(); doc.setTitle(title); doc.setAuthor("Orlina"); doc.setCreator("Orlina"); doc.setProducer("Orlina"); doc.setLanguage("de-DE"); doc.setSubject("Finanzen und Sitzungsunterlagen"); return new LegacyReportPdf(doc,await doc.embedFont(StandardFonts.Helvetica),await doc.embedFont(StandardFonts.HelveticaBold)); }
   bookmark(title: string, level=0) { this.marks.push({title,level,page:this.doc.getPageCount()}); }
-  private page(label: string) { const p=this.doc.addPage([595.28,841.89]); this.generated.add(p); p.drawRectangle({x:0,y:829.89,width:595.28,height:12,color:brand}); p.drawText("ORLINA",{x:42,y:790,size:11,font:this.bold,color:brand}); p.drawText(safeText(label.toUpperCase()),{x:42,y:768,size:8,font:this.font,color:muted}); return p; }
+  private page(label: string) { const p=this.doc.addPage([595.28,841.89]); this.generated.add(p); p.drawText("Orlina",{x:M,y:790,size:10,font:this.bold,color:ink}); const text=safeText(label.toUpperCase()); p.drawText(text,{x:R-this.font.widthOfTextAtSize(text,7.5),y:790,size:7.5,font:this.font,color:muted}); p.drawLine({start:{x:M,y:780},end:{x:R,y:780},thickness:.5,color:rule}); return p; }
   cover(title: string, subtitle: string, lines: string[]=[], level=0) {
     this.bookmark(title,level); let p=this.page("REPORT / DOKUMENTATION"), y=650;
-    p.drawRectangle({x:42,y:705,width:55,height:5,color:accent});
-    for(const line of wrapText(title,this.bold,32,505)){p.drawText(line,{x:42,y,size:32,font:this.bold,color:ink}); y-=40;}
+    const titleSize=this.covers++===0?28:22;
+    for(const line of wrapText(title,this.bold,titleSize,INNER)){p.drawText(line,{x:M,y,size:titleSize,font:this.bold,color:ink}); y-=titleSize+6;}
     y-=12;
-    for(const line of wrapText(subtitle,this.font,13,505)){p.drawText(line,{x:42,y,size:13,font:this.font,color:muted}); y-=20;}
+    for(const line of wrapText(subtitle,this.font,13,INNER)){p.drawText(line,{x:M,y,size:13,font:this.font,color:secondary}); y-=20;}
     y-=28;
-    for(const text of lines) for(const line of wrapText(text,this.font,11,475)){if(y<100){p=this.page(title);y=710;}p.drawText(line,{x:52,y,size:11,font:this.font,color:ink}); y-=18;}
+    for(const text of lines){const heading=text==="Inhaltsübersicht",font=heading?this.bold:this.font,size=heading?9:11;for(const line of wrapText(text,font,size,INNER-30)){if(y<100){p=this.page(title);y=710;}p.drawText(line,{x:M+10,y,size,font,color:heading?secondary:ink}); y-=18;}}
   }
   async facts(title: string, subtitle: string, facts: [string,string][], level=1) {
     this.bookmark(title,level); let p=this.page("BELEG / ÜBERSICHT"), y=718;
-    const heading=()=>{for(const line of wrapText(title,this.bold,25,505)){p.drawText(line,{x:42,y,size:25,font:this.bold,color:ink});y-=32;}for(const line of wrapText(subtitle,this.font,10,505)){p.drawText(line,{x:42,y,size:10,font:this.font,color:muted});y-=15;}y-=24;}; heading();
+    for(const line of wrapText(title,this.bold,20,INNER)){p.drawText(line,{x:M,y,size:20,font:this.bold,color:ink});y-=26;}
+    for(const line of wrapText(subtitle,this.font,10,INNER)){p.drawText(line,{x:M,y,size:10,font:this.font,color:secondary});y-=15;}
+    y-=14;
+    // Eine Karte mit Haarlinien zwischen den Zeilen (wie der Chromium-Beleg), keine Einzelkästen je Angabe.
+    const labelX=M+12, valueX=M+152, valueWidth=R-12-valueX, lead=14;
+    let cardTop=y;
+    const close=()=>{ if(y<cardTop) roundedRect(p,M,cardTop,INNER,cardTop-y,6,{borderColor:hairline,borderWidth:.5}); };
     for(const [label,value] of facts){
-      const lines=wrapText(value||"-",this.font,11,335);let offset=0;
-      do { const take=Math.max(1,Math.min(lines.length-offset,Math.floor((y-105)/16)));const chunk=lines.slice(offset,offset+take), labelLines=wrapText(label+(offset?" (Forts.)":""),this.bold,9,128),h=Math.max(42,chunk.length*16+18,labelLines.length*12+18);
-        if(y-h<72){p=this.page(title);y=715;continue;}
-        p.drawRectangle({x:42,y:y-h,width:511,height:h,color:light});
-        labelLines.forEach((s,i)=>p.drawText(s,{x:54,y:y-19-i*12,size:9,font:this.bold,color:muted}));
-        chunk.forEach((s,i)=>p.drawText(s,{x:200,y:y-19-i*16,size:11,font:this.font,color:ink}));y-=h+7;offset+=take;
-      } while(offset<lines.length);
+      const lines=wrapText(value||"-",this.font,10,valueWidth);let offset=0;
+      while(offset<lines.length){
+        const take=Math.min(lines.length-offset,Math.floor((y-72-13)/lead)), labelLines=wrapText(label+(offset?" (Forts.)":""),this.font,8.5,128);
+        const h=take<1?0:Math.max(take*lead,labelLines.length*11)+13;
+        if(take<1||y-h<72){close();p=this.page(title);y=715;cardTop=y;continue;}
+        if(y<cardTop)p.drawLine({start:{x:labelX,y},end:{x:R-12,y},thickness:.5,color:hairline});
+        labelLines.forEach((s,i)=>p.drawText(s,{x:labelX,y:y-15-i*11,size:8.5,font:this.font,color:muted}));
+        lines.slice(offset,offset+take).forEach((s,i)=>p.drawText(s,{x:valueX,y:y-15-i*lead,size:10,font:this.font,color:ink}));
+        y-=h;offset+=take;
+      }
     }
+    close();
   }
   async table(table: Table) { await this.append(await tablesToPdf(table.title,[table]),null); }
   async append(bytes: Uint8Array, title: string|null, level=2) {
@@ -60,26 +82,26 @@ export class LegacyReportPdf {
     for(const page of await this.doc.copyPages(source,source.getPageIndices()))this.doc.addPage(page);
   }
   async image(bytes: Uint8Array, mime: string, title: string) {
-    this.bookmark(title,2);const image=mime==="image/png"?await this.doc.embedPng(bytes):await this.doc.embedJpg(bytes); const p=this.page(title);const scale=Math.min(511/image.width,650/image.height);p.drawImage(image,{x:(595-image.width*scale)/2,y:100+(650-image.height*scale)/2,width:image.width*scale,height:image.height*scale});
+    this.bookmark(title,2);const image=mime==="image/png"?await this.doc.embedPng(bytes):await this.doc.embedJpg(bytes); const p=this.page(title);const scale=Math.min(INNER/image.width,650/image.height);const box={x:(595-image.width*scale)/2,y:100+(650-image.height*scale)/2,width:image.width*scale,height:image.height*scale};p.drawImage(image,box);p.drawRectangle({...box,borderColor:hairline,borderWidth:.5});
   }
   chart(title:string, subtitle:string, rows:{label:string;value:number;display:string}[], marker?:number) {
     if(!rows.length)return;
     this.bookmark(title,1);
     const max=Math.max(1,marker??0,...rows.map(r=>r.value));
     for(let offset=0;offset<rows.length;offset+=11){const p=this.page("ANALYSE / DIAGRAMM");let y=715;
-      for(const line of wrapText(title,this.bold,23,505)){p.drawText(line,{x:42,y,size:23,font:this.bold,color:ink});y-=29;}
-      for(const line of wrapText(subtitle,this.font,10,505)){p.drawText(line,{x:42,y,size:10,font:this.font,color:muted});y-=15;}y-=22;
+      for(const line of wrapText(title,this.bold,20,INNER)){p.drawText(line,{x:M,y,size:20,font:this.bold,color:ink});y-=26;}
+      for(const line of wrapText(subtitle,this.font,10,INNER)){p.drawText(line,{x:M,y,size:10,font:this.font,color:secondary});y-=15;}y-=22;
       for(const row of rows.slice(offset,offset+11)){
-        const labelLines=wrapText(row.label,this.bold,10,355).slice(0,2);labelLines.forEach((line,i)=>p.drawText(line,{x:42,y:y-i*12,size:10,font:this.bold,color:ink}));p.drawText(safeText(row.display),{x:553-this.font.widthOfTextAtSize(safeText(row.display),10),y,size:10,font:this.font,color:brand});y-=labelLines.length*12+7;
-        p.drawRectangle({x:42,y:y-9,width:511,height:10,color:light});p.drawRectangle({x:42,y:y-9,width:511*Math.max(0,row.value)/max,height:10,color:marker!=null&&row.value>marker?rgb(.8,.38,.15):accent});
-        if(marker!=null)p.drawLine({start:{x:42+511*marker/max,y:y-13},end:{x:42+511*marker/max,y:y+4},thickness:1.3,color:ink});y-=28;
+        const over=marker!=null&&row.value>marker,labelLines=wrapText(row.label,this.bold,10,INNER-156).slice(0,2);labelLines.forEach((line,i)=>p.drawText(line,{x:M,y:y-i*12,size:10,font:this.bold,color:ink}));const display=safeText(row.display),valueFont=over?this.bold:this.font;p.drawText(display,{x:R-valueFont.widthOfTextAtSize(display,10),y,size:10,font:valueFont,color:over?danger:ink});y-=labelLines.length*12+7;
+        roundedRect(p,M,y+1,INNER,8,4,{color:sunken});roundedRect(p,M,y+1,INNER*Math.max(0,row.value)/max,8,4,{color:over?danger:brand});
+        if(marker!=null)p.drawLine({start:{x:M+INNER*marker/max,y:y-11},end:{x:M+INNER*marker/max,y:y+4},thickness:.75,color:ink,dashArray:[2,1.5]});y-=28;
       }
     }
   }
   async finish() {
     if(!this.doc.getPageCount())this.cover("Keine Einträge","Für diese Auswahl sind keine Unterlagen vorhanden.");
     const pages=this.doc.getPages(), total=pages.length;
-    pages.forEach((p,i)=>{if(!this.generated.has(p))return; const w=p.getWidth();p.drawLine({start:{x:42,y:48},end:{x:w-42,y:48},color:rgb(.85,.88,.91),thickness:.5});p.drawText(`Orlina | ${formatDateTime(new Date())}`,{x:42,y:30,size:8,font:this.font,color:muted});p.drawText(`${i+1} / ${total}`,{x:w-92,y:30,size:8,font:this.font,color:muted});});
+    pages.forEach((p,i)=>{if(!this.generated.has(p))return; const w=p.getWidth();p.drawLine({start:{x:M,y:48},end:{x:w-M,y:48},color:rule,thickness:.5});p.drawText(`Orlina | ${formatDateTime(new Date())}`,{x:M,y:30,size:8,font:this.font,color:muted});const pageText=`Seite ${i+1} von ${total}`;p.drawText(pageText,{x:w-M-this.font.widthOfTextAtSize(pageText,8),y:30,size:8,font:this.font,color:muted});});
     const ctx=this.doc.context, root=ctx.register(ctx.obj({Type:"Outlines"}));
     type Node={ref:PDFRef;mark?:Bookmark;children:Node[]};const tree:Node={ref:root,children:[]}, stack:Node[]=[tree];
     for(const mark of this.marks.filter(m=>m.page<total)){while(stack.length>1&&(stack[stack.length-1].mark?.level??-1)>=mark.level)stack.pop();const node:Node={ref:ctx.nextRef(),mark,children:[]};stack[stack.length-1].children.push(node);stack.push(node);}

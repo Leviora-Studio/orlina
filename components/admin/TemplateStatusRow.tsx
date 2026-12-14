@@ -49,21 +49,24 @@ export function TemplateStatusRow({
         <Icon icon={GripVertical} />
       </button>
 
-      <form action={action} className="flex flex-1 items-center gap-2">
-        <input name="name" defaultValue={status.name} className="input" />
-        <SubmitButton className="btn-secondary">Umbenennen</SubmitButton>
-        {state.error && <span className="text-sm text-red-600">{state.error}</span>}
+      {/* Mobil: Name in der ersten Zeile, Umbenennen und Löschen darunter gleich breit. */}
+      <form action={action} className="flex min-w-0 flex-1 items-center gap-2 max-sm:contents">
+        <input name="name" defaultValue={status.name} className="input min-w-0 flex-1 max-sm:basis-[calc(100%-2.25rem)]" />
+        <SubmitButton className="btn-secondary max-sm:flex-1">Umbenennen</SubmitButton>
+        {state.error && <span className="text-sm text-red-600 max-sm:order-last max-sm:w-full">{state.error}</span>}
       </form>
 
-      <DeleteConfirm
-        action={deleteTemplateStatusAction.bind(null, templateId, status.id)}
-        requireWord={false}
-        compact
-        buttonLabel="Löschen"
-        buttonClassName="btn-danger"
-        title={`Spalte „${status.name}" löschen`}
-        message="Die Spalte wird aus dem Template entfernt."
-      />
+      <div className="max-sm:flex-1 max-sm:[&>div>button]:w-full">
+        <DeleteConfirm
+          action={deleteTemplateStatusAction.bind(null, templateId, status.id)}
+          requireWord={false}
+          compact
+          buttonLabel="Löschen"
+          buttonClassName="btn-danger"
+          title={`Spalte „${status.name}" löschen`}
+          message="Die Spalte wird aus dem Template entfernt."
+        />
+      </div>
     </div>
   );
 }

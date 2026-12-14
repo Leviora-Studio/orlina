@@ -10,9 +10,9 @@ import { Pencil, TriangleAlert } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import type { InventoryAttachment, InventoryLoan } from "@/lib/db/schema";
+import type { InventoryAttachment } from "@/lib/db/schema";
 import type { InventoryItemView } from "@/lib/inventory-items";
-import type { DefectView } from "@/lib/inventory-loans";
+import type { DefectView, InternalInventoryLoan } from "@/lib/inventory-loans";
 import {
   LOAN_STAGE_LABEL,
   loanStageClass,
@@ -88,7 +88,7 @@ export function ItemDetail({
   options: GroupedOpts;
   groupNames: string[];
   numberingEnabled: boolean;
-  loans: InventoryLoan[];
+  loans: InternalInventoryLoan[];
   defects: DefectView[];
   attachments: Record<InventoryAttachmentKind, InventoryAttachment[]>;
   hasCert: boolean;

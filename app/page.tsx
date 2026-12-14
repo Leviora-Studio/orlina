@@ -32,7 +32,7 @@ export default async function Home() {
 
   return (
     <main className="mx-auto max-w-5xl px-4 pb-16 pt-8 sm:pt-10">
-      <PublicNav current="antrag" /><div className="max-w-public">
+      <PublicNav current="antrag" />
       <div className="mb-6">
         <h1 className="text-2xl font-bold text-primary">Antrag einreichen</h1>
       </div>
@@ -73,6 +73,6 @@ export default async function Home() {
         </div>
       )}
 
-    </div></main>
+    </main>
   );
 }

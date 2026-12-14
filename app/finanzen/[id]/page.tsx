@@ -16,6 +16,7 @@ import {
 } from "@/lib/finance";
 import { loadFinanceData, type PlanItem } from "@/lib/finance-data";
 import { formatCents } from "@/lib/money";
+import { davonLabel } from "@/lib/finance-plan";
 import { FinanceTabs } from "@/components/finance/FinanceTabs";
 import { ExpenseTree } from "@/components/finance/ExpenseTree";
 import { buildFinanceTable } from "@/lib/finance-export";
@@ -62,13 +63,10 @@ export default async function FinanceBoardPage({
 
   // View 1: Haushaltsplan (read-only) — Einnahmen und Ausgaben klar getrennt,
   // als Tabelle im selben Kartenstil wie die Ausgaben-Ansichten.
-  const planTopRows = (top: PlanItem) => {
+  // Restbetrag zum Jahresende: Spalte nur, wenn mindestens ein Ausgaben-Titel einen hat.
+  const showReserve = expenseTops.some((t) => t.yearEndReserve != null);
+  const planTopRows = (top: PlanItem, reserveColumn: boolean) => {
     const kids = childrenOf(top.id);
-    const childSum = kids.reduce((s, k) => s + (k.plannedAmount ?? 0), 0);
-    const mismatch =
-      kids.length > 0 &&
-      top.plannedAmount != null &&
-      childSum !== top.plannedAmount;
     return (
       <tbody key={top.id} className="border-b border-subtle last:border-b-0">
         <tr className="bg-neutral-25 font-semibold text-primary">
@@ -79,23 +77,16 @@ export default async function FinanceBoardPage({
             </span>
           </td>
           <td className="whitespace-nowrap px-4 py-2.5 text-right tabular-nums">{formatCents(top.plannedAmount)}</td>
+          {reserveColumn && <td className={`whitespace-nowrap px-4 py-2.5 text-right tabular-nums ${top.yearEndReserve == null ? "font-normal text-muted" : ""}`}>{top.yearEndReserve == null ? "—" : formatCents(top.yearEndReserve)}</td>}
         </tr>
-        {mismatch && (
-          <tr className="border-t border-warning-200 bg-warning-50">
-            <td colSpan={2} className="px-4 py-2 text-small text-warning-800">
-              <Icon icon={TriangleAlert} size={14} className="mr-1 inline align-[-2px]" />Summe der Unterpunkte ({formatCents(childSum)}) weicht ab.
-            </td>
-          </tr>
-        )}
         {kids.map((k) => (
           <tr key={k.id} className="border-t border-subtle text-secondary transition-colors duration-fast hover:bg-surface-hover">
             <td className="py-2.5 pl-10 pr-4">
-              <span className="flex min-w-0 items-baseline gap-2">
-                {k.haushaltstitel && <span className="shrink-0 tabular-nums text-small text-muted">{k.haushaltstitel}</span>}
-                <span className="min-w-0 break-words">{k.title || "(ohne Bezeichnung)"}</span>
-              </span>
+              <span className="block min-w-0 break-words">{davonLabel(k.title)}</span>
+              {k.haushaltstitel.trim() && <span className="block text-xs tabular-nums text-muted">bisherige Titelnummer {k.haushaltstitel}</span>}
             </td>
-            <td className="whitespace-nowrap px-4 py-2.5 text-right tabular-nums">{formatCents(k.plannedAmount)}</td>
+            <td className="whitespace-nowrap px-4 py-2.5 text-right tabular-nums">{k.plannedAmount == null ? "—" : formatCents(k.plannedAmount)}</td>
+            {reserveColumn && <td />}
           </tr>
         ))}
       </tbody>
@@ -106,26 +97,35 @@ export default async function FinanceBoardPage({
     label: string,
     groupTops: PlanItem[],
     labelClass: string,
+    reserveColumn = false,
   ) => {
     const sum = groupTops.reduce((s, t) => s + (t.plannedAmount ?? 0), 0);
+    const reserveSum = groupTops.reduce((s, t) => s + (t.yearEndReserve ?? 0), 0);
     return (
       <section className="card min-w-0 overflow-hidden">
         <div className="flex items-center justify-between gap-3 px-4 py-3">
           <h3 className={`text-base font-semibold ${labelClass}`}>{label}</h3>
           <span className="font-semibold tabular-nums text-primary">{formatCents(sum)}</span>
         </div>
+        {reserveColumn && (
+          <dl className="grid gap-x-6 gap-y-1 border-t border-subtle bg-surface-hover px-4 py-2.5 text-small sm:flex sm:flex-wrap">
+            <div className="flex justify-between gap-3 sm:block"><dt className="inline text-secondary">Restbetrag zum Jahresende (Ziel): </dt><dd className="inline font-semibold tabular-nums text-primary">{formatCents(reserveSum)}</dd></div>
+            <div className="flex justify-between gap-3 sm:block"><dt className="inline text-secondary">Frei planbar: </dt><dd className={`inline font-semibold tabular-nums ${sum - reserveSum < 0 ? "text-danger-700" : "text-primary"}`}>{formatCents(sum - reserveSum)}</dd></div>
+          </dl>
+        )}
         {groupTops.length === 0 ? (
           <p className="border-t border-subtle px-4 py-4 text-small text-muted">Keine Positionen.</p>
         ) : (
           <div className="overflow-x-auto border-t border-subtle">
-            <table className="w-full min-w-[28rem] border-collapse text-left text-sm">
+            <table className={`w-full ${reserveColumn ? "min-w-[36rem]" : "min-w-[28rem]"} border-collapse text-left text-sm`}>
               <thead className="border-b border-default bg-sunken/60 text-xs font-medium text-secondary">
                 <tr>
                   <th scope="col" className="px-4 py-2.5 font-medium">Haushaltstitel / Bezeichnung</th>
                   <th scope="col" className="w-px whitespace-nowrap px-4 py-2.5 text-right font-medium">Geplant</th>
+                  {reserveColumn && <th scope="col" className="w-px whitespace-nowrap px-4 py-2.5 text-right font-medium">Restbetrag (Ziel)</th>}
                 </tr>
               </thead>
-              {groupTops.map(planTopRows)}
+              {groupTops.map((top) => planTopRows(top, reserveColumn))}
             </table>
           </div>
         )}
@@ -140,7 +140,7 @@ export default async function FinanceBoardPage({
   ) : (
     <div className="space-y-5">
       {planGroup("Einnahmen", incomeTops, "text-success-700")}
-      {planGroup("Ausgaben", expenseTops, "text-primary")}
+      {planGroup("Ausgaben", expenseTops, "text-primary", showReserve)}
     </div>
   );
 

@@ -4,6 +4,7 @@
 import { useActionState } from "react";
 import { Select } from "@/components/Select";
 import { saveSmtpAction, verifySmtpAction, type EmailState } from "@/app/admin/email/actions";
+import { ACTION_ROW } from "@/components/ui/action-row";
 export type SmtpFormValues = { enabled: boolean; host: string; port: number; security: string; username: string | null; fromEmail: string; fromName: string; replyTo: string | null; hasPassword: boolean };
 export function SmtpSettingsForm({ initial }: { initial: SmtpFormValues }) {
   const [state, action, pending] = useActionState(saveSmtpAction, {} as EmailState);
@@ -21,11 +22,15 @@ export function SmtpSettingsForm({ initial }: { initial: SmtpFormValues }) {
         <label className="label">Absenderadresse<input name="fromEmail" type="email" className="input" defaultValue={initial.fromEmail} required maxLength={254} /></label>
         <label className="label">Antwortadresse (optional)<input name="replyTo" type="email" className="input" defaultValue={initial.replyTo ?? ""} maxLength={254} /></label>
       </div>
-      <button className="btn-primary" disabled={pending}>{pending ? "Wird gespeichert …" : "SMTP speichern"}</button>
+      <div className={ACTION_ROW}>
+        <button className="btn-primary" disabled={pending}>{pending ? "Wird gespeichert …" : "SMTP speichern"}</button>
+        {/* Gehört zum Prüf-Formular unten (form-Attribut), steht aber in derselben Aktionszeile. */}
+        <button form="smtp-verify" className="btn-secondary" disabled={testing || pending}>{testing ? "Wird geprüft …" : "Gespeicherte SMTP-Verbindung prüfen"}</button>
+      </div>
       {state.error && <p role="alert" className="text-sm text-red-700">{state.error}</p>}{state.success && <p role="status" className="text-sm text-green-700">{state.success}</p>}
     </form>
-    <form action={testAction}><button className="btn-secondary" disabled={testing || pending}>{testing ? "Wird geprüft …" : "Gespeicherte SMTP-Verbindung prüfen"}</button>
-      {test.error && <p role="alert" className="mt-2 text-sm text-red-700">{test.error}</p>}{test.success && <p role="status" className="mt-2 text-sm text-green-700">{test.success}</p>}
+    <form id="smtp-verify" action={testAction} className="empty:hidden">
+      {test.error && <p role="alert" className="text-sm text-red-700">{test.error}</p>}{test.success && <p role="status" className="text-sm text-green-700">{test.success}</p>}
     </form>
   </div>;
 }

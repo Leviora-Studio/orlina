@@ -78,7 +78,7 @@ export function UserRow({
           </div>
         </div>
 
-        <div className="flex flex-wrap gap-1.5 sm:shrink-0 sm:flex-nowrap">
+        <div className="flex flex-wrap gap-2 max-sm:[&>*]:grow sm:shrink-0 sm:flex-nowrap">
           {(!user.isActive || (!isSelf && !isProtectedAdmin)) && <ConfirmButton
             action={setUserActiveAction.bind(null,user.id,!user.isActive)}
             className={user.isActive ? "btn-danger-outline btn-sm" : "btn-secondary btn-sm"}

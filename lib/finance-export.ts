@@ -2,12 +2,14 @@
 // Copyright (C) 2026 Leviora Studio
 
 import { type FinanceData } from "@/lib/finance-data";
-import { type Row, type Table } from "@/lib/export";
+import { type Cell, type Row, type Table } from "@/lib/export";
+import { davonLabel, freeAmount, planTitleLabel, summarizeExpenses } from "@/lib/finance-plan";
+import { formatCents } from "@/lib/money";
 
 const eur = (cents: number | null | undefined) =>
   cents == null ? null : cents / 100;
 
-// Einrückung für Unterpunkte (in beiden Formaten als führende Leerzeichen).
+// Einrückung für davon-Positionen (in beiden Formaten als führende Leerzeichen).
 const IND = "    ";
 
 export const VIEW_TITLES: Record<string, string> = {
@@ -20,51 +22,74 @@ export const VIEW_TITLES: Record<string, string> = {
 
 const HT = { header: "Haushaltstitel", width: 1.5 };
 const dash = (s: string | null | undefined) => (s && s.trim() ? s : null);
+/** „davon …“; eine bisherige eigene Titelnummer (Altbestand) bleibt als Hinweis sichtbar. */
+const davonText = (title: string, legacyCode: string) =>
+  davonLabel(title) + (legacyCode.trim() ? ` (bisherige Titelnummer ${legacyCode.trim()})` : "");
 
 // View 1: Haushaltsplan — Einnahmen/Ausgaben getrennt, Abschnitts-Summen,
-// Unterpunkte eingerückt, abschließender Saldo. (Offizielles Format.)
+// Haushaltstitel mit eingerückten „davon …“-Positionen, abschließender Saldo.
+// davon-Positionen haben keine eigene Titelnummer (die Spalte bleibt leer);
+// der Ansatz des Titels ist bereits der wirksame Ansatz (Summe der davon-Beträge).
 function planTable(data: FinanceData): Table {
   const sum = (tops: FinanceData["incomeTops"]) =>
     tops.reduce((s, t) => s + (t.plannedAmount ?? 0), 0);
   const incomeSum = sum(data.incomeTops);
   const expenseSum = sum(data.expenseTops);
+  // Restbetrag zum Jahresende: eigene Spalte, sobald ein Ausgaben-Titel einen hat.
+  const showReserve = data.expenseTops.some((t) => t.yearEndReserve != null);
+  const reserveSum = data.expenseTops.reduce((s, t) => s + (t.yearEndReserve ?? 0), 0);
+  const withReserve = (cells: Cell[], reserve: number | null | undefined): Cell[] =>
+    showReserve ? [...cells, eur(reserve)] : cells;
 
   const rows: Row[] = [];
-  const section = (label: string, tops: FinanceData["incomeTops"], total: number) => {
-    rows.push({ cells: ["", label, eur(total)], style: "section" });
+  const section = (label: string, tops: FinanceData["incomeTops"], total: number, reserve: number | null) => {
+    rows.push({ cells: withReserve(["", label, eur(total)], reserve), style: "section" });
     for (const top of tops) {
       rows.push({
-        cells: [top.haushaltstitel, top.title || "(ohne Bezeichnung)", eur(top.plannedAmount)],
+        cells: withReserve([top.haushaltstitel, top.title || "(ohne Bezeichnung)", eur(top.plannedAmount)], top.yearEndReserve),
         style: "top",
       });
       for (const k of data.childrenOf(top.id)) {
         rows.push({
-          cells: [k.haushaltstitel, IND + (k.title || "(ohne Bezeichnung)"), eur(k.plannedAmount)],
+          cells: withReserve(["", IND + davonText(k.title, k.haushaltstitel), eur(k.plannedAmount)], null),
           style: "sub",
         });
       }
     }
   };
-  section("Einnahmen", data.incomeTops, incomeSum);
-  section("Ausgaben", data.expenseTops, expenseSum);
+  section("Einnahmen", data.incomeTops, incomeSum, null);
+  section("Ausgaben", data.expenseTops, expenseSum, showReserve ? reserveSum : null);
   rows.push({
-    cells: ["", "Saldo (Einnahmen - Ausgaben)", eur(incomeSum - expenseSum)],
+    cells: withReserve(["", "Saldo (Einnahmen - Ausgaben)", eur(incomeSum - expenseSum)], null),
     style: "total",
   });
+  if (showReserve) {
+    rows.push({
+      cells: ["", "Ausgaben frei planbar (Ansatz - Restbetrag zum Jahresende)", eur(expenseSum - reserveSum), null],
+      style: "total",
+    });
+  }
 
   return {
     title: "Haushaltsplan",
-    columns: [HT, { header: "Bezeichnung", width: 6 }, { header: "Geplant (€)", width: 1.8, money: true }],
+    columns: [
+      HT,
+      { header: "Bezeichnung", width: 6 },
+      { header: "Geplant (€)", width: 1.8, money: true },
+      ...(showReserve ? [{ header: "Restbetrag Jahresende (€)", width: 1.8, money: true }] : []),
+    ],
     rows,
   };
 }
 
 // View 2/3: Live- / Tatsächliche Ausgaben — Ausgaben-Rollup gegen den Plan.
 function expenseTable(title: string, view: FinanceData["live"]): Table {
-  let planTop = 0;
+  const summary = summarizeExpenses(view);
+  const showReserve = summary.hasReserve;
+  // Restbetrag (Ziel) und Frei verfügbar nur, wenn ein Haushaltstitel einen Restbetrag hat.
+  const extra = (reserve: Cell, free: Cell): Cell[] => (showReserve ? [reserve, free] : []);
   const body: Row[] = [];
   for (const top of view.rows) {
-    planTop += top.planned ?? 0;
     body.push({
       cells: [
         top.haushaltstitel,
@@ -72,17 +97,20 @@ function expenseTable(title: string, view: FinanceData["live"]): Table {
         eur(top.planned),
         eur(top.spent),
         eur(top.planned != null ? top.planned - top.spent : null),
+        ...extra(eur(top.reserve), eur(freeAmount(top.planned, top.spent, top.reserve))),
       ],
       style: "top",
     });
     for (const k of top.children) {
+      // Ausgaben nur bei davon-Positionen mit bisheriger eigener Titelnummer.
       body.push({
         cells: [
-          k.haushaltstitel,
-          IND + (k.title || "(ohne Bezeichnung)"),
+          "",
+          IND + davonText(k.title, k.haushaltstitel),
           eur(k.planned),
-          eur(k.spent),
-          eur(k.planned != null ? k.planned - k.spent : null),
+          k.ownSpending ? eur(k.spent) : null,
+          k.ownSpending && k.planned != null ? eur(k.planned - k.spent) : null,
+          ...extra(null, null),
         ],
         style: "sub",
       });
@@ -93,25 +121,28 @@ function expenseTable(title: string, view: FinanceData["live"]): Table {
   const umRows: Row[] = [];
   for (const u of view.unmatched) {
     unmatchedSpent += u.spent;
-    umRows.push({ cells: ["", IND + u.title, null, eur(u.spent), null], style: "sub" });
+    umRows.push({ cells: ["", IND + u.title, null, eur(u.spent), null, ...extra(null, null)], style: "sub" });
   }
-  // Dedupliziert (jeder Haushaltstitel einmal) — nicht die Oberpunkte aufsummieren.
-  const totalSpent = view.spentTotal + unmatchedSpent;
 
   const rows: Row[] = [
     { cells: ["", "Ausgaben"], style: "section" },
     ...body,
     ...(umRows.length
       ? [
-          { cells: ["", "Ohne Haushaltstitel", null, eur(unmatchedSpent), null], style: "section" } as Row,
+          { cells: ["", "Ohne Haushaltstitel", null, eur(unmatchedSpent), null, ...extra(null, null)], style: "section" } as Row,
           ...umRows,
         ]
       : []),
     {
-      cells: ["", "Summe", eur(planTop), eur(totalSpent), eur(planTop - totalSpent)],
+      // Dedupliziert (jeder Haushaltstitel einmal) — nicht die Oberpunkte aufsummieren.
+      cells: ["", "Summe", eur(summary.plannedTotal), eur(summary.spentTotal), eur(summary.restTotal), ...extra(eur(summary.reserveTotal), eur(summary.freeTotal))],
       style: "total",
     },
   ];
+
+  const notes = summary.atRisk.length
+    ? [`Restbetrag unterschritten: ${summary.atRisk.map((w) => `${planTitleLabel(w)} (Ziel ${formatCents(w.reserve)}, es fehlen ${formatCents(w.shortfall)})`).join("; ")}`]
+    : undefined;
 
   return {
     title,
@@ -121,8 +152,15 @@ function expenseTable(title: string, view: FinanceData["live"]): Table {
       { header: "Geplant (€)", width: 1.7, money: true },
       { header: "Ausgegeben (€)", width: 1.7, money: true },
       { header: "Rest (€)", width: 1.7, money: true },
+      ...(showReserve
+        ? [
+            { header: "Restbetrag Ziel (€)", width: 1.7, money: true },
+            { header: "Frei verfügbar (€)", width: 1.7, money: true },
+          ]
+        : []),
     ],
     rows,
+    ...(notes ? { notes } : {}),
   };
 }
 

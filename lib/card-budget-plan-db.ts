@@ -14,8 +14,11 @@ import { BudgetPlanError, parseBudgetPlan, type BudgetPlanAllocation } from "./c
 import { CardFrozenError } from "./card-freeze";
 import { sanitizeMultiLine } from "./text";
 import { formatCents } from "./money";
+import { currentVersion, versionItems } from "./application-portal/versions";
+import { allocationsByItem, normalizeItemAllocations } from "./application-portal/item-plan";
 
-export type BudgetPlanWriteOptions = { confirmAccountChange?:boolean; correction?: {reason:string;confirmation:string} };
+/** `explicitItems`: Die Weboberfläche sendet Positionsbezüge vollständig; REST/MCP kennen sie nicht und erben sie (siehe normalizeItemAllocations). */
+export type BudgetPlanWriteOptions = { confirmAccountChange?:boolean; correction?: {reason:string;confirmation:string}; explicitItems?: boolean };
 
 /** All planning writes, including append-only corrections, serialize on the card. */
 export async function writeBudgetPlan(user: User, cardId: number, revision: number, input: unknown, options:BudgetPlanWriteOptions = {}) {
@@ -32,19 +35,26 @@ export async function writeBudgetPlan(user: User, cardId: number, revision: numb
     if (options.correction && (!card.lockedAt || options.correction.confirmation !== "BESTÄTIGEN" || !reason || reason.length>4000)) throw new BudgetPlanError("Korrektureinträge erfordern eine gesperrte Karte, eine Begründung und die Eingabe BESTÄTIGEN.");
     const [current] = await tx.select().from(cardBudgetPlans).where(trashAnd(activeRows.cardBudgetPlans, eq(cardBudgetPlans.cardId, cardId)));
     if ((current?.revision ?? 0) !== revision) throw new BudgetPlanError("Die Einplanung wurde zwischenzeitlich geändert. Bitte neu laden; dein Entwurf bleibt erhalten.");
-    const allocations = parseBudgetPlan(input,board.defaultAccountId ?? (board.legacyFinanceFields ? card.accountId : null));
+    const defaultAccountId = board.defaultAccountId ?? (board.legacyFinanceFields ? card.accountId : null);
+    const before = current?.allocations ?? [];
+    // Portal-Anträge: Positionszeilen beziehen sich auf die aktuelle Fassung, ihr Betrag folgt der Position.
+    const version = await currentVersion(cardId, tx);
+    const items = version ? await versionItems(version.id, tx) : [];
+    const allocations = normalizeItemAllocations(parseBudgetPlan(input,defaultAccountId), items, before, options.explicitItems === true);
     const accountIds = [...new Set(allocations.flatMap(row=>row.accountId ? [row.accountId] : []))];
     const accountOptions = accountIds.length ? await tx.select().from(accounts).where(trashAnd(activeRows.accounts, inArray(accounts.id,accountIds))) : [];
     if (allocations.some(row=>!row.accountId || !accountOptions.some(account=>account.id===row.accountId))) throw new BudgetPlanError("Bitte in jeder Zeile ein vorhandenes Konto auswählen.");
-    const before = current?.allocations ?? [];
     // Boards may restrict planning to selected accounts; already stored accounts stay permitted.
     const boardAllowed = (await tx.select({ accountId: boardAccounts.accountId }).from(boardAccounts).where(eq(boardAccounts.boardId, board.id))).map(row => row.accountId);
     // Without an explicit board selection, boards of a fiscal year allow that year's accounts.
     const allowed = boardAllowed.length ? boardAllowed : (await yearAccountIds(board, tx)) ?? [];
     if (allowed.length && allocations.some(row => !allowed.includes(row.accountId!) && !before.some(old => old.accountId === row.accountId))) throw new BudgetPlanError("Bitte nur Konten wählen, die für dieses Antragsboard freigegeben sind.");
-    const accountChanged = allocations.some((row,index)=>row.accountId !== (before[index]?.accountId ?? (board.defaultAccountId ?? (board.legacyFinanceFields ? card.accountId : null))));
+    const beforeByItem = allocationsByItem(before), beforeFlat = before.filter(row => row.itemId == null), flat = allocations.filter(row => row.itemId == null);
+    const accountChanged = allocations.some(row=>row.accountId !== ((row.itemId != null ? beforeByItem.get(row.itemId)?.accountId : beforeFlat[flat.indexOf(row)]?.accountId) ?? defaultAccountId));
     if (accountChanged && options.confirmAccountChange !== true) throw new BudgetPlanError("Bitte den Wechsel des Kontos ausdrücklich bestätigen.");
-    if (JSON.stringify(allocations)===JSON.stringify(before)) throw new BudgetPlanError("Bitte mindestens einen Betrag, ein Konto oder einen Haushaltstitel ändern.");
+    // Inhaltlicher Vergleich (gespeichertes JSONB ordnet Schlüssel anders als die Eingabe).
+    const signature = (rows:BudgetPlanAllocation[]) => JSON.stringify(rows.map(row=>[row.amount,row.budgetTitle,row.accountId ?? null,row.itemId ?? null]));
+    if (signature(allocations)===signature(before)) throw new BudgetPlanError("Bitte mindestens einen Betrag, ein Konto oder einen Haushaltstitel ändern.");
     try { await validatePlannedBudgetTitles(tx, allocations, before, await cardPlanYear(cardId, tx)); }
     catch (error) { throw new BudgetPlanError(reportErrorMessage(error, "Bitte den Haushaltstitel prüfen.", "budget-plan-titles")); }
     const nextRevision = revision + 1;
@@ -53,7 +63,8 @@ export async function writeBudgetPlan(user: User, cardId: number, revision: numb
     else await tx.insert(cardBudgetPlans).values({cardId,allocations,revision:nextRevision});
     await tx.update(cards).set({ updatedAt: new Date() }).where(eq(cards.id, cardId));
     const accountNames = await tx.select().from(accounts).where(activeRows.accounts);
-    const describe = (rows:BudgetPlanAllocation[])=> rows.length ? rows.map((row,index)=>`${index+1}. ${formatCents(row.amount)} · Konto ${accountNames.find(a=>a.id===row.accountId)?.name ?? "nicht angegeben"} · HT ${row.budgetTitle}`).join("\n") : "Keine Einplanung";
+    const itemLabel = (row:BudgetPlanAllocation) => { if (row.itemId == null) return ""; const item = items.find(entry => entry.id === row.itemId); return item ? ` · Position ${item.position + 1}: ${item.label}` : " · Position einer früheren Fassung"; };
+    const describe = (rows:BudgetPlanAllocation[])=> rows.length ? rows.map((row,index)=>`${index+1}. ${formatCents(row.amount)} · Konto ${accountNames.find(a=>a.id===row.accountId)?.name ?? "nicht angegeben"} · HT ${row.budgetTitle}${itemLabel(row)}`).join("\n") : "Keine Einplanung";
     await tx.insert(cardActivity).values({ cardId, userId: user.id, type: card.lockedAt ? "budget_plan_correction" : "budget_plan", detail: `${card.lockedAt ? "Korrektureintrag" : "Haushaltstitel-Einplanung aktualisiert"}${reason ? `\nBegründung: ${reason}` : ""}\nVorher:\n${describe(before)}\nNachher:\n${describe(allocations)}` });
     return nextRevision;
   });

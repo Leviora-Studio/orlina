@@ -60,14 +60,14 @@ export function LocationEditor({
 
   return (
     <div className="card p-4">
-      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+      <div className="mb-3 flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
         <RenameWithConfirm
           currentName={location.name}
           action={renameLocationAction.bind(null, location.id)}
           entityLabel="Standort"
-          inputClassName="input w-48"
+          inputClassName="input min-w-0 flex-1 sm:w-48 sm:flex-none"
         />
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <span
             className={`rounded px-2 py-0.5 text-xs font-medium ${
               location.enabled
@@ -89,8 +89,8 @@ export function LocationEditor({
       </div>
 
       <div className="flex flex-wrap items-end gap-2">
-        <form action={targetAction} className="flex flex-wrap items-end gap-2">
-          <div className="w-56">
+        <form action={targetAction} className="flex flex-wrap items-end gap-2 max-sm:w-full">
+          <div className="w-full sm:w-56">
             <label className="label">Ziel-Board</label>
             <Select
               name="boardId"
@@ -107,7 +107,7 @@ export function LocationEditor({
               ]}
             />
           </div>
-          <div className="w-56">
+          <div className="w-full sm:w-56">
             <label className="label">Ziel-Spalte</label>
             <Select
               name="statusId"
@@ -123,13 +123,13 @@ export function LocationEditor({
             />
           </div>
           {!!selectedBoard?.missingRequiredFields?.length&&<p role="alert" className="max-w-lg rounded-lg border border-warning-200 bg-warning-50 px-4 py-3 text-sm text-warning-800">Bitte zuerst folgende Pflichtfelder in den <a className="underline" href={`/intern/board/${selectedBoard.id}/einstellungen`}>Boardeinstellungen</a> aktivieren: {selectedBoard.missingRequiredFields.join(", ")}.</p>}
-          <button type="submit" disabled={targetPending||!!selectedBoard?.missingRequiredFields?.length} className="btn-primary">
+          <button type="submit" disabled={targetPending||!!selectedBoard?.missingRequiredFields?.length} className="btn-primary max-sm:w-full">
             {"Ziel speichern"}
           </button>
         </form>
         <ConfirmButton
           action={toggleLocationEnabledAction.bind(null, location.id)}
-          className="btn-secondary"
+          className="btn-secondary max-sm:w-full"
           label={location.enabled ? "Deaktivieren" : "Aktivieren"}
           title={`Standort „${location.name}" ${
             location.enabled ? "deaktivieren" : "aktivieren"

@@ -15,7 +15,7 @@ export default async function SealPage() {
   const certificates = await publicSealCertificates();
   const active = certificates.find((row) => !row.retiredAt);
   return <main className="mx-auto max-w-5xl px-4 pb-16 pt-8 sm:pt-10">
-    <PublicNav current="antrag" /><div className="max-w-public">
+    <PublicNav current="antrag" />
     <h1 className="text-2xl font-bold text-primary">Antragssiegel</h1>
     <p className="mt-2 max-w-prose text-base text-secondary">Jeder über das Antragsportal eingereichte Antrag ist als PDF gesiegelt. Jede spätere Änderung am PDF macht das Siegel ungültig. Hier findest du die Fingerabdrücke der Siegelzertifikate und kannst ein PDF prüfen.</p>
     <section className="card mt-6 space-y-4 p-6">
@@ -30,5 +30,5 @@ export default async function SealPage() {
       <p className="text-sm text-secondary">Lade einen Antrag oder einen Antragsbescheid als PDF hoch. Orlina vergleicht ihn mit den gespeicherten Prüfsummen.</p>
       <VerifyForm action={verifyPublicDocumentAction} guard={await makeFormGuard()} />
     </section>
-  </div></main>;
+  </main>;
 }

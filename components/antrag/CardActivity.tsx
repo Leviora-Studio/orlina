@@ -4,6 +4,8 @@ import { Avatar } from "@/components/Avatar";
 import { cardActivityDisplay } from "@/lib/card-activity-display";
 import { visibleActivityDetail } from "@/lib/card-field-projection";
 import { formatDateTime } from "@/lib/dates";
+import { FileAuditList } from "@/components/FileAuditList";
+import type { FileAuditView } from "@/lib/file-audit-display";
 
 type Activity = { id: number; type: string; detail: string | null; createdAt: Date; userId: number | null; username: string | null; avatarPath: string | null };
 
@@ -14,7 +16,7 @@ function PlanningSnapshot({ lines, label }: { lines: string[]; label: string }) 
   </div>;
 }
 
-export function CardActivity({ activity, visibleFields, applicationBoard }: { activity: Activity[]; visibleFields: ReadonlySet<string>; applicationBoard: boolean }) {
+export function CardActivity({ activity, visibleFields, applicationBoard, fileLog }: { activity: Activity[]; visibleFields: ReadonlySet<string>; applicationBoard: boolean; fileLog?: FileAuditView[] }) {
   return <section className="card space-y-5 p-5">
     <div className="flex flex-wrap items-baseline justify-between gap-2"><h2 className="text-lg font-semibold">Aktivitätsverlauf</h2><p className="text-xs text-muted">Neueste Änderungen zuerst</p></div>
     {!activity.length ? <p className="text-sm text-muted">Noch keine Aktivität.</p> : <ol className="divide-y divide-subtle">
@@ -40,5 +42,10 @@ export function CardActivity({ activity, visibleFields, applicationBoard }: { ac
         </li>;
       })}
     </ol>}
+    {fileLog && <div className="space-y-3 border-t border-subtle pt-5">
+      <div className="flex flex-wrap items-baseline justify-between gap-2"><h3 className="text-base font-semibold">Dateiprotokoll</h3><p className="text-xs text-muted">Unveränderlich · neueste zuerst</p></div>
+      <p className="text-xs text-muted">Jedes Hochladen, Ersetzen, Umbenennen, Verschieben, Löschen und Wiederherstellen von Dateien wird mit Person, Zeitpunkt und Prüfsumme festgehalten.</p>
+      <FileAuditList entries={fileLog}/>
+    </div>}
   </section>;
 }

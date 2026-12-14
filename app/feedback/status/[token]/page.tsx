@@ -41,7 +41,7 @@ export default async function FeedbackStatusPage({
   const link = `${publicBaseUrl()}/feedback/status/${token}`;
 
   return (
-    <main className="mx-auto max-w-5xl px-4 pb-16 pt-8 sm:pt-10"><div className="max-w-public">
+    <main className="mx-auto max-w-5xl px-4 pb-16 pt-8 sm:pt-10">
       {/* Live-Updates über die bestehende Karten-SSE-Infrastruktur. */}
       <LiveRefresh src={`/api/status/${token}/stream`} />
       <ScrollToTop />
@@ -112,6 +112,6 @@ export default async function FeedbackStatusPage({
           {fb.feedbackText}
         </p>
       </div>
-    </div></main>
+    </main>
   );
 }

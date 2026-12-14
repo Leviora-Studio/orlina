@@ -15,6 +15,8 @@ import {
 import { listDefects, listLoans } from "@/lib/inventory-loans";
 import { listInventoryAttachments } from "@/lib/inventory-attachments";
 import { ItemDetail } from "@/components/inventory/ItemDetail";
+import { FileAuditList } from "@/components/FileAuditList";
+import { inventoryFileAuditView } from "@/lib/file-audit";
 
 export default async function InventoryItemPage({
   params,
@@ -47,6 +49,7 @@ export default async function InventoryItemPage({
     listInventoryAttachments(id),
     listInventoryGroupNames(board.id),
   ]);
+  const fileLog = await inventoryFileAuditView(id);
   if (!view) notFound();
 
   const toOpts = (rows: { id: number; name: string }[]) =>
@@ -66,11 +69,17 @@ export default async function InventoryItemPage({
       }}
         groupNames={visible.has("group") ? groupNames : []}
         numberingEnabled={numbering?.enabled ?? false}
-        loans={canEdit ? loans : loans.map(loan => ({ ...loan, token: null }))}
+        // listLoans liefert keine öffentlichen Status-Tokens (auch nicht für Schreibende).
+        loans={loans}
         defects={defects}
         attachments={attachments}
         hasCert={!!user.certSubject}
       />
+      <section className="card mx-auto mt-6 max-w-detail space-y-3 p-5">
+        <div className="flex flex-wrap items-baseline justify-between gap-2"><h2 className="text-lg font-semibold">Dateiprotokoll</h2><p className="text-xs text-muted">Unveränderlich · neueste zuerst</p></div>
+        <p className="text-xs text-muted">Jedes Hochladen, Bearbeiten und Löschen von Dateien dieses Gegenstands wird mit Person, Zeitpunkt und Prüfsumme festgehalten.</p>
+        <FileAuditList entries={fileLog} />
+      </section>
     </>
   );
 }

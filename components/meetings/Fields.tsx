@@ -2,6 +2,8 @@
 // Copyright (C) 2026 Leviora Studio
 import { MeetingDateTimeField } from "./DateTimeField";
 import { Select } from "@/components/Select";
+import { Icon } from "@/components/ui/Icon";
+import { ChevronRight } from "lucide-react";
 import { meetingStates, topicKinds, topicStates, berlinInputDate } from "@/lib/meetings/validation";
 import type { meetings, meetingTopics } from "@/lib/db/schema";
 export function MeetingFields({ meeting, areaId }: { meeting?: typeof meetings.$inferSelect; areaId?: number }) {
@@ -29,7 +31,7 @@ export function TopicFields({ topic, manage = false, editableState = true, paren
       <div><label className="label">Art</label><Select portal name="kind" ariaLabel="Art" defaultValue={topic?.kind ?? "discussion"} options={Object.entries(topicKinds).map(([value,label]) => ({ value,label }))} /></div>
       <label className="block"><span className="label">Geplante Dauer (Minuten)</span><input name="durationMinutes" type="number" min={1} max={480} className="input" defaultValue={topic?.durationMinutes ?? 10} required /></label>
     </div>
-    <details className="rounded-lg border border-slate-200 p-3" open={!!topic?.presenter||!!topic?.motion}><summary className="cursor-pointer text-sm font-medium">Vortragende Person & Beschlussvorschlag (optional)</summary><div className="mt-4 space-y-4"><label className="block"><span className="label">Verantwortliche / Vortragende Person</span><input name="presenter" className="input" maxLength={200} defaultValue={topic?.presenter} /></label>
+    <details className="group/extra rounded-lg border border-subtle p-3" open={!!topic?.presenter||!!topic?.motion}><summary className="flex cursor-pointer list-none items-start gap-2 text-sm font-medium text-primary [&::-webkit-details-marker]:hidden"><Icon icon={ChevronRight} size={16} className="mt-0.5 shrink-0 text-muted transition-transform duration-fast group-open/extra:rotate-90"/><span className="min-w-0">Vortragende Person & Beschlussvorschlag (optional)</span></summary><div className="mt-4 space-y-4"><label className="block"><span className="label">Verantwortliche / Vortragende Person</span><input name="presenter" className="input" maxLength={200} defaultValue={topic?.presenter} /></label>
     <label className="block"><span className="label">Beschlussvorschlag</span><textarea aria-label="Beschlussvorschlag" name="motion" className="input" rows={3} maxLength={10000} defaultValue={topic?.motion} /></label>{topic?.isFinanceItem&&<p className="text-xs text-slate-500">Kartenfeld-Platzhalter wie {"{{requested_amount}}"} werden beim Anzeigen und Exportieren mit den aktuellen freigegebenen Kartenwerten ersetzt. Du kannst den Vorschlag für diesen TOP anpassen.</p>}</div></details>
     {editableState && <><div><label className="label">TOP-Status</label><Select portal name="state" ariaLabel="TOP-Status" defaultValue={topic?.state ?? "proposed"} options={Object.entries(topicStates).map(([value,label]) => ({ value,label }))} /></div>
     {topic&&<label className="block"><span className="label">Ergebnis / kurze Notiz</span><textarea aria-label="Ergebnis / kurze Notiz" name="outcome" className="input" rows={3} maxLength={10000} defaultValue={topic?.outcome} /></label>}</>}

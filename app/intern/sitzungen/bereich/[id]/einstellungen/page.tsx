@@ -56,10 +56,10 @@ export default async function AreaSettings({params}:{params:Promise<{id:string}>
         <MeetingActionForm preserveValues action={areaGrantAction.bind(null,id)} compact submit="Entfernen"><input type="hidden" name="subject" value={grant.userId?"user":"group"}/><input type="hidden" name="subjectId" value={grant.userId??grant.groupId??""}/><input type="hidden" name="accessLevel" value="remove"/></MeetingActionForm>
   </div>;})}</div>
     </CollapsibleSection>
+    {managementPeople&&<CollapsibleSection group="Zugriff" title="Verwaltungsrechte vergeben"><MeetingAreaManagementSettings areaId={id} {...managementPeople}/></CollapsibleSection>}
     {fullManagement&&<CollapsibleSection group="Gefahrenzone" tone="danger" title="Sitzungsbereich löschen">
       <DeleteConfirm action={deleteMeetingAreaAction.bind(null,id)} confirmName={area.name} buttonLabel="Sitzungsbereich löschen" title={`Sitzungsbereich „${area.name}“ löschen`}/>
     </CollapsibleSection>}
-    {managementPeople&&<CollapsibleSection group="Zugriff" title="Verwaltungsrechte vergeben"><MeetingAreaManagementSettings areaId={id} {...managementPeople}/></CollapsibleSection>}
     </AutoSettingsLayout>
   </div>;
 }

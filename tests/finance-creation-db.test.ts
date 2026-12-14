@@ -48,7 +48,8 @@ test("only admins create financial overviews (via a fiscal year); live read acce
   assert.equal(positions.length, 2);
   const copiedTop = positions.find(row => row.title === "Parent")!;
   assert.equal(positions.find(row => row.title === "Child")?.parentId, copiedTop.id);
-  assert.equal(copiedTop.plannedAmount, 10000);
+  assert.equal(copiedTop.plannedAmount, 2500, "a title's Ansatz is the sum of its davon items");
+  assert.equal(positions.find(row => row.title === "Child")?.haushaltstitel, "", "copied davon items never get an own title number");
   await assert.rejects(addYearAccount(admin, yearId, account.id), /bereits zum Haushaltsjahr/, "one overview per account and year");
 
   await db.delete(s.userGroups).where(eq(s.userGroups.userId, groupReader.id));

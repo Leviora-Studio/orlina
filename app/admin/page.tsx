@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Leviora Studio
 
+import { ACTION_ROW } from "@/components/ui/action-row";
 import Link from "next/link";
 import { BookOpenText, ChartPie, ChevronRight, FileSignature } from "lucide-react";
 import { Icon } from "@/components/ui/Icon";
@@ -46,7 +47,7 @@ export default async function AdminOverview() {
     <div className="space-y-6">
       <section className="card p-5">
         <h2 className="text-base font-semibold text-primary">Schnellzugriff</h2>
-        <div className="mt-3 flex flex-wrap gap-2">
+        <div className={`mt-3 ${ACTION_ROW}`}>
           <Link href="/admin/antragsboards" className="btn-secondary"><Icon icon={FileSignature} />Antragsboards verwalten / erstellen</Link>
           <Link href="/admin/kassenbuecher" className="btn-secondary"><Icon icon={BookOpenText} />Kassenbücher verwalten / erstellen</Link>
           <Link href="/admin/finanzboards" className="btn-secondary"><Icon icon={ChartPie} />Finanzboards</Link>

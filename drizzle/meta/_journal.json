@@ -904,6 +904,34 @@
       "when": 1796223600000,
       "tag": "0128_remove_pre_rename_api_tokens",
       "breakpoints": true
+    },
+    {
+      "idx": 129,
+      "version": "7",
+      "when": 1796310000000,
+      "tag": "0129_file_audit_log",
+      "breakpoints": true
+    },
+    {
+      "idx": 130,
+      "version": "7",
+      "when": 1796396400000,
+      "tag": "0130_finance_year_end_reserve",
+      "breakpoints": true
+    },
+    {
+      "idx": 131,
+      "version": "7",
+      "when": 1796482800000,
+      "tag": "0131_application_item_planning",
+      "breakpoints": true
+    },
+    {
+      "idx": 132,
+      "version": "7",
+      "when": 1796569200000,
+      "tag": "0132_personal_resource_order",
+      "breakpoints": true
     }
   ]
 }

@@ -449,7 +449,8 @@ html:has(.app-shell) body {
   }
   html.has-sticky-header .settings-nav {
     top: calc(var(--page-header-h, 0px) + 1.5rem);
-    max-height: calc(100vh - var(--page-header-h, 0px) - 2.5rem);
+    /* Kopf + Abstand (1,5rem) + unterer Seitenabstand (3rem) passen genau ins Fenster: kurze Seiten scrollen nicht nur wegen der Navigation. */
+    max-height: calc(100vh - var(--page-header-h, 0px) - 4.5rem);
   }
   html.has-sticky-header main [id] {
     scroll-margin-top: calc(var(--page-header-h, 0px) + 1rem);

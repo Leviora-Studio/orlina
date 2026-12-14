@@ -9,7 +9,7 @@ import { readFile } from "node:fs/promises";
 import { and, eq, max, sql } from "drizzle-orm";
 import { db } from "@/lib/db";
 import {
-  applicationDrafts, applicationItems, applicationPdfJobs, applicationReplacements, applicationVersions, attachments, boards, cardActivity, cards, locations,
+  applicationDrafts, applicationItems, cardBudgetPlans, type ApplicationItem, applicationPdfJobs, applicationReplacements, applicationVersions, attachments, boards, cardActivity, cards, locations,
   type ApplicationDraft, type Board, type Card,
 } from "@/lib/db/schema";
 import { absPath, deleteStoredFile, saveAntragBuffer, slotFileName } from "@/lib/attachments";
@@ -18,6 +18,7 @@ import { generateToken, isTokenConflict } from "@/lib/token";
 import { queueConfirmation } from "@/lib/email";
 import { activeRows } from "@/lib/trash-visibility";
 import { stageAttachmentTrash } from "@/lib/attachment-trash";
+import { cardFileFields, knownFileSha, logFileEvent, prehashStoredFiles, PUBLIC_ACTOR } from "@/lib/file-audit";
 import { applyTriggerAssignments } from "@/lib/trigger-assignments";
 import { amendmentStatusIds, applicationRoleIssues, loadRoleStatuses } from "@/lib/application-board-roles";
 import { DraftError, deleteDraft, requireDraft } from "@/lib/application-portal/drafts";
@@ -27,7 +28,8 @@ import { processApplicationPdf } from "@/lib/application-portal/jobs";
 import { renderApplicationPdf } from "@/lib/application-portal/pdf";
 import { getReceiptBranding } from "@/lib/receipt-branding";
 import { publicBaseUrl } from "@/lib/public-api";
-import { currentVersion } from "@/lib/application-portal/versions";
+import { currentVersion, versionItems } from "@/lib/application-portal/versions";
+import { carryOverAllocations } from "@/lib/application-portal/item-plan";
 import { withdrawCardTx } from "@/lib/application-portal/withdrawal";
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
@@ -111,6 +113,20 @@ async function insertVersionTx(tx: Tx, cardId: number, version: number, data: Dr
   return row.id;
 }
 
+/**
+ * Haushaltstitel je Position auf die neue Fassung übertragen (gleiche Anlage, Bezeichnung
+ * und Produktname); nicht zuordenbare Positionszeilen entfallen. Neue Revision, damit
+ * offene Entwürfe der alten Positionen nicht mehr gespeichert werden können.
+ */
+async function carryOverItemPlanTx(tx: Tx, cardId: number, oldItems: ApplicationItem[], newItems: ApplicationItem[]) {
+  const [plan] = await tx.select().from(cardBudgetPlans).where(eq(cardBudgetPlans.cardId, cardId));
+  if (!plan || !plan.allocations.some((row) => row.itemId != null)) return;
+  const next = carryOverAllocations(plan.allocations, oldItems, newItems);
+  await tx.update(cardBudgetPlans).set({ allocations: next, revision: plan.revision + 1 }).where(eq(cardBudgetPlans.cardId, cardId));
+  const carried = next.filter((row) => row.itemId != null).length, dropped = plan.allocations.filter((row) => row.itemId != null).length - carried;
+  await tx.insert(cardActivity).values({ cardId, userId: null, type: "budget_plan", detail: `Haushaltstitel-Einplanung an neue Fassung angepasst: ${carried} Position(en) übernommen${dropped ? `, ${dropped} entfallen (Position nicht mehr enthalten oder geändert)` : ""}.` });
+}
+
 async function lockedRoutingTx(tx: Tx, location: PortalLocation): Promise<{ board: Board; statusId: number }> {
   const [route] = await tx.select({ boardId: locations.targetBoardId, statusId: locations.targetStatusId }).from(locations).where(and(activeRows.locations, eq(locations.id, location.id))).for("share");
   const [board] = route?.boardId ? await tx.select().from(boards).where(and(activeRows.boards, eq(boards.id, route.boardId))).for("share") : [];
@@ -129,7 +145,10 @@ async function createCardTx(tx: Tx, cardId: number, token: string, data: DraftDa
   });
   await tx.insert(cardActivity).values({ cardId, userId: null, type: "created", detail });
   const number = await assignCardNumberTx(tx, routing.board.id, cardId);
-  if (prepared.studentCard) await tx.insert(attachments).values({ cardId, kind: "student_card", filename: slotFileName("student_card", prepared.studentCard.filename, number), path: prepared.studentCard.relPath, mime: prepared.studentCard.mime, size: prepared.studentCard.size });
+  if (prepared.studentCard) {
+    const [file] = await tx.insert(attachments).values({ cardId, kind: "student_card", filename: slotFileName("student_card", prepared.studentCard.filename, number), path: prepared.studentCard.relPath, mime: prepared.studentCard.mime, size: prepared.studentCard.size }).returning();
+    await logFileEvent(tx, { ...cardFileFields(file), action: "upload", actor: PUBLIC_ACTOR, boardId: routing.board.id, sha256: prepared.studentCard.sha256, details: { source: "portal", originalFilename: prepared.studentCard.filename } });
+  }
   const versionId = await insertVersionTx(tx, cardId, 1, data, location, draft, settings, hash);
   const [card] = await tx.select({ createdAt: cards.createdAt }).from(cards).where(eq(cards.id, cardId));
   await queueConfirmation(tx, "application", routing.board.id, data.applicant.email.trim(), { receiptScope: { kind: "location", id: location.id }, title: data.event.title.trim(), applicant: data.applicant.name.trim(), number, statusLink: token, receivedAt: card.createdAt.toISOString() });
@@ -208,6 +227,10 @@ async function submitAmendment(draft: ApplicationDraft, data: DraftData, locatio
   const [existingCard] = await db.select().from(attachments).where(and(eq(attachments.cardId, cardId), eq(attachments.kind, "student_card")));
   const existingSha = existingCard ? await readFile(absPath(existingCard.path)).then((bytes) => createHash("sha256").update(bytes).digest("hex")).catch(() => null) : null;
   const replaceStudentCard = !!draft.studentCardSha256 && draft.studentCardSha256 !== existingSha;
+  // Prüfsumme des abzulösenden Antrags-PDF außerhalb der Sperren (Protokoll, sonst Platte).
+  const preVersion = await currentVersion(cardId);
+  const [prePdf] = preVersion?.pdfAttachmentId != null ? await db.select({ id: attachments.id, path: attachments.path }).from(attachments).where(eq(attachments.id, preVersion.pdfAttachmentId)) : [];
+  const hashes = await prehashStoredFiles(prePdf ? [{ fileTable: "attachments", fileId: prePdf.id, path: prePdf.path }] : []);
   const prepared: Prepared = { studentCard: replaceStudentCard ? await copyDraftStudentCard(draft, cardId) : null };
   try {
     const outcome = await db.transaction(async (tx) => {
@@ -224,13 +247,22 @@ async function submitAmendment(draft: ApplicationDraft, data: DraftData, locatio
       if (!current) throw new SubmissionError("Für diesen Antrag gibt es keine Fassung aus dem Antragsportal.");
       const now = new Date();
       await tx.update(applicationVersions).set({ supersededAt: now }).where(eq(applicationVersions.id, current.id));
-      if (current.pdfAttachmentId != null) await tx.update(attachments).set({ kind: "previous_version" }).where(and(eq(attachments.id, current.pdfAttachmentId), eq(attachments.kind, "finance_request")));
+      if (current.pdfAttachmentId != null) {
+        const [reclassified] = await tx.update(attachments).set({ kind: "previous_version" }).where(and(eq(attachments.id, current.pdfAttachmentId), eq(attachments.kind, "finance_request"))).returning();
+        if (reclassified) await logFileEvent(tx, { ...cardFileFields(reclassified), action: "reclassify", actor: PUBLIC_ACTOR, boardId: card.boardId,
+          sha256: await knownFileSha(tx, "attachments", reclassified.id, reclassified.path, hashes), details: { source: "portal", kindBefore: "finance_request", kindAfter: "previous_version", version: current.version } });
+      }
+      const oldItems = await versionItems(current.id, tx);
       const versionId = await insertVersionTx(tx, cardId, current.version + 1, data, location, draft, settings, hash);
+      await carryOverItemPlanTx(tx, cardId, oldItems, await versionItems(versionId, tx));
       const inResubmit = board.resubmitStatusId === card.statusId;
       await tx.update(cards).set({ locationId: location.id, title: data.event.title.trim(), applicant: data.applicant.name.trim(), submitterEmail: data.applicant.email.trim(), requestedAmount: totals(data).total, eventDate: data.event.date, amendedAt: now, amendmentSeenAt: null, updatedAt: now, ...(inResubmit ? { resubmittedAt: now } : {}) }).where(eq(cards.id, cardId));
       if (prepared.studentCard) {
-        if (existingCard) await stageAttachmentTrash(tx, cardId, existingCard.id, null);
-        await tx.insert(attachments).values({ cardId, kind: "student_card", filename: slotFileName("student_card", prepared.studentCard.filename, card.number), path: prepared.studentCard.relPath, mime: prepared.studentCard.mime, size: prepared.studentCard.size });
+        const before = existingCard ? { fileId: existingCard.id, filename: existingCard.filename, size: existingCard.size, mime: existingCard.mime, sha256: existingSha } : null;
+        const trashEntryId = existingCard ? await stageAttachmentTrash(tx, cardId, existingCard.id, null, { audit: false }) : null;
+        const [file] = await tx.insert(attachments).values({ cardId, kind: "student_card", filename: slotFileName("student_card", prepared.studentCard.filename, card.number), path: prepared.studentCard.relPath, mime: prepared.studentCard.mime, size: prepared.studentCard.size }).returning();
+        await logFileEvent(tx, { ...cardFileFields(file), action: before ? "replace" : "upload", actor: PUBLIC_ACTOR, boardId: card.boardId, sha256: prepared.studentCard.sha256,
+          details: { source: "portal", originalFilename: prepared.studentCard.filename, ...(before ? { before: { ...before, trashEntryId } } : {}) } });
       }
       await tx.insert(cardActivity).values({ cardId, userId: null, type: "amendment", detail: `Neue Fassung ${current.version + 1} über den Status-Link eingereicht` });
       await tx.delete(applicationDrafts).where(eq(applicationDrafts.id, draft.id));

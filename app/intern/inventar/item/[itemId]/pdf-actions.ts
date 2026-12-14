@@ -6,7 +6,7 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { revalidatePath } from "next/cache";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { db } from "@/lib/db";
 import { inventoryAttachments } from "@/lib/db/schema";
 import { requireUser } from "@/lib/auth";
@@ -19,6 +19,7 @@ import { getInventoryAttachmentById } from "@/lib/inventory-attachments";
 import { absPath, deleteStoredFile, saveNamedBuffer } from "@/lib/attachments";
 import { allowRequest } from "@/lib/rate-limit";
 import { applyEditsAndSign } from "@/lib/pdf-apply";
+import { inventoryFileFields, logFileEvent, prehashStoredFile, userActor } from "@/lib/file-audit";
 import type {
   SavePdfInput,
   SavePdfResult,
@@ -82,16 +83,29 @@ export async function saveInventoryPdfEditsAction(
       "application/pdf",
     );
     const oldPath = att.path;
-    await db
-      .update(inventoryAttachments)
-      .set({
-        path: saved.relPath,
-        size: saved.size,
-        mime: "application/pdf",
-        uploadedAt: new Date(),
-        uploadedBy: user.id,
-      })
-      .where(eq(inventoryAttachments.id, att.id));
+    const beforeSha = await prehashStoredFile("inventory_attachments", att.id, oldPath);
+    try {
+      await db.transaction(async (tx) => {
+        const [updated] = await tx
+          .update(inventoryAttachments)
+          .set({
+            path: saved.relPath,
+            size: saved.size,
+            mime: "application/pdf",
+            uploadedAt: new Date(),
+            uploadedBy: user.id,
+          })
+          .where(and(eq(inventoryAttachments.id, att.id), eq(inventoryAttachments.path, oldPath)))
+          .returning();
+        if (!updated) throw new Error("attachment-changed");
+        await logFileEvent(tx, { ...inventoryFileFields(updated), action: signed ? "sign_replace" : "edit_replace", actor: userActor(user.id), sha256: saved.sha256,
+          details: { source: "web", before: { kind: att.kind, size: att.size, mime: att.mime, sha256: beforeSha } } });
+      });
+    } catch (error) {
+      await deleteStoredFile(saved.relPath);
+      if ((error as Error)?.message === "attachment-changed") return { ok: false, error: "Die PDF-Datei wurde inzwischen geändert oder gelöscht. Bitte neu öffnen." };
+      throw error;
+    }
     await deleteStoredFile(oldPath);
     revalidatePath(`/intern/inventar/item/${item.id}`);
     return { ok: true, attachmentId: att.id, signed, warning };
@@ -104,19 +118,30 @@ export async function saveInventoryPdfEditsAction(
     outPdf,
     "application/pdf",
   );
-  const [ins] = await db
-    .insert(inventoryAttachments)
-    .values({
-      itemId: item.id,
-      loanId: att.loanId,
-      kind: att.kind,
-      filename: newName,
-      path: saved.relPath,
-      mime: "application/pdf",
-      size: saved.size,
-      uploadedBy: user.id,
-    })
-    .returning({ id: inventoryAttachments.id });
+  let ins: { id: number };
+  try {
+    ins = await db.transaction(async (tx) => {
+      const [row] = await tx
+        .insert(inventoryAttachments)
+        .values({
+          itemId: item.id,
+          loanId: att.loanId,
+          kind: att.kind,
+          filename: newName,
+          path: saved.relPath,
+          mime: "application/pdf",
+          size: saved.size,
+          uploadedBy: user.id,
+        })
+        .returning();
+      await logFileEvent(tx, { ...inventoryFileFields(row), action: signed ? "sign_new" : "edit_new", actor: userActor(user.id), sha256: saved.sha256,
+        details: { source: "web", sourceFile: { fileId: att.id, filename: att.filename, kind: att.kind } } });
+      return row;
+    });
+  } catch (error) {
+    await deleteStoredFile(saved.relPath);
+    throw error;
+  }
   revalidatePath(`/intern/inventar/item/${item.id}`);
   return { ok: true, attachmentId: ins.id, signed, warning };
 }

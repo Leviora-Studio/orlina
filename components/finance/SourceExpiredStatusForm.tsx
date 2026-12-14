@@ -37,7 +37,7 @@ export function SourceExpiredStatusForm({
             ...statuses.map((status) => ({ value: String(status.id), label: status.name })),
           ]}
         />
-        <button type="submit" disabled={pending} className="btn-secondary btn-sm">
+        <button type="submit" disabled={pending} className="btn-secondary">
           Speichern
         </button>
       </div>

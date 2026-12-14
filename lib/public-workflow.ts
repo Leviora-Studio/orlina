@@ -8,6 +8,7 @@ import { MAX_PUBLIC_OTHER_FILES } from "@/lib/constants";
 import { nextReceiptIndex, receiptFileName, saveAntragFile, deleteStoredFile } from "@/lib/attachments";
 import { doneSinceForStatus } from "@/lib/done-archive";
 import { isArchiveTriggerEnabled } from "@/lib/board-trigger-policy";
+import { cardFileFields, logFileEvent, PUBLIC_ACTOR, sha256OfStoredFile } from "@/lib/file-audit";
 
 export type UploadPurpose = "general" | "resubmission" | "receipt";
 export class PublicWorkflowError extends Error {}
@@ -42,7 +43,9 @@ async function lockedWorkflow(tx: Tx, cardId: number) {
   return { card, board, gates, inReceiptSource: !!status?.isReceiptTrigger };
 }
 
-export async function insertPublicAttachment(cardId: number, purpose: UploadPurpose, saved: { filename: string; relPath: string; mime: string; size: number }) {
+export async function insertPublicAttachment(cardId: number, purpose: UploadPurpose, saved: { filename: string; relPath: string; mime: string; size: number; sha256?: string }) {
+  // Prüfsumme vor der Transaktion (normalerweise bereits beim Speichern berechnet).
+  const sha256 = saved.sha256 ?? await sha256OfStoredFile(saved.relPath);
   return db.transaction(async (tx) => {
     const { card, gates } = await lockedWorkflow(tx, cardId);
     if (card.lockedAt && purpose !== "receipt") throw new PublicWorkflowError("Dieser Antrag ist gesperrt. Nur Quittungen können ergänzt werden.");
@@ -50,15 +53,22 @@ export async function insertPublicAttachment(cardId: number, purpose: UploadPurp
     const existing = await tx.select({ filename: attachments.filename }).from(attachments).where(trashAnd(activeRows.attachments, and(eq(attachments.cardId, cardId), eq(attachments.kind, "other"))));
     if (existing.length >= MAX_PUBLIC_OTHER_FILES) throw new PublicWorkflowError("Maximale Anzahl an Dateien erreicht.");
     const filename = purpose === "receipt" ? receiptFileName(card.number, nextReceiptIndex(card.number, existing.map((a) => a.filename)), saved.filename) : saved.filename;
-    await tx.insert(attachments).values({ cardId, kind: "other", uploadPurpose: purpose, filename, path: saved.relPath, mime: saved.mime, size: saved.size, uploadedBy: null });
+    const [inserted] = await tx.insert(attachments).values({ cardId, kind: "other", uploadPurpose: purpose, filename, path: saved.relPath, mime: saved.mime, size: saved.size, uploadedBy: null }).returning();
     await tx.update(cards).set({ updatedAt: new Date() }).where(eq(cards.id, cardId));
+    await logFileEvent(tx, { ...cardFileFields(inserted), action: "upload", actor: PUBLIC_ACTOR, boardId: card.boardId, sha256,
+      details: { source: "public", purpose, ...(filename !== saved.filename ? { originalFilename: saved.filename } : {}) } });
     return filename;
   });
 }
 
 /** File IO precedes the short transaction. Any failed DB association removes
  * exactly that new file; existing attachments are never touched. */
-export async function storePublicAttachment(cardId: number, purpose: UploadPurpose, file: File, dependencies = {
+type SavedPublicFile = { filename: string; relPath: string; mime: string; size: number; sha256?: string };
+export async function storePublicAttachment(cardId: number, purpose: UploadPurpose, file: File, dependencies: {
+  save: (cardId: number, file: File) => Promise<SavedPublicFile>;
+  insert: (cardId: number, purpose: UploadPurpose, saved: SavedPublicFile) => Promise<string>;
+  remove: (relPath: string) => Promise<void>;
+} = {
   save: saveAntragFile, insert: insertPublicAttachment, remove: deleteStoredFile,
 }) {
   const saved = await dependencies.save(cardId, file);

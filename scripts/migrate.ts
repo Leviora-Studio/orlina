@@ -20,7 +20,7 @@ async function main() {
       IF (TG_OP = 'DELETE') THEN rec := OLD; ELSE rec := NEW; END IF;
       PERFORM pg_notify(
         'card_change',
-        json_build_object('boardId', rec.board_id, 'token', rec.token)::text
+        json_build_object('boardId', rec.board_id, 'cardId', rec.id)::text
       );
       RETURN rec;
     END;
@@ -36,28 +36,26 @@ async function main() {
   // Inventar-Realtime — spiegelt lib/realtime.ts ensureInventoryChangeTrigger().
   await pool.query(`
     CREATE OR REPLACE FUNCTION notify_inventory_change() RETURNS trigger AS $fn$
-    DECLARE rec record; v_board int; v_token text;
+    DECLARE rec record; v_board int; v_loan int;
     BEGIN
       IF (TG_OP = 'DELETE') THEN rec := OLD; ELSE rec := NEW; END IF;
-      v_board := NULL; v_token := NULL;
+      v_board := NULL; v_loan := NULL;
       IF TG_TABLE_NAME = 'inventory_items' THEN
         v_board := rec.board_id;
       ELSIF TG_TABLE_NAME = 'inventory_loans' THEN
         SELECT board_id INTO v_board FROM inventory_items WHERE id = rec.item_id;
-        v_token := rec.token;
-      ELSIF TG_TABLE_NAME = 'inventory_attachments' THEN
-        -- rec.loan_id nur hier referenzieren: nur diese Tabelle hat die Spalte.
+        v_loan := rec.id;
+      ELSIF TG_TABLE_NAME IN ('inventory_attachments', 'inventory_loan_items') THEN
+        -- rec.loan_id nur hier referenzieren: nur diese Tabellen haben die Spalte.
         SELECT board_id INTO v_board FROM inventory_items WHERE id = rec.item_id;
-        IF rec.loan_id IS NOT NULL THEN
-          SELECT token INTO v_token FROM inventory_loans WHERE id = rec.loan_id;
-        END IF;
+        v_loan := rec.loan_id;
       ELSE
         -- inventory_defects u. a.: nur item_id vorhanden, KEIN loan_id.
         SELECT board_id INTO v_board FROM inventory_items WHERE id = rec.item_id;
       END IF;
       PERFORM pg_notify(
         'inventory_change',
-        json_build_object('boardId', v_board, 'token', v_token)::text
+        json_build_object('boardId', v_board, 'loanId', v_loan)::text
       );
       RETURN rec;
     END;

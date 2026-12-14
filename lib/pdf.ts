@@ -6,7 +6,7 @@ import { PDFDocument, StandardFonts, rgb, type PDFFont, type PDFImage, PDFString
 import { formatDateTime } from "@/lib/dates";
 import QRCode from "qrcode";
 import { renderPdf, withPdfFallback } from "@/lib/pdf-render/chromium";
-import { esc, factsHtml, htmlDocument, PDF_COLORS, pngDataUrl, safeHref } from "@/lib/pdf-render/document";
+import { esc, factsHtml, FOOTER_LIFT_MM, htmlDocument, PDF_COLORS, pdfRgb, pngDataUrl, safeHref } from "@/lib/pdf-render/document";
 import { PDF_TEMPLATE_FONT_FACES } from "@/lib/pdf-render/fonts.generated";
 
 /**
@@ -87,10 +87,14 @@ export function wrapText(
 
 export type ReceiptBranding = { organization:string; logoPng?:string|null };
 type ReceiptData={kind:"application"|"inventory"|"feedback";title:string;applicant:string;eingang:Date;statusLink:string;number?:string|null;feedbackText?:string;branding?:ReceiptBranding};
+/** SVG-Pfad eines abgerundeten Rechtecks (Ursprung oben links, y nach unten) für `drawSvgPath`. */
+function roundedRectPath(w:number,h:number,r:number):string{
+  return `M ${r} 0 H ${w-r} Q ${w} 0 ${w} ${r} V ${h-r} Q ${w} ${h} ${w-r} ${h} H ${r} Q 0 ${h} 0 ${h-r} V ${r} Q 0 0 ${r} 0 Z`;
+}
 /** Shared letter layout for downloaded receipts and system-mail attachments. */
 async function legacyBuildReceipt(data:ReceiptData):Promise<Uint8Array>{
   const doc=await PDFDocument.create();const regular=await doc.embedFont(StandardFonts.Helvetica),bold=await doc.embedFont(StandardFonts.HelveticaBold);
-  const W=595.28,H=841.89,left=57,right=538,width=right-left,ink=rgb(.12,.15,.19),muted=rgb(.38,.42,.47),rule=rgb(.82,.85,.88);
+  const W=595.28,H=841.89,left=51,right=W-51,width=right-left,ink=rgb(...pdfRgb("ink")),secondary=rgb(...pdfRgb("secondary")),muted=rgb(...pdfRgb("muted")),rule=rgb(...pdfRgb("rule")),hairline=rgb(...pdfRgb("hairline")),brand=rgb(...pdfRgb("brand")),brandInk=rgb(...pdfRgb("brandInk"));
   const organization=winAnsiSafe(data.branding?.organization?.trim()||"Orlina");
   let logo:PDFImage|undefined;
   if(data.branding?.logoPng)logo=await doc.embedPng(Buffer.from(data.branding.logoPng,"base64"));
@@ -104,12 +108,12 @@ async function legacyBuildReceipt(data:ReceiptData):Promise<Uint8Array>{
     if(!first){page.drawText("Empfangsbestätigung - Fortsetzung",{x:left,y,size:9,font:regular,color:muted});y-=32;}
   };
   header(true);
-  const text=(raw:string,opts:{size?:number;bold?:boolean;color?:ReturnType<typeof rgb>;after?:number;link?:string}={})=>{
-    const size=opts.size??10.5,font=opts.bold?bold:regular;
-    for(const paragraph of winAnsiSafe(raw,{keepNewlines:true}).split("\n"))for(const line of wrapText(paragraph,font,size,width)){
+  const text=(raw:string,opts:{size?:number;bold?:boolean;color?:ReturnType<typeof rgb>;after?:number;link?:string;indent?:number}={})=>{
+    const size=opts.size??10.5,font=opts.bold?bold:regular,x=left+(opts.indent??0);
+    for(const paragraph of winAnsiSafe(raw,{keepNewlines:true}).split("\n"))for(const line of wrapText(paragraph,font,size,width-2*(opts.indent??0))){
       if(y<82){page=doc.addPage([W,H]);header(false);}
-      page.drawText(line,{x:left,y,size,font,color:opts.color??ink});
-      if(opts.link&&line){const annotation=doc.context.obj({Type:"Annot",Subtype:"Link",Rect:[left,y-2,left+font.widthOfTextAtSize(line,size),y+size],Border:[0,0,0],A:{Type:"Action",S:"URI",URI:PDFString.of(opts.link)}});const ref=doc.context.register(annotation);page.node.addAnnot(ref);}
+      page.drawText(line,{x,y,size,font,color:opts.color??ink});
+      if(opts.link&&line){const annotation=doc.context.obj({Type:"Annot",Subtype:"Link",Rect:[x,y-2,x+font.widthOfTextAtSize(line,size),y+size],Border:[0,0,0],A:{Type:"Action",S:"URI",URI:PDFString.of(opts.link)}});const ref=doc.context.register(annotation);page.node.addAnnot(ref);}
       y-=size*1.45;
     }
     y-=opts.after??9;
@@ -118,7 +122,7 @@ async function legacyBuildReceipt(data:ReceiptData):Promise<Uint8Array>{
   text("EMPFANGSBESTÄTIGUNG",{size:9,bold:true,color:muted,after:22});
   field("Eingereicht von",data.applicant||"Ohne Namensangabe");
   const copy=receiptCopy(data.kind);
-  text(copy.headline,{size:17,bold:true,after:13});
+  text(copy.headline,{size:20,bold:true,after:13});
   if(data.number)text(`Vorgangsnummer: ${data.number}`,{size:10,bold:true,after:5});
   text(`Eingegangen am ${formatDateTime(data.eingang,"long")}`,{size:9.5,color:muted,after:22});
   text(copy.greeting,{after:12});
@@ -127,13 +131,21 @@ async function legacyBuildReceipt(data:ReceiptData):Promise<Uint8Array>{
   if(data.feedbackText){text("Eingereichtes Feedback",{size:9,bold:true,color:muted,after:6});text(data.feedbackText,{after:18});}
   // Keep the status section and closing together instead of orphaning a private URL.
   if(y<280){page=doc.addPage([W,H]);header(false);}
-  text(copy.statusHeading,{size:11,bold:true,after:6});
-  text(copy.statusText,{after:6});
-  text(data.statusLink,{size:9,color:rgb(.12,.28,.52),after:12,link:data.statusLink});
-  text(copy.privacyText,{size:9,color:muted,after:20});
+  // Status-Link-Box wie in der App: helle Akzentfläche, abgerundet, Inhalt eingerückt.
+  const pad=13,lines=(raw:string,font:PDFFont,size:number)=>winAnsiSafe(raw,{keepNewlines:true}).split("\n").reduce((n,p)=>n+wrapText(p,font,size,width-2*pad).length,0);
+  const advance=11*1.45+6+lines(copy.statusText,regular,10.5)*10.5*1.45+6+lines(data.statusLink,regular,9)*9*1.45+8+(lines(copy.privacyText,regular,9)-1)*9*1.45;
+  const boxTop=y+4,boxHeight=2*pad+8.8+advance+3;
+  page.drawSvgPath(roundedRectPath(width,boxHeight,6),{x:left,y:boxTop,color:rgb(...pdfRgb("brandWash")),borderColor:rgb(...pdfRgb("brandLight")),borderWidth:.6});
+  y=boxTop-pad-8.8;
+  text(copy.statusHeading,{size:11,bold:true,after:6,indent:pad});
+  text(copy.statusText,{color:secondary,after:6,indent:pad});
+  text(data.statusLink,{size:9,color:brand,after:8,link:data.statusLink,indent:pad});
+  text(copy.privacyText,{size:9,color:brandInk,after:0,indent:pad});
+  y=Math.min(y,boxTop-boxHeight)-24;
   text(copy.closing,{after:3});text(organization,{bold:true,after:20});
-  text(copy.disclaimer,{size:8.5,color:muted,after:0});
-  const pages=doc.getPages();for(let i=0;i<pages.length;i++){const p=pages[i];p.drawLine({start:{x:left,y:53},end:{x:right,y:53},thickness:.5,color:rule});p.drawText("Automatisch erstellte Empfangsbestätigung",{x:left,y:36,size:8,font:regular,color:muted});const label=`Seite ${i+1} von ${pages.length}`;p.drawText(label,{x:right-regular.widthOfTextAtSize(label,8),y:36,size:8,font:regular,color:muted});}
+  if(y<82){page=doc.addPage([W,H]);header(false);}// Trennlinie nie allein am Seitenende lassen.
+  page.drawLine({start:{x:left,y:y+14},end:{x:right,y:y+14},thickness:.5,color:hairline});text(copy.disclaimer,{size:8.5,color:muted,after:0});
+  const pages=doc.getPages();for(let i=0;i<pages.length;i++){const p=pages[i];p.drawLine({start:{x:left,y:48},end:{x:right,y:48},thickness:.5,color:rule});p.drawText("Automatisch erstellte Empfangsbestätigung",{x:left,y:30,size:8,font:regular,color:muted});const label=`Seite ${i+1} von ${pages.length}`;p.drawText(label,{x:right-regular.widthOfTextAtSize(label,8),y:30,size:8,font:regular,color:muted});}
   doc.setTitle("Empfangsbestätigung");doc.setAuthor(organization);return doc.save();
 }
 /** Empfangsbestätigung: Chromium-Brieflayout, bei fehlendem Chromium pdf-lib. */
@@ -148,50 +160,48 @@ async function chromiumReceipt(data:ReceiptData):Promise<Uint8Array>{
   const logo=pngDataUrl(data.branding?.logoPng);
   const href=safeHref(data.statusLink);
   // QR-Code als Vektor (SVG), enthält ausschließlich den ohnehin gedruckten Status-Link.
-  const qr=await QRCode.toString(data.statusLink,{type:"svg",errorCorrectionLevel:"M",margin:0,color:{dark:"#151b24",light:"#ffffff"}});
+  const qr=await QRCode.toString(data.statusLink,{type:"svg",errorCorrectionLevel:"M",margin:0,color:{dark:PDF_COLORS.ink,light:"#ffffff"}});
   const kindLabel=data.kind==="inventory"?"Inventaranfrage":data.kind==="feedback"?"Feedback":"Antrag";
   const subjectLabel=data.kind==="inventory"?"Angefragte Gegenstände":data.kind==="feedback"?"Feedback-Bereich":"Antragsgegenstand";
   const css=`
-    .letterhead{display:flex;justify-content:space-between;align-items:flex-start;gap:24pt;padding-bottom:10pt;border-bottom:.75pt solid ${PDF_COLORS.rule}}
-    .letterhead .org{font-size:13pt;font-weight:600;line-height:1.3;max-width:120mm}
-    .letterhead img{max-width:39mm;max-height:18mm;object-fit:contain}
-    .top{display:grid;grid-template-columns:1fr 60mm;gap:18pt;margin-top:22pt}
-    .kicker{font-size:8pt;font-weight:500;color:${PDF_COLORS.muted}}
-    .info{border-left:.5pt solid ${PDF_COLORS.rule};padding-left:10pt}
-    .info dt{font-size:7.5pt;font-weight:500;color:${PDF_COLORS.muted};margin-top:6pt}
-    .info dt:first-child{margin-top:0}
-    .info dd{margin:1pt 0 0;font-size:9.5pt}
-    h1{font-size:16pt}
-    .body{margin-top:12pt;font-size:10pt;line-height:1.55;max-width:150mm}
+    /* Briefkopf, Titelzeile und Infoblock aus BASE_CSS; die Dokumentart steht wie in den übrigen Dokumenten optisch über dem Titel (DOM-Reihenfolge unverändert). */
+    .doc-top>div:first-child{display:flex;flex-direction:column-reverse;align-items:flex-start;gap:6pt}
+    .body{margin-top:14pt;font-size:10pt;line-height:1.55;max-width:150mm}
     .body p+p{margin-top:8pt}
-    .statusbox{display:grid;grid-template-columns:1fr 28mm;gap:14pt;align-items:center;margin-top:20pt;padding:11pt 13pt;border:.75pt solid ${PDF_COLORS.brandLight};background:${PDF_COLORS.brandWash};border-radius:4pt;break-inside:avoid}
-    .statusbox h2{font-size:10pt}
-    .statusbox .link{display:block;margin-top:5pt;font-size:8.5pt;line-height:1.45;word-break:break-all;color:${PDF_COLORS.brand}}
-    .statusbox .privacy{margin-top:6pt;font-size:8pt;color:${PDF_COLORS.secondary}}
+    .factcard{margin-top:16pt;padding:2pt 12pt}
+    .factcard .facts{border-top:0}
+    .factcard .facts>div:last-child dt,.factcard .facts>div:last-child dd{border-bottom:0}
+    .feedback{margin-top:12pt;break-inside:auto;-webkit-box-decoration-break:clone;box-decoration-break:clone}
+    .feedback p{margin-top:4pt;font-size:10pt;line-height:1.55;white-space:pre-wrap;orphans:2;widows:2}
+    .statusbox{display:grid;grid-template-columns:1fr 28mm;gap:14pt;align-items:center;margin-top:18pt;padding:12pt 13pt;border:.5pt solid ${PDF_COLORS.brandLight};background:${PDF_COLORS.brandWash};border-radius:6pt;break-inside:avoid}
+    .statusbox h2{font-size:10.5pt;color:${PDF_COLORS.ink}}
+    .statusbox .text{margin-top:3pt;color:${PDF_COLORS.secondary}}
+    .statusbox .link{display:block;margin-top:6pt;font-size:8.5pt;line-height:1.45;font-weight:500;word-break:break-all;color:${PDF_COLORS.brand}}
+    .statusbox .privacy{margin-top:6pt;font-size:8pt;color:${PDF_COLORS.brandInk}}
     .qr{width:28mm;text-align:center}
-    .qr svg{width:28mm;height:28mm;display:block;background:#fff;padding:2.5mm;border-radius:2pt}
+    .qr svg{width:28mm;height:28mm;display:block;background:#fff;padding:2.5mm;border:.5pt solid ${PDF_COLORS.brandLight};border-radius:4pt}
     .qr span{display:block;margin-top:3pt;font-size:6.5pt;line-height:1.25;color:${PDF_COLORS.muted}}
     .closing{margin-top:20pt;font-size:10pt}
-    .closing strong{display:block;margin-top:2pt;font-weight:600}
+    .closing strong{display:block;margin-top:2pt;font-weight:700;letter-spacing:-.005em}
     .disclaimer{margin-top:22pt;padding-top:8pt;border-top:.5pt solid ${PDF_COLORS.hairline};font-size:8pt;color:${PDF_COLORS.muted}}`;
   const facts:[string,string][]=[[subjectLabel,data.title],["Eingereicht von",data.applicant||"Ohne Namensangabe"]];
   const body=`
     <div class="letterhead"><div class="org">${esc(organization)}</div>${logo?`<img src="${logo}" alt="">`:""}</div>
-    <div class="top">
-      <div><h1 style="margin-top:0">${esc(copy.headline)}</h1><p class="muted" style="margin-top:4pt">Empfangsbestätigung</p></div>
-      <dl class="info">
+    <div class="doc-top">
+      <div><h1>${esc(copy.headline)}</h1><p class="sub"><span class="chip info">Empfangsbestätigung</span></p></div>
+      <dl class="infoblock card paper">
         ${data.number?`<dt>Vorgangsnummer</dt><dd class="mono">${esc(data.number)}</dd>`:""}
         <dt>Eingegangen am</dt><dd>${esc(formatDateTime(data.eingang,"long"))}</dd>
-        <dt>Art</dt><dd>${esc(kindLabel)}</dd>
+        <dt>Art</dt><dd><span class="chip">${esc(kindLabel)}</span></dd>
       </dl>
     </div>
     <div class="body"><p>${esc(copy.greeting)}</p><p>${esc(copy.introduction)}</p></div>
-    <div style="margin-top:16pt">${factsHtml(facts)}</div>
-    ${data.feedbackText?`<div style="margin-top:14pt"><div class="label">Eingereichtes Feedback</div><p style="margin-top:3pt;white-space:pre-wrap">${esc(data.feedbackText)}</p></div>`:""}
+    <div class="card factcard">${factsHtml(facts)}</div>
+    ${data.feedbackText?`<div class="card feedback"><div class="label">Eingereichtes Feedback</div><p>${esc(data.feedbackText)}</p></div>`:""}
     <div class="statusbox">
       <div>
         <h2>${esc(copy.statusHeading)}</h2>
-        <p style="margin-top:3pt">${esc(copy.statusText)}</p>
+        <p class="text">${esc(copy.statusText)}</p>
         ${href?`<a class="link" href="${esc(href)}">${esc(data.statusLink)}</a>`:`<span class="link">${esc(data.statusLink)}</span>`}
         <p class="privacy">${esc(copy.privacyText)}</p>
       </div>
@@ -200,9 +210,9 @@ async function chromiumReceipt(data:ReceiptData):Promise<Uint8Array>{
     <div class="closing">${esc(copy.closing)}<strong>${esc(organization)}</strong></div>
     <p class="disclaimer">${esc(copy.disclaimer)}</p>`;
   return renderPdf(htmlDocument({title:"Empfangsbestätigung",css,body}),{
-    margin:{top:20,right:20,bottom:22,left:20},
+    margin:{top:18,right:18,bottom:20,left:18},
     headerTemplate:"<span></span>",
-    footerTemplate:`<style>${PDF_TEMPLATE_FONT_FACES}</style><div style="width:100%;margin:0 20mm;padding-top:2.5mm;border-top:0.5pt solid ${PDF_COLORS.rule};display:flex;justify-content:space-between;font-family:'IBM Plex Sans',Helvetica,Arial,sans-serif;font-size:7pt;color:${PDF_COLORS.muted}"><span>Automatisch erstellte Empfangsbestätigung</span><span>Seite <span class="pageNumber"></span> von <span class="totalPages"></span></span></div>`,
+    footerTemplate:`<style>${PDF_TEMPLATE_FONT_FACES}</style><div style="width:100%;margin:0 18mm ${FOOTER_LIFT_MM}mm;padding-top:2.5mm;border-top:0.5pt solid ${PDF_COLORS.rule};display:flex;justify-content:space-between;font-family:'IBM Plex Sans',Helvetica,Arial,sans-serif;font-size:7pt;color:${PDF_COLORS.muted}"><span>Automatisch erstellte Empfangsbestätigung</span><span>Seite <span class="pageNumber"></span> von <span class="totalPages"></span></span></div>`,
     metadata:{title:"Empfangsbestätigung",author:organization},
   });
 }

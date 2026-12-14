@@ -15,6 +15,7 @@ import { publicBaseUrl } from "@/lib/public-api";
 import { declarationParagraphs } from "@/lib/application-portal/model";
 import { renderApplicationPdf, type ApplicationPdfData } from "@/lib/application-portal/pdf";
 import { versionItems, versionPayload } from "@/lib/application-portal/versions";
+import { cardFileFields, logFileEvent, SYSTEM_ACTOR } from "@/lib/file-audit";
 
 const running = new Set<number>();
 
@@ -68,7 +69,8 @@ export async function processApplicationPdf(versionId: number): Promise<boolean>
       if (!card || !fresh || fresh.pdfAttachmentId != null) return false;
       // Eine inzwischen ersetzte Fassung wird direkt als „Frühere Fassung“ abgelegt.
       const kind = fresh.supersededAt ? "previous_version" as const : "finance_request" as const;
-      const [attachment] = await tx.insert(attachments).values({ cardId: version.cardId, kind, filename: saved.filename, path: saved.relPath, mime: "application/pdf", size: saved.size }).returning({ id: attachments.id });
+      const [attachment] = await tx.insert(attachments).values({ cardId: version.cardId, kind, filename: saved.filename, path: saved.relPath, mime: "application/pdf", size: saved.size }).returning();
+      await logFileEvent(tx, { ...cardFileFields(attachment), action: "generate", actor: SYSTEM_ACTOR, sha256, details: { source: "system", version: version.version, sealed: !!certificate } });
       await tx.update(applicationVersions).set({ pdfAttachmentId: attachment.id, pdfSha256: sha256, pdfLength: bytes.length, pdfState: "ready", sealCertificateId: certificate?.id ?? null }).where(eq(applicationVersions.id, versionId));
       await tx.delete(applicationPdfJobs).where(eq(applicationPdfJobs.versionId, versionId));
       await tx.insert(cardActivity).values({ cardId: version.cardId, userId: null, type: "attachment_added", detail: certificate ? `Antrags-PDF (Fassung ${version.version}) erzeugt und gesiegelt` : `Antrags-PDF (Fassung ${version.version}) erzeugt (ohne Siegel)` });

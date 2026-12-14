@@ -5,6 +5,7 @@
 import { startTransition, useActionState, useEffect, useState, type FormEvent } from "react";
 import { DatePicker } from "@/components/DatePicker";
 import { Modal } from "@/components/Modal";
+import { ConfirmFooter } from "@/components/ui/ConfirmParts";
 import { ConfirmButton } from "@/components/ConfirmButton";
 
 type State = { error?: string; success?: string };
@@ -29,12 +30,12 @@ export function ValidityControl({ repealedOn, repealNote, repealAction, reinstat
     startTransition(() => dispatch(data));
   }
   return (
-    <div className="flex flex-wrap gap-2">
-      <button type="button" className="btn-secondary btn-wrap max-w-full" onClick={() => { setDate(repealedOn ?? ""); setOpen(true); }}>
+    <div className="flex flex-col gap-2">
+      <button type="button" className="btn-secondary btn-wrap w-full" onClick={() => { setDate(repealedOn ?? ""); setOpen(true); }}>
         {repealedOn ? "Außer-Kraft-Angaben ändern" : "Außer Kraft setzen …"}
       </button>
       {repealedOn && (
-        <ConfirmButton action={reinstateAction} label="Wieder in Kraft setzen" className="btn-secondary btn-wrap max-w-full" title="Beschluss wieder in Kraft setzen" message="Das Datum „Außer Kraft ab“ und der Hinweis werden entfernt. Der Beschluss gilt danach wieder als in Kraft, auch öffentlich." confirmLabel="Wieder in Kraft setzen" />
+        <ConfirmButton action={reinstateAction} label="Wieder in Kraft setzen" className="btn-secondary btn-wrap w-full" title="Beschluss wieder in Kraft setzen" message="Das Datum „Außer Kraft ab“ und der Hinweis werden entfernt. Der Beschluss gilt danach wieder als in Kraft, auch öffentlich." confirmLabel="Wieder in Kraft setzen" />
       )}
       <Modal open={open} onClose={() => setOpen(false)} title={repealedOn ? "Außer-Kraft-Angaben ändern" : "Beschluss außer Kraft setzen"}>
         <form onSubmit={onSubmit} noValidate className="space-y-4">
@@ -47,10 +48,10 @@ export function ValidityControl({ repealedOn, repealNote, repealAction, reinstat
             <textarea name="repealNote" defaultValue={repealNote ?? ""} maxLength={2000} rows={3} className="input" placeholder="z. B. Aufgehoben durch Beschluss-0042-KÖT" />
           </label>
           {state.error && <p role="alert" className="text-sm text-danger-700">{state.error}</p>}
-          <div className="flex flex-wrap justify-end gap-2">
+          <ConfirmFooter>
             <button type="button" className="btn-secondary" onClick={() => setOpen(false)}>Abbrechen</button>
             <button className="btn-primary" disabled={pending || !date}>{pending ? "Wird gespeichert …" : "Speichern"}</button>
-          </div>
+          </ConfirmFooter>
         </form>
       </Modal>
     </div>

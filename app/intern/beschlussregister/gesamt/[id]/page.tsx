@@ -4,10 +4,11 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { requireUser } from "@/lib/auth";
-import { getPublicResolution } from "@/lib/resolutions/query";
+import { getPublicResolution, resolutionState } from "@/lib/resolutions/query";
 import { getRegister, registerLevel } from "@/lib/resolutions/access";
 import { PageHeader } from "@/components/ui/PageHeader";
-import { ResolutionDetail } from "@/components/resolutions/ResolutionDetail";
+import { formatResolutionDate, ResolutionDetail } from "@/components/resolutions/ResolutionDetail";
+import { ResolutionStatePill } from "@/components/resolutions/ResolutionStatePill";
 
 export const metadata = { title: "Beschluss — Orlina" };
 
@@ -19,11 +20,16 @@ export default async function InternalTotalResolutionPage({ params }: { params: 
   const register = await getRegister(row.resolution.registerId);
   const canOpen = register ? !!(await registerLevel(user, register)) : false;
   return (
-    <div className="mx-auto max-w-3xl">
+    <div className="mx-auto max-w-detail">
       <PageHeader
         title={row.resolution.title}
         breadcrumbs={[{ label: "Beschlussregister", href: "/intern/beschlussregister" }, { label: "Gesamtregister", href: "/intern/beschlussregister/gesamt" }, { label: row.resolution.number }]}
-        meta={<span className="tabular-nums">{row.resolution.number} · {row.registerName}</span>}
+        badges={<ResolutionStatePill state={resolutionState(row.resolution)} row={row.resolution} />}
+        meta={<>
+          <span className="font-semibold tabular-nums text-brand-700">{row.resolution.number}</span>
+          <span>{row.registerName}</span>
+          {formatResolutionDate(row.resolution.decidedOn) && <span className="tabular-nums">beschlossen am {formatResolutionDate(row.resolution.decidedOn)}</span>}
+        </>}
         actions={canOpen ? <Link href={`/intern/beschlussregister/beschluss/${row.resolution.id}`} className="btn-secondary">Im Unterregister öffnen</Link> : undefined}
       />
       <ResolutionDetail resolution={row.resolution} registerName={row.registerName} />

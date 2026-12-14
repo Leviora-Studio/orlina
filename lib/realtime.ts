@@ -6,12 +6,13 @@ import { EventEmitter } from "node:events";
 import { pool } from "@/lib/db";
 import { env } from "@/lib/env";
 
-export type CardChange = { boardId: number | null; token: string | null };
+/** Bewusst OHNE öffentlichen Status-Token: Der Emitter ist interner und öffentlicher Streams gemeinsam. */
+export type CardChange = { boardId: number | null; cardId: number | null };
 
 /**
  * Installiert (idempotent) einen Postgres-Trigger, der bei JEDER Änderung an
  * `cards` (INSERT/UPDATE/DELETE) ein NOTIFY auf dem Kanal `card_change`
- * auslöst — mit board_id und token im Payload. Da alle Karten-Änderungen
+ * auslöst — mit board_id und Karten-ID im Payload (nie dem Status-Token). Da alle Karten-Änderungen
  * `updated_at` bumpen (auch Anhänge & öffentliches Einreichen), deckt das den
  * gesamten Live-Update-Bedarf ab. Wird beim Start nach den Migrationen
  * aufgerufen.
@@ -24,7 +25,7 @@ export async function ensureCardChangeTrigger(): Promise<void> {
       IF (TG_OP = 'DELETE') THEN rec := OLD; ELSE rec := NEW; END IF;
       PERFORM pg_notify(
         'card_change',
-        json_build_object('boardId', rec.board_id, 'token', rec.token)::text
+        json_build_object('boardId', rec.board_id, 'cardId', rec.id)::text
       );
       RETURN rec;
     END;
@@ -101,41 +102,39 @@ export function subscribeCardChanges(cb: (c: CardChange) => void): () => void {
 // ===========================================================================
 // Inventar-Realtime (analog zu den Karten) — Kanal `inventory_change`.
 // Änderungen an Gegenständen, Vorgängen, Mängeln und Dateien lösen ein NOTIFY
-// mit boardId (+ ggf. token des Vorgangs) aus.
+// mit boardId (+ ggf. ID des Vorgangs, nie dessen Status-Token) aus.
 // ===========================================================================
 
-export type InventoryChange = { boardId: number | null; token: string | null };
+export type InventoryChange = { boardId: number | null; loanId: number | null };
 
 /**
  * Installiert (idempotent) Trigger auf allen Inventar-Tabellen, die bei jeder
- * Änderung ein NOTIFY auf `inventory_change` auslösen. boardId/token werden je
+ * Änderung ein NOTIFY auf `inventory_change` auslösen. boardId/loanId werden je
  * Tabelle aufgelöst (Vorgänge/Mängel/Dateien hängen über item_id am Board).
  */
 export async function ensureInventoryChangeTrigger(): Promise<void> {
   await pool.query(`
     CREATE OR REPLACE FUNCTION notify_inventory_change() RETURNS trigger AS $fn$
-    DECLARE rec record; v_board int; v_token text;
+    DECLARE rec record; v_board int; v_loan int;
     BEGIN
       IF (TG_OP = 'DELETE') THEN rec := OLD; ELSE rec := NEW; END IF;
-      v_board := NULL; v_token := NULL;
+      v_board := NULL; v_loan := NULL;
       IF TG_TABLE_NAME = 'inventory_items' THEN
         v_board := rec.board_id;
       ELSIF TG_TABLE_NAME = 'inventory_loans' THEN
         SELECT board_id INTO v_board FROM inventory_items WHERE id = rec.item_id;
-        v_token := rec.token;
-      ELSIF TG_TABLE_NAME = 'inventory_attachments' THEN
-        -- rec.loan_id nur hier referenzieren: nur diese Tabelle hat die Spalte.
+        v_loan := rec.id;
+      ELSIF TG_TABLE_NAME IN ('inventory_attachments', 'inventory_loan_items') THEN
+        -- rec.loan_id nur hier referenzieren: nur diese Tabellen haben die Spalte.
         SELECT board_id INTO v_board FROM inventory_items WHERE id = rec.item_id;
-        IF rec.loan_id IS NOT NULL THEN
-          SELECT token INTO v_token FROM inventory_loans WHERE id = rec.loan_id;
-        END IF;
+        v_loan := rec.loan_id;
       ELSE
         -- inventory_defects u. a.: nur item_id vorhanden, KEIN loan_id.
         SELECT board_id INTO v_board FROM inventory_items WHERE id = rec.item_id;
       END IF;
       PERFORM pg_notify(
         'inventory_change',
-        json_build_object('boardId', v_board, 'token', v_token)::text
+        json_build_object('boardId', v_board, 'loanId', v_loan)::text
       );
       RETURN rec;
     END;

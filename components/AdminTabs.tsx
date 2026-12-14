@@ -69,7 +69,7 @@ export function AdminTabs() {
   const pathname = usePathname() ?? "";
   const isActive = (item: { href: string; exact?: boolean }) => (item.exact ? pathname === item.href : pathname.startsWith(item.href));
   return (
-    <nav aria-label="Admin-Bereiche" className="lg:sticky lg:top-7">
+    <nav aria-label="Admin-Bereiche" className="settings-nav">
       <div className="scrollbar-none -mx-4 flex gap-2 overflow-x-auto px-4 pb-1 lg:hidden">
         {groups.flatMap((group) => group.items).map((item) => {
           const active = isActive(item);

@@ -83,7 +83,7 @@ export default async function PublicLoanRequestPage({
   const guard = await makeFormGuard();
 
   return (
-    <main className="mx-auto max-w-5xl px-4 pb-16 pt-8 sm:pt-10"><div className="max-w-public">
+    <main className="mx-auto max-w-5xl px-4 pb-16 pt-8 sm:pt-10">
       <div className="mb-6">
         <BackLink href={`/inventar/${board.id}`}>{board.name}</BackLink>
         <h1 className="text-2xl font-bold text-primary">Ausleihe anfragen</h1>
@@ -108,6 +108,6 @@ export default async function PublicLoanRequestPage({
           />
         </div>
       )}
-    </div></main>
+    </main>
   );
 }

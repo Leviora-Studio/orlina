@@ -41,5 +41,7 @@ export async function GET(
     return new Response("Not found", { status: 404 });
   }
 
-  return cardChangeSSE(request.signal, (c) => c.token === token);
+  // Token einmalig beim Abonnieren auflösen; die Änderungsereignisse tragen nur IDs.
+  const cardId = card.id;
+  return cardChangeSSE(request.signal, (c) => c.cardId === cardId);
 }

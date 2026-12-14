@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Leviora Studio
 
+import { LIST_ROW, LIST_ROW_ACTIONS } from "@/components/ui/action-row";
 import { and as trashAnd } from "drizzle-orm";
 import { activeRows } from "@/lib/trash-visibility";
 import Link from "next/link";
@@ -56,8 +57,8 @@ export default async function TemplatesPage() {
           <p className="text-sm text-slate-500">Noch keine Boardvorlagen.</p>
         )}
         {rows.map((t) => (
-          <div key={t.id} className="card flex items-center justify-between p-4">
-            <div>
+          <div key={t.id} className={LIST_ROW}>
+            <div className="min-w-0">
               <Link
                 href={`/vorlagen/boards/${t.id}`}
                 className="font-medium text-brand-600 hover:underline"
@@ -71,7 +72,7 @@ export default async function TemplatesPage() {
                 <p className="text-sm text-slate-500">{t.description}</p>
               )}
             </div>
-            <div className="flex items-center gap-2">
+            <div className={LIST_ROW_ACTIONS}>
               <Link
                 href={`/vorlagen/boards/${t.id}`}
                 className="btn-secondary"

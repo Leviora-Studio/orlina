@@ -30,6 +30,7 @@ import {
   type BoardItemRow,
 } from "@/components/inventory/InventoryBoardView";
 import { InventoryExport } from "@/components/inventory/InventoryExport";
+import { HEADER_ACTIONS } from "@/components/ui/PageHeader";
 import { CollapsibleSection } from "@/components/board/CollapsibleSection";
 import { CountPill } from "@/components/ui/Badge";
 
@@ -109,7 +110,7 @@ export default async function InventoryBoardPage({
             <p className="mt-0.5 text-sm text-muted">{board.description}</p>
           )}
         </div>
-        <div className="flex flex-wrap items-center gap-2">
+        <div className={HEADER_ACTIONS}>
           <InventoryExport boardId={board.id} />
           <Link
             href={`/intern/inventar/${board.id}/archiv`}

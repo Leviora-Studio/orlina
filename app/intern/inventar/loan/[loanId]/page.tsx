@@ -7,7 +7,6 @@ import { ArrowRight } from "lucide-react";
 import { DeleteConfirm } from "@/components/DeleteConfirm";
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { publicBaseUrl } from "@/lib/public-api";
 import { canEditInventoryBoard, requireInventoryBoardAccess } from "@/lib/inventory";
 import { getInventoryItemById } from "@/lib/inventory-items";
 import {
@@ -50,6 +49,8 @@ export default async function InventoryLoanPage({
   params: Promise<{ loanId: string }>;
 }) {
   const { loanId } = await params;
+  // getLoanById liefert den öffentlichen Status-Token (inventory_loans.token) bewusst
+  // nicht: Sonst könnte das Gremium im Namen des Entleihers handeln.
   const loan = await getLoanById(Number(loanId));
   if (!loan) notFound();
   const item = await getInventoryItemById(loan.itemId);
@@ -81,11 +82,6 @@ export default async function InventoryLoanPage({
   const pending = PENDING.includes(loan.status);
   const from = fmtDate(loan.startDate);
   const to = fmtDate(loan.endDate);
-  // Öffentlicher Status-Link der Anfrage (nur bei öffentlichen Anfragen mit Token).
-  const statusLink = loan.token
-    ? `${publicBaseUrl()}/inventar/status/${loan.token}`
-    : null;
-
   const detail: { label: string; value: string }[] = [
     { label: "Entleiher", value: loan.borrower },
   ];
@@ -124,29 +120,11 @@ export default async function InventoryLoanPage({
           ))}
         </dl>
 
-        {canEdit && statusLink && (
-          <dl className="mt-4 border-t border-subtle pt-4">
-            <dt className="text-xs font-medium text-muted">
-              Status-Link (öffentlich)
-            </dt>
-            <dd className="mt-1">
-              <a
-                href={statusLink}
-                target="_blank"
-                rel="noopener"
-                className="break-all text-sm text-brand-600 hover:underline"
-              >
-                {statusLink}
-              </a>
-            </dd>
-          </dl>
-        )}
-
         {/* Aufgabentracking: verknüpfte Karte → Spalte direkt hier umstellen
             (Schalter) ODER auf dem Board per Drag&Drop verschieben. */}
         {cardProgress && loan.cardId && (
           <div className="mt-4 flex flex-wrap items-end justify-between gap-3 border-t border-subtle pt-4">
-            <div className="text-sm">
+            <div className="text-sm max-sm:w-full">
               <span className="text-xs font-medium text-muted">
                 Aktuelle Spalte
               </span>
@@ -160,7 +138,7 @@ export default async function InventoryLoanPage({
             </div>
             <Link
               href={`/intern/board/${cardProgress.boardId}`}
-              className="btn-secondary"
+              className="btn-secondary max-sm:w-full"
             >
               Auf dem Board bearbeiten <Icon icon={ArrowRight} />
             </Link>

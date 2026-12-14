@@ -5,9 +5,11 @@
 // Antragsassistent (docs/ANTRAGSPORTAL_PLAN.md, Abschnitt 2). Jede Änderung wird
 // automatisch gespeichert; die Seitenleiste springt direkt zu jedem Schritt.
 import { useActionState, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Check, ChevronRight, CircleAlert, Copy, Download, Plus, Trash2 } from "lucide-react";
+import { Check, ChevronRight, CircleAlert, Copy, Download, Plus, ReceiptText, Trash2 } from "lucide-react";
 import { clsx } from "clsx";
 import { Icon } from "@/components/ui/Icon";
+import { Callout } from "@/components/ui/Callout";
+import { RECEIPT_TITLE_NOTICE } from "@/lib/application-portal/item-plan";
 import { Select } from "@/components/Select";
 import { DatePicker } from "@/components/DatePicker";
 import { FileInput } from "@/components/FileInput";
@@ -238,6 +240,7 @@ export function ApplicationWizard(props: WizardProps) {
         <p className="text-sm text-secondary">Folgende Antragsgegenstände sind noch offen. Sie werden <strong>auf Quittung</strong> beantragt: Du kaufst selbst und reichst die Quittungen später über deinen Status-Link ein.</p>
         <ul className="divide-y divide-subtle rounded-lg border border-subtle">{receiptItems(data).map((item) => <li key={item.id} className="flex justify-between gap-3 p-3 text-sm"><span>{item.label || "ohne Bezeichnung"}</span><span className="tabular-nums">{formatCents(item.amountCents ?? 0)}</span></li>)}</ul>
         <p className="text-right text-sm font-semibold tabular-nums">Summe Kauf auf Quittung: {formatCents(sums.b)}</p>
+        <Callout tone="warning" icon={ReceiptText} title="Wichtig für deine Quittungen">{RECEIPT_TITLE_NOTICE} Das Gremium ordnet jedem Gegenstand einen Haushaltstitel zu; du siehst die Zuordnung später auf deiner Statusseite. Kaufe Gegenstände verschiedener Titel getrennt ein und lass dir jeweils eine eigene Quittung geben.</Callout>
         <div className="flex flex-wrap justify-between gap-3 border-t border-subtle pt-5">
           <button type="button" className="btn-secondary" onClick={() => void go("invoice")}>Auswahl für Rechnungskauf ändern</button>
           <button type="button" className="btn-primary" onClick={() => { update((d) => { d.receiptConfirmed = true; return d; }); void go(nextOf("receipt")); }}>Bestätigen und weiter<Icon icon={ChevronRight} /></button>

@@ -8,6 +8,10 @@ import { db } from "@/lib/db";
 import { userBoardOrder } from "@/lib/db/schema";
 import { requireUser } from "@/lib/auth";
 import { getAccessibleBoards } from "@/lib/authz";
+import { savePersonalOrder } from "@/lib/board-order";
+import { accessibleAreas } from "@/lib/meetings/access";
+import { accessibleRegisters } from "@/lib/resolutions/access";
+import { accessibleCashbooks } from "@/lib/cashbook/access";
 
 /** Persönliche Board-Reihenfolge speichern (nur zugängliche Boards). */
 export async function reorderBoardsAction(orderedIds: number[]): Promise<void> {
@@ -26,4 +30,28 @@ export async function reorderBoardsAction(orderedIds: number[]): Promise<void> {
     }
   });
   revalidatePath("/intern");
+}
+
+/** Persönliche Reihenfolge der Sitzungsbereiche speichern (nur aktuell sichtbare). */
+export async function reorderMeetingAreasAction(orderedIds: number[]): Promise<void> {
+  const user = await requireUser();
+  const visible = (await accessibleAreas(user)).map((area) => area.id);
+  await savePersonalOrder("meeting_area", user.id, orderedIds, visible);
+  revalidatePath("/intern/sitzungen");
+}
+
+/** Persönliche Reihenfolge der Beschluss-Unterregister speichern (nur freigegebene). */
+export async function reorderResolutionRegistersAction(orderedIds: number[]): Promise<void> {
+  const user = await requireUser();
+  const visible = (await accessibleRegisters(user)).map((register) => register.id);
+  await savePersonalOrder("resolution_register", user.id, orderedIds, visible);
+  revalidatePath("/intern/beschlussregister");
+}
+
+/** Persönliche Reihenfolge der Kassenbücher speichern (nur aktuell zugängliche). */
+export async function reorderCashbooksAction(orderedIds: number[]): Promise<void> {
+  const user = await requireUser();
+  const visible = (await accessibleCashbooks(user)).map((book) => book.id);
+  await savePersonalOrder("cashbook", user.id, orderedIds, visible);
+  revalidatePath("/intern/kassenbuch");
 }

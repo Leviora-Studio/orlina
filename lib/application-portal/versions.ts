@@ -80,9 +80,11 @@ export const itemTotals = (items: Pick<ApplicationItem, "annex" | "requestedCent
 
 /**
  * Fingerabdruck der Daten, die ein Bescheid wiedergibt (Entscheidung, aktuelle
- * Fassung, genehmigte Beträge, Hinweis). Weicht er ab, ist der Bescheid veraltet.
+ * Fassung, genehmigte Beträge, Haushaltstitel je Position, Hinweis). Weicht er ab, ist der Bescheid veraltet.
  */
-export function decisionFingerprint(input: { decision: string; versionId: number; items: Pick<ApplicationItem, "id" | "approvedCents">[]; applicantNote: string | null }): string {
-  const lines = [input.decision, `v${input.versionId}`, ...input.items.map((item) => `${item.id}:${item.approvedCents ?? "-"}`), `note:${(input.applicantNote ?? "").trim()}`];
+export function decisionFingerprint(input: { decision: string; versionId: number; items: Pick<ApplicationItem, "id" | "approvedCents">[]; applicantNote: string | null; titles?: ReadonlyMap<number, string> }): string {
+  // Eingeplante Haushaltstitel je Position (Migration 0131) stehen im Bescheid. Positionen
+  // ohne Titel behalten das bisherige Format, damit ältere Bescheide aktuell bleiben.
+  const lines = [input.decision, `v${input.versionId}`, ...input.items.map((item) => { const title = input.titles?.get(item.id); return `${item.id}:${item.approvedCents ?? "-"}${title ? `:ht=${title}` : ""}`; }), `note:${(input.applicantNote ?? "").trim()}`];
   return createHash("sha256").update(lines.join("\n")).digest("hex");
 }

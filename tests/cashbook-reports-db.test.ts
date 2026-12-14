@@ -3,7 +3,7 @@
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { mkdir, writeFile, readFile, stat, unlink } from "node:fs/promises";
+import { mkdir, writeFile, stat, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import { and, eq } from "drizzle-orm";
 import { PDFDocument, PDFName } from "pdf-lib";
@@ -53,13 +53,13 @@ test("linked meetings, physical annex/protocol copies, dated vouchers, modular r
  const entries=await db.insert(s.cashbookEntries).values([1,2].map(i=>({cashbookId:bookId,creatorId:owner.id,state:"posted",role:"finance" as const,data:{...payment,amount:i*70000},files:snapshots,authorizedAt:new Date(),createdAt:new Date("2026-06-10T12:00Z")}))).returning();assert.match(entries[0].bookingNumber!,/^B-0001-2026-KÖT$/);
  await retryCashbookDocuments();assert.equal((await entryWithDocuments(entries[0])).files.some(f=>f.kind==="voucher"),false);
  await transitionCashbook(owner,entries[0].id,entries[0].revision,"bookingDate",{date:"2026-06-15"});
- let enriched=await entryWithDocuments(entries[0]);assert.equal(enriched.files.filter(f=>f.kind==="voucher"&&!f.obsolete).length,1);assert.equal(enriched.meeting?.id,meeting.id);
+ const enriched=await entryWithDocuments(entries[0]);assert.equal(enriched.files.filter(f=>f.kind==="voucher"&&!f.obsolete).length,1);assert.equal(enriched.meeting?.id,meeting.id);
  const protocolContent=await pdf("Synthetic RESULT PROTOCOL June");let currentMeeting=(await db.select().from(s.meetings).where(eq(s.meetings.id,meeting.id)))[0];
  await assert.rejects(uploadResultProtocol(reader,meeting.id,currentMeeting.revision,new File([new Uint8Array(protocolContent)],"Protocol.pdf",{type:"application/pdf"})));
  await uploadResultProtocol(owner,meeting.id,currentMeeting.revision,new File([new Uint8Array(protocolContent)],"Protocol.pdf",{type:"application/pdf"}));
  const first=await entryWithDocuments(entries[0]),second=await entryWithDocuments(entries[1]),p1=first.files.find(f=>f.kind==="protocol"&&!f.obsolete)!,p2=second.files.find(f=>f.kind==="protocol"&&!f.obsolete)!;assert.ok(p1&&p2);assert.equal(p1.path,p2.path);const protocol=(await currentResultProtocol(meeting.id))!;assert.notEqual((await stat(join(folder,p1.path))).ino,(await stat(join(folder,protocol.path))).ino);
  await unlink(join(folder,protocol.path));await transitionCashbook(owner,entries[1].id,entries[1].revision,"bookingDate",{date:"2026-06-16"});assert.equal((await entryWithDocuments(entries[1])).files.some(f=>f.kind==="voucher"&&!f.obsolete),true);
- const [fb]=await db.insert(s.financeBoards).values({name:"Reports HHP",ownerId:owner.id,cashbookId:bookId}).returning();await db.insert(s.financePlanItems).values({financeBoardId:fb.id,title:"Culture",haushaltstitel:"1200",kind:"expense",plannedAmount:300000});
+ const [fb]=await db.insert(s.financeBoards).values({name:"Reports HHP",ownerId:owner.id,cashbookId:bookId}).returning();await db.insert(s.financePlanItems).values({financeBoardId:fb.id,title:"Culture",haushaltstitel:"1200",kind:"expense",plannedAmount:300000,yearEndReserve:250000});
  const bytes=await buildCashbookReport(owner,bookId,{year:2026,month:6,modules:["protocols","ledger","titles","budget","documents"],financeBoardId:fb.id});const doc=await PDFDocument.load(bytes);assert.ok(doc.getPageCount()>12);assert.ok(doc.catalog.get(PDFName.of("Outlines")));await writeFile(join(folder,"report-preview.pdf"),bytes);
  const {text}=await extractPdfText(bytes);assert.equal(text.split("Synthetic RESULT PROTOCOL June").length-1,1);assert.match(text,/B-0001-2026-KÖT/);assert.match(text,/Budgetverbrauch/);
  await assert.rejects(buildCashbookReport(outsider,bookId,{year:2026,month:null,modules:["ledger"],financeBoardId:null}));

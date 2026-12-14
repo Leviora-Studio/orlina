@@ -28,7 +28,7 @@ export function PriorityRow({
 
   return (
     <div className="card flex flex-wrap items-end gap-3 p-4">
-      <form action={action} className="flex flex-wrap items-end gap-3">
+      <form action={action} className="flex flex-wrap items-end gap-3 max-sm:w-full">
         <div className="w-20">
           <label className="label">Vorschau</label>
           <div className="flex h-9 items-center"><span
@@ -39,16 +39,16 @@ export function PriorityRow({
             {label || "—"}
           </span></div>
         </div>
-        <div>
+        <div className="min-w-0 flex-1 sm:flex-none">
           <label className="label">Bezeichnung</label>
           <input
             name="label"
             value={label}
             onChange={(e) => setLabel(e.target.value)}
-            className="input w-48"
+            className="input sm:w-48"
           />
         </div>
-        <div className="w-40">
+        <div className="w-full sm:w-40">
           <label className="label">Farbe</label>
           <Select
             name="color"
@@ -60,7 +60,7 @@ export function PriorityRow({
             }))}
           />
         </div>
-        <SubmitButton className="btn-primary w-32">Speichern</SubmitButton>
+        <SubmitButton className="btn-primary w-full sm:w-32">Speichern</SubmitButton>
         {(state.error || state.success) && (
           <span
             className={`text-sm ${
@@ -71,7 +71,7 @@ export function PriorityRow({
           </span>
         )}
       </form>
-      <div className="ml-auto">
+      <div className="max-sm:w-full sm:ml-auto max-sm:[&>div]:grid max-sm:[&>div]:grid-cols-[minmax(0,1fr)_auto] max-sm:[&>div>span]:w-auto">
         <DeleteConfirm
           action={deletePriorityAction.bind(null, priority.id)}
           compact

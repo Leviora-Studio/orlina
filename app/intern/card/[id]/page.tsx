@@ -37,13 +37,14 @@ import { getAccounts } from "@/lib/accounts";
 import { getCardAssignees } from "@/lib/assignees";
 import { centsToInput } from "@/lib/money";
 import { formatDateTime } from "@/lib/dates";
-import { publicBaseUrl } from "@/lib/public-api";
 import { CardLockControls } from "@/components/antrag/CardLockControls";
 import { ReceiptSection } from "@/components/antrag/ReceiptSection";
 import { CardActivity } from "@/components/antrag/CardActivity";
+import { cardFileAuditView } from "@/lib/file-audit";
 import { BudgetPlanEditor } from "@/components/antrag/BudgetPlanEditor";
 import { CardEditor } from "@/components/antrag/CardEditor";
 import { loadBudgetSnapshot } from "@/lib/card-budget-db";
+import { internalCardColumns } from "@/lib/db/internal-columns";
 import { maskHiddenCardFields } from "@/lib/card-field-projection";
 import { CommentForm } from "@/components/antrag/CommentForm";
 import { StatusSelect } from "@/components/antrag/StatusSelect";
@@ -54,14 +55,15 @@ import { DeleteConfirm } from "@/components/DeleteConfirm";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { Badge, StatusPill } from "@/components/ui/Badge";
 import { Icon } from "@/components/ui/Icon";
-import { Download, ExternalLink, CalendarPlus, MessageSquareText, BookOpenText, FilePlus2, Lock, LockKeyhole } from "lucide-react";
+import { Download, CalendarPlus, MessageSquareText, BookOpenText, FilePlus2, Lock, LockKeyhole } from "lucide-react";
 import type { AttachmentKind } from "@/lib/constants";
 import { getFeedbackByCardId } from "@/lib/public-feedback-submission";
 import { deleteCardAction, deleteCommentAction } from "./actions";
 import { isCardAttachmentVisible } from "@/lib/card-attachment-visibility";
 import { instructionTemplateVersion } from "@/lib/instruction-form";
 import { loadReview } from "@/lib/application-portal/review";
-import { ApplicationReviewPanel } from "@/components/portal/ApplicationReviewPanel";
+import { ApplicationReviewPanel, ApplicationVersions } from "@/components/portal/ApplicationReviewPanel";
+import { itemPlanTitles } from "@/lib/application-portal/item-plan-db";
 import { History, Undo2 } from "lucide-react";
 
 function fmt(d: Date) {
@@ -77,7 +79,7 @@ export default async function AntragDetailPage({
   const cardId = Number(id);
   if (!Number.isInteger(cardId)) notFound();
   const user = await requireUser();
-  let [card] = await db.select().from(cards).where(trashAnd(activeRows.cards, eq(cards.id, cardId))).limit(1);
+  let [card] = await db.select(internalCardColumns).from(cards).where(trashAnd(activeRows.cards, eq(cards.id, cardId))).limit(1);
   if (!card) notFound();
 
   // Leihvorgang-Karte: immer die Leih-Detailansicht öffnen (egal ob man über
@@ -194,22 +196,10 @@ export default async function AntragDetailPage({
       )[0]
     : null;
 
-  // Feedback-Karten haben eine eigene Statusseite; die Antragsroute liefert für
-  // sie bewusst 404. Der interne Link muss deshalb mitziehen.
-  //
-  // Leih-Tracking-Karten haben GAR KEINEN Karten-Status-Link: Der öffentliche
-  // Weg des Vorgangs hängt an `inventory_loans.token`
-  // (/inventar/status/{token}) und steht auf der Vorgangsseite. Ihr
-  // `cards.token` existiert nur, weil die Spalte NOT NULL ist; die
-  // Antragsroute weist ihn inzwischen mit 404 ab — dann darf hier auch kein
-  // Link mehr stehen, der ins Leere führt.
+  // Öffentliche Status-Links (cards.token) werden intern bewusst nirgends
+  // angezeigt oder an Client-Komponenten übergeben: Sonst könnte das Gremium
+  // im Namen der antragstellenden Person handeln.
   const feedback = await getFeedbackByCardId(card.id);
-  const statusLink =
-    board.inventoryBoardId != null
-      ? null
-      : feedback
-        ? `${publicBaseUrl()}/feedback/status/${card.token}`
-        : `${publicBaseUrl()}/status/${card.token}`;
   const manage = (await canManageBoard(user, board));
   const bookings = await postedCardBookings(card.id);
   const [budgetPlan] = board.isApplicationBoard ? await db.select().from(cardBudgetPlans).where(trashAnd(activeRows.cardBudgetPlans, eq(cardBudgetPlans.cardId, card.id))) : [];
@@ -250,8 +240,54 @@ export default async function AntragDetailPage({
   const currentStatus = statuses.find(s => s.id === card.statusId);
   const pendingLock = board.isApplicationBoard && !card.lockedAt && !!currentStatus?.isLockColumn;
   const boardArchived = await isFiscalYearArchived(board.fiscalYearId);
+  const hasReceipts = board.attachmentFields == null || board.attachmentFields.includes("receipts");
+  // Portal-Anträge planen Haushaltstitel je Position; Kataloge nur bei Schreibzugriff.
+  const budgetCatalogs = board.isApplicationBoard && canMove ? await getAccountBudgetCatalogs(planYear) : {};
+  const itemTitleLabels = review ? Object.fromEntries([...(await itemPlanTitles(card.id))].map(([itemId, title]) => [itemId, title.label])) : {};
+  const editorProps = {
+    readOnly: !canEdit,
+    submissionLocked: !!review,
+    budgetPositions: budget.rows.map((row) => ({ ...row,
+      budgetTitle: visible.includes("budget_title") ? row.budgetTitle : null,
+      description: visible.includes("budget_title") ? row.description : null,
+      accountId: visible.includes("account") ? row.accountId : 0,
+      requestedAmount: visible.includes("requested_amount") ? row.requestedAmount : null,
+      approvedAmount: visible.includes("approved_amount") ? row.approvedAmount : null,
+      actualAmount: visible.includes("actual_amount") ? row.actualAmount : null,
+    })),
+    budgetRevision: card.budgetRevision,
+    budgetMode: card.budgetMode,
+    cardId: card.id,
+    boardId: board.id,
+    visible: board.isApplicationBoard ? visible.filter(key => key !== "meeting") : visible,
+    initial: maskHiddenCardFields({
+      title: card.title,
+      applicant: card.applicant,
+      submitterEmail: card.submitterEmail,
+      budgetTitle: card.budgetTitle,
+      number: card.number,
+      deadline: card.deadline,
+      meeting: card.meeting,
+      eventDate: card.eventDate,
+      decisionRef: card.decisionRef,
+      instructionDate: card.instructionDate,
+      transferDate: card.transferDate,
+      requestedAmount: centsToInput(card.requestedAmount),
+      approvedAmount: centsToInput(card.approvedAmount),
+      actualAmount: centsToInput(card.actualAmount),
+      priorityId: card.priorityId,
+      accountId: card.accountId,
+      notes: card.notes,
+      applicantNote: card.applicantNote,
+    }, new Set(visible)),
+    creator: visible.includes("creator") ? creator : null,
+    assignees: visible.includes("assignee") ? assignees : [],
+    priorities,
+    accounts,
+    applicantLabel: feedback ? "Einreicher" : "Antragsteller",
+  };
   return (
-    <div className="mx-auto max-w-detail">
+    <div className="mx-auto max-w-wide">
       {(board.closedAt || boardArchived) && <div className="mb-4"><ClosedNotice closedAt={board.closedAt} archived={boardArchived} what="Das Antragsboard dieser Karte" /></div>}
       <PageHeader
         breadcrumbs={[boardArchived ? { label: "Archiv", href: "/archiv" } : { label: "Boards", href: "/intern/boards" }, { label: board.name, href: `/intern/board/${board.id}` }, { label: card.title }]}
@@ -282,11 +318,11 @@ export default async function AntragDetailPage({
         ) : undefined}
       />
 
-      <div className="grid grid-cols-[minmax(0,1fr)] items-start gap-6 lg:grid-cols-[minmax(0,1fr)_22rem]">
-      {/* Seitenleiste: Status, Sitzung, Herkunft, Buchungen; der Hinweis zur
-          dauerhaften Sperre steht zuletzt. Auf großen Bildschirmen scrollt sie
-          eigenständig, damit untere Bereiche ohne Ende der linken Spalte erreichbar sind. */}
-      <aside className="space-y-4 lg:sticky lg:top-6 lg:order-2 lg:-mr-2 lg:max-h-[calc(100vh-3rem)] lg:overflow-y-auto lg:overscroll-contain lg:pb-2 lg:pr-2" aria-label="Kartendetails">
+      {/* Oben: Antragsinhalt bzw. Kartenfelder in voller Breite, rechts kompakte
+          Metadaten (Status, Sitzung, Herkunft, Bearbeitung, Fassungen, Buchungen).
+          Mobil: Metadaten, Inhalt, weitere Seitenbereiche. */}
+      <div className="grid grid-cols-[minmax(0,1fr)] items-start gap-6 lg:grid-cols-[minmax(0,1fr)_20rem] lg:grid-rows-[auto_1fr] xl:grid-cols-[minmax(0,1fr)_22rem]">
+      <aside className="min-w-0 space-y-4 lg:col-start-2 lg:row-start-1" aria-label="Kartendetails">
       {!card.lockedAt && <CardLockControls statusId={card.statusId} cardId={card.id} locked={false} pending={board.isApplicationBoard && !!statuses.find(s => s.id === card.statusId)?.isLockColumn} canEdit={canMove} />}
       <section className="card divide-y divide-subtle text-sm">
         <div className="space-y-1.5 p-4">
@@ -298,7 +334,7 @@ export default async function AntragDetailPage({
           /> : <p className="text-sm text-primary">{currentStatus?.name}</p>}
         </div>
         {board.isApplicationBoard && visible.includes("meeting") && <MeetingLinkSelect embedded kind="card" id={card.id} revision={linkedSession!.revision} currentId={linkedSession!.id} currentLabel={linkedSession!.label} options={canMove?await meetingOptions(user):[]} canWrite={canMove} legacyDate={card.meeting}/>}
-        {(location || feedback || (canMove && statusLink)) && (
+        {(location || feedback) && (
           <dl className="space-y-3 p-4">
             {location && (
               <div className="space-y-0.5">
@@ -320,17 +356,6 @@ export default async function AntragDetailPage({
                 </div>
               </>
             )}
-            {canMove && statusLink && (
-              <div className="min-w-0 space-y-0.5">
-                <dt className="text-xs font-medium text-muted">Status-Link</dt>
-                <dd className="min-w-0">
-                  <a href={statusLink} title={statusLink} className="inline-flex max-w-full items-center gap-1.5 text-link hover:underline" target="_blank" rel="noopener">
-                    <span className="truncate">{statusLink.replace(/^https?:\/\//, "")}</span>
-                    <Icon icon={ExternalLink} size={14} className="shrink-0" />
-                  </a>
-                </dd>
-              </div>
-            )}
           </dl>
         )}
         {/* Antragsboards planen die Sitzung direkt über die Sitzungsauswahl;
@@ -345,6 +370,37 @@ export default async function AntragDetailPage({
         )}
       </section>
 
+      </aside>
+
+      <div className="min-w-0 space-y-6 lg:col-start-1 lg:row-span-2 lg:row-start-1">
+      {review && <ApplicationReviewPanel
+        cardId={card.id} canEdit={canMove} hasCert={hasCert} locked={!!card.lockedAt}
+        payload={review.payload} items={review.items.map((item) => ({ id: item.id, annex: item.annex, label: item.label, productName: item.productName, productUrl: item.productUrl, offers: item.offers, offerReason: item.offerReason, requestedCents: item.requestedCents, approvedCents: item.approvedCents }))}
+        totals={review.totals} version={{ number: review.version.number, submittedAt: review.version.submittedAt.toISOString(), pdfState: review.version.pdfState }}
+        decision={review.decision} currentDecision={card.applicationDecision}
+        withdrawn={card.withdrawnAt ? { at: card.withdrawnAt.toISOString(), reason: card.withdrawalReason, source: card.withdrawalSource, inColumn: card.statusId === board.withdrawnStatusId, statusId: board.withdrawnStatusId } : null}
+        amendment={amendmentUnseen && card.amendedAt ? { at: card.amendedAt.toISOString() } : null}
+        replacedBy={review.replacedBy.filter((entry): entry is NonNullable<typeof entry> => !!entry)} replaces={review.replaces.filter((entry): entry is NonNullable<typeof entry> => !!entry)}
+        plan={{ revision: budgetPlan?.revision ?? 0, allocations: budgetPlan?.allocations ?? [], accounts: planAccounts, catalogs: budgetCatalogs, titleLabels: itemTitleLabels, defaultAccountId: board.defaultAccountId, planYear, canPlan: canMove }} />}
+      {!review && <section className="card p-5">
+        <h2 className="mb-3 text-lg font-semibold text-primary">Felder</h2>
+        <fieldset disabled={!canEdit} className="min-w-0">
+          <CardEditor {...editorProps} />
+        </fieldset>
+      </section>}
+
+      {board.isApplicationBoard && !review && <BudgetPlanEditor cardId={card.id} initial={budgetPlan?.allocations ?? []} revision={budgetPlan?.revision ?? 0} accounts={planAccounts} budgetCatalogs={budgetCatalogs} defaultAccountId={board.defaultAccountId} planYear={planYear} locked={!!card.lockedAt} readOnly={!canMove} />}
+      </div>
+
+      <div className="min-w-0 space-y-4 lg:col-start-2 lg:row-start-2">
+      {/* Portal-Anträge: interne Arbeitsfelder (Antragsangaben selbst stehen links). */}
+      {review && <section className="card p-4">
+        <h2 className="mb-3 text-small font-semibold text-primary">Interne Felder</h2>
+        <fieldset disabled={!canEdit} className="min-w-0">
+          <CardEditor {...editorProps} stacked />
+        </fieldset>
+      </section>}
+      {review && <ApplicationVersions versions={review.versions.map((entry) => ({ ...entry, submittedAt: entry.submittedAt.toISOString(), supersededAt: entry.supersededAt?.toISOString() ?? null, pdf: entry.pdf ? { id: entry.pdf.id, filename: entry.pdf.filename } : null }))} />}
       {bookings.length > 0 && (
         <section className="card text-sm">
           <div className="border-b border-subtle px-4 py-3">
@@ -369,69 +425,12 @@ export default async function AntragDetailPage({
       )}
 
       {card.lockedAt && <CardLockControls statusId={card.statusId} cardId={card.id} locked pending={false} canEdit={canMove} />}
-      </aside>
+      </div>
+      </div>
 
-      <div className="min-w-0 space-y-6 lg:order-1">
-      {review && <ApplicationReviewPanel
-        cardId={card.id} canEdit={canMove} hasCert={hasCert} locked={!!card.lockedAt}
-        payload={review.payload} items={review.items.map((item) => ({ id: item.id, annex: item.annex, label: item.label, productName: item.productName, productUrl: item.productUrl, offers: item.offers, offerReason: item.offerReason, requestedCents: item.requestedCents, approvedCents: item.approvedCents }))}
-        totals={review.totals} version={{ number: review.version.number, submittedAt: review.version.submittedAt.toISOString(), pdfState: review.version.pdfState }}
-        versions={review.versions.map((entry) => ({ ...entry, submittedAt: entry.submittedAt.toISOString(), supersededAt: entry.supersededAt?.toISOString() ?? null, pdf: entry.pdf ? { id: entry.pdf.id, filename: entry.pdf.filename } : null }))}
-        decision={review.decision} currentDecision={card.applicationDecision}
-        withdrawn={card.withdrawnAt ? { at: card.withdrawnAt.toISOString(), reason: card.withdrawalReason, source: card.withdrawalSource, inColumn: card.statusId === board.withdrawnStatusId, statusId: board.withdrawnStatusId } : null}
-        amendment={amendmentUnseen && card.amendedAt ? { at: card.amendedAt.toISOString() } : null}
-        replacedBy={review.replacedBy.filter((entry): entry is NonNullable<typeof entry> => !!entry)} replaces={review.replaces.filter((entry): entry is NonNullable<typeof entry> => !!entry)} />}
-      {/* Felder (Auto-Speichern) */}
-      <section className="card p-5">
-        <h2 className="mb-3 text-lg font-semibold text-primary">Felder</h2>
-        <fieldset disabled={!canEdit} className="min-w-0">
-        <CardEditor
-          readOnly={!canEdit}
-          submissionLocked={!!review}
-          budgetPositions={budget.rows.map((row) => ({ ...row,
-            budgetTitle: visible.includes("budget_title") ? row.budgetTitle : null,
-            description: visible.includes("budget_title") ? row.description : null,
-            accountId: visible.includes("account") ? row.accountId : 0,
-            requestedAmount: visible.includes("requested_amount") ? row.requestedAmount : null,
-            approvedAmount: visible.includes("approved_amount") ? row.approvedAmount : null,
-            actualAmount: visible.includes("actual_amount") ? row.actualAmount : null,
-          }))}
-          budgetRevision={card.budgetRevision}
-          budgetMode={card.budgetMode}
-          cardId={card.id}
-          boardId={board.id}
-          visible={board.isApplicationBoard?visible.filter(key=>key!=="meeting"):visible}
-          initial={maskHiddenCardFields({
-            title: card.title,
-            applicant: card.applicant,
-            submitterEmail: card.submitterEmail,
-            budgetTitle: card.budgetTitle,
-            number: card.number,
-            deadline: card.deadline,
-            meeting: card.meeting,
-            eventDate: card.eventDate,
-            decisionRef: card.decisionRef,
-            instructionDate: card.instructionDate,
-            transferDate: card.transferDate,
-            requestedAmount: centsToInput(card.requestedAmount),
-            approvedAmount: centsToInput(card.approvedAmount),
-            actualAmount: centsToInput(card.actualAmount),
-            priorityId: card.priorityId,
-            accountId: card.accountId,
-            notes: card.notes,
-            applicantNote: card.applicantNote,
-          }, new Set(visible))}
-          creator={visible.includes("creator") ? creator : null}
-          assignees={visible.includes("assignee") ? assignees : []}
-          priorities={priorities}
-          accounts={accounts}
-          applicantLabel={feedback ? "Einreicher" : "Antragsteller"}
-        />
-        </fieldset>
-      </section>
-
-      {board.isApplicationBoard && <BudgetPlanEditor cardId={card.id} initial={budgetPlan?.allocations ?? []} revision={budgetPlan?.revision ?? 0} accounts={planAccounts} budgetCatalogs={await canEditBoard(user,board)?await getAccountBudgetCatalogs(planYear):{}} defaultAccountId={board.defaultAccountId} planYear={planYear} locked={!!card.lockedAt} readOnly={!await canEditBoard(user,board)} approvedTotal={review ? review.totals.total.approved : null} />}
-
+      {/* Unten, klar getrennt: Dateien, dann Austausch und Verlauf. */}
+      <div className="mt-8 space-y-6 border-t border-subtle pt-8">
+      <div className={`grid grid-cols-[minmax(0,1fr)] items-start gap-6 ${hasReceipts ? "xl:grid-cols-2" : ""}`}>
       {/* Anhänge */}
       <section className="card space-y-4 p-5">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -510,8 +509,11 @@ export default async function AntragDetailPage({
         )}
       </section>
 
-      {(board.attachmentFields == null || board.attachmentFields.includes("receipts")) && <ReceiptSection cardId={card.id} canEdit={canEdit} canUpload={canMove} items={visibleAtts.filter(a => a.uploadPurpose === "receipt").map(a => ({id:a.id,filename:a.filename,mime:a.mime}))} />}
+      {hasReceipts && <ReceiptSection cardId={card.id} canEdit={canEdit} canUpload={canMove} items={visibleAtts.filter(a => a.uploadPurpose === "receipt").map(a => ({id:a.id,filename:a.filename,mime:a.mime}))} />}
 
+      </div>
+
+      <div className="grid grid-cols-[minmax(0,1fr)] items-start gap-6 xl:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
       {/* Kommentare */}
       <section className="card space-y-4 p-5">
         <h2 className="text-lg font-semibold text-primary">Kommentare</h2>
@@ -554,7 +556,8 @@ export default async function AntragDetailPage({
         </div>
       </section>
 
-      <CardActivity activity={activity} visibleFields={visibleSet} applicationBoard={board.isApplicationBoard} />
+      <CardActivity activity={activity} visibleFields={visibleSet} applicationBoard={board.isApplicationBoard} fileLog={await cardFileAuditView(card.id, visibleSet)} />
+      </div>
 
       {/* Löschen */}
       {canEdit && <section className="card flex flex-col gap-3 border-danger-200 p-5 sm:flex-row sm:items-center sm:justify-between">
@@ -571,7 +574,6 @@ export default async function AntragDetailPage({
           recycleBinMessage="Die Karte wird mit ihren Inhalten und Anhängen für 30 Tage in den Board-Papierkorb verschoben. Personen mit Schreibzugriff können sie dort wiederherstellen oder nach zusätzlicher Bestätigung endgültig löschen."
         />
       </section>}
-      </div>
       </div>
     </div>
   );

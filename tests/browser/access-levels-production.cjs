@@ -119,7 +119,7 @@ const assert = require('node:assert/strict');
         if (writable && width===1400) {
           await page.getByRole('link',{name:'Haushaltsplan bearbeiten',exact:true}).click();
           await page.getByRole('button',{name:'Ja, bearbeiten',exact:true}).click();
-          await page.getByRole('button',{name:'+ Einnahme (Oberpunkt)',exact:true}).click();
+          await page.getByRole('button',{name:'+ Haushaltstitel (Einnahme)',exact:true}).click();
           await page.locator('input[name=title]').first().waitFor();
         }
         await page.goto(`${base}/intern/inventar/${inventoryId}`);

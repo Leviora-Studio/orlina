@@ -7,9 +7,11 @@ import type { User } from "@/lib/db/schema";
 import { deleteConfirmationError } from "@/lib/confirmation";
 import { absPath } from "@/lib/attachments";
 import { unlink } from "node:fs/promises";
-import { authorizeAttachmentTrash, attachmentTrashContext } from "@/lib/attachment-trash";
+import { authorizeAttachmentTrash, attachmentTrashContext, prehashCardFiles } from "@/lib/attachment-trash";
 import { authorizeCardTrash } from "@/lib/card-trash";
 import { TrashError } from "@/lib/trash-error";
+import { cardFileFields, knownFileSha, logFileEvent, prehashStoredFiles, SYSTEM_ACTOR, userActor, type FileHashes } from "@/lib/file-audit";
+import { describeCardFile } from "@/lib/file-audit-display";
 export { TrashError } from "@/lib/trash-error";
 import { requireMeeting, requireTopic } from "@/lib/meetings/access";
 
@@ -202,10 +204,30 @@ async function purgeSnapshot(client:PoolClient,entry:TrashRow){
 async function fileStillReferenced(path:string){
  return !!(await pool.query(`select 1 where exists(select 1 from trash_entries where kind='attachment' and state='trashed' and cleanup_paths @> jsonb_build_array($1::text)) or exists(select 1 from attachments where path=$1) or exists(select 1 from inventory_attachments where path=$1) or exists(select 1 from meeting_documents where path=$1) or exists(select 1 from meeting_result_protocols where path=$1) or exists(select 1 from cashbook_supplements where files @> jsonb_build_array(jsonb_build_object('path',$1::text))) or exists(select 1 from board_instruction_forms where path=$1) or exists(select 1 from form_documents where path=$1) or exists(select 1 from meeting_areas where word_template_path=$1) or exists(select 1 from users where avatar_path=$1 or signature_path=$1) or exists(select 1 from cashbooks where config->>'templatePath'=$1) or exists(select 1 from cashbook_entries where files @> jsonb_build_array(jsonb_build_object('path',$1::text)))`,[path])).rowCount;
 }
+/** Endgültige Löschung einer einzelnen Karte: je aktiver Datei und je Datei im
+ * Datei-Papierkorb dieser Karte eine „purge"-Zeile (vor dem Löschen der Karte). */
+async function logCardPurge(client:PoolClient,entry:TrashRow,user:User|null,hashes:FileHashes){
+ const actor=user?userActor(user.id):SYSTEM_ACTOR,trigger=user?"manual":"expiry",reason="Karte endgültig aus dem Papierkorb gelöscht";
+ const active=(await client.query("select * from attachments where card_id=$1 order by id",[entry.entity_id])).rows;
+ for(const row of active){
+  const file={id:row.id,cardId:row.card_id,kind:row.kind,uploadPurpose:row.upload_purpose,folderId:row.folder_id,filename:row.filename,path:row.path,mime:row.mime,size:row.size};
+  await logFileEvent(client,{...cardFileFields(file),action:"purge",actor,sha256:await knownFileSha(client,"attachments",file.id,file.path,hashes),details:{cardTrashEntryId:entry.id,trigger,reason,deletedAt:entry.deleted_at,expiresAt:entry.expires_at}});
+ }
+ const trashed=(await client.query("select id,context,deleted_at,expires_at from trash_entries where kind='attachment' and state='trashed' and context->>'cardId'=$1 order by id",[String(entry.entity_id)])).rows;
+ for(const row of trashed){
+  const context=attachmentTrashContext(row.context),file=context.attachment;
+  await logFileEvent(client,{...cardFileFields({...file,cardId:context.cardId}),action:"purge",actor,boardId:context.boardId,folderName:null,cardLabel:context.cardTitle,cardNumber:context.cardNumber,
+   sha256:await knownFileSha(client,"attachments",file.id,file.path,hashes),details:{trashEntryId:row.id,cardTrashEntryId:entry.id,trigger,reason,deletedAt:row.deleted_at,expiresAt:row.expires_at}});
+ }
+}
 /** No file IO occurs while rows are locked. Pending cleanup survives a restart. */
 export async function purgeTrashEntry(user:User|null,id:number,confirmation:unknown,now=new Date(),boardId?:number,expectedKind?:"card"|"attachment"){
  if(!Number.isSafeInteger(id)||id<1)throw new TrashError("Ungültiger Eintrag.");
  if(user&&(typeof confirmation!=="string"||confirmation.trim()!=="ENDGÜLTIG"))throw new TrashError("Bitte ENDGÜLTIG genau so eingeben.");
+ // Prüfsummen für das Dateiprotokoll VOR dem Sperren ermitteln (keine Datei-IO unter Zeilensperren).
+ const candidate=(await pool.query<Pick<TrashRow,"kind"|"entity_id"|"context">>("select kind,entity_id,context from trash_entries where id=$1",[id])).rows[0];
+ const candidateFile=(candidate?.context as {attachment?:{id?:unknown;path?:unknown}}|undefined)?.attachment;
+ const hashes:FileHashes=candidate?.kind==="attachment"&&typeof candidateFile?.path==="string"&&Number.isSafeInteger(candidateFile.id)?await prehashStoredFiles([{fileTable:"attachments",fileId:candidateFile.id as number,path:candidateFile.path}]):candidate?.kind==="card"?await prehashCardFiles([candidate.entity_id]):new Map();
  const client=await pool.connect();let paths:string[]=[];
  try{
   await client.query("BEGIN");if(user)await liveUser(client,user,boardId===undefined);
@@ -222,6 +244,12 @@ export async function purgeTrashEntry(user:User|null,id:number,confirmation:unkn
    await client.query("update trash_entries set context=context||jsonb_build_object('purgeScope',$1::jsonb) where id=$2",[JSON.stringify(scope),id]);
    await client.query("select set_config('orlina.trash_purge',$1,true)",[String(id)]);
    if(scope.boards?.length)for(const routing of ["locations","feedback_areas"])await client.query(`update ${routing} set target_board_id=null,target_status_id=null where target_board_id=any($1) and deleted_at is not null`,[scope.boards]);
+   // Dateiprotokoll: Eine einzelne Karte endgültig zu löschen beendet ihr Protokoll
+   // NICHT (card_id wird NULL, die Zeilen bleiben für das Board lesbar); jede ihrer
+   // Dateien erhält eine „purge"-Zeile. Nur das endgültige Löschen eines ganzen
+   // Boards bzw. Inventars (Admin/Eigentümer) entfernt die zugehörigen Zeilen.
+   if(entry.kind==="card")await logCardPurge(client,entry,user,hashes);
+   if(scope.boards?.length||entry.kind==="inventory")await client.query("delete from file_audit_log where card_id=any($1) or (card_id is null and item_id is null and inventory_board_id is null and board_id=any($2)) or item_id=any($3) or inventory_board_id=$4",[scope.cards??[],scope.boards??[],scope.inventory_items??[],entry.kind==="inventory"?entry.entity_id:null]);
    if(scope.cards?.length){
     await client.query("delete from card_budget_plan_corrections where card_id=any($1)",[scope.cards]);
     await client.query("delete from cards where id=any($1)",[scope.cards]);
@@ -236,7 +264,12 @@ export async function purgeTrashEntry(user:User|null,id:number,confirmation:unkn
    if(entry.kind==="group")await client.query("delete from cashbook_access where group_id=$1",[entry.entity_id]);
    if(entry.kind==="attachment"){
     const context=attachmentTrashContext(entry.context);
-    if(user)await client.query("insert into card_activity(card_id,user_id,type,detail) select id,$2,'attachment_purged',$3 from cards where id=$1 and board_id=$4 and exists(select 1 from boards where id=$4 and deleted_at is null)",[context.cardId,user.id,`Endgültig aus dem Papierkorb gelöscht: ${context.attachment.filename}`,context.boardId]);
+    const file=context.attachment;
+    // Lesbarer Verlauf nur an einer aktiven Karte; das Dateiprotokoll hält jede endgültige Löschung fest (auch den Tageslauf).
+    await client.query("insert into card_activity(card_id,user_id,type,detail) select id,$2,'attachment_purged',$3 from cards where id=$1 and board_id=$4 and deleted_at is null and exists(select 1 from boards where id=$4 and deleted_at is null and closed_at is null)",[context.cardId,user?.id??null,`Endgültig aus dem Papierkorb gelöscht: ${describeCardFile(file)}${user?"":" (Aufbewahrungsfrist abgelaufen)"}`,context.boardId]);
+    await logFileEvent(client,{...cardFileFields({...file,cardId:context.cardId}),action:"purge",actor:user?userActor(user.id):SYSTEM_ACTOR,boardId:context.boardId,folderName:null,
+     cardLabel:context.cardTitle,cardNumber:context.cardNumber,
+     sha256:await knownFileSha(client,"attachments",file.id,file.path,hashes),details:{trashEntryId:entry.id,trigger:user?"manual":"expiry",deletedAt:entry.deleted_at,expiresAt:entry.expires_at}});
    }else if(entry.kind!=="card"){
     const result=await client.query(`delete from ${kindInfo(entry.kind).table} where id=$1 and deleted_at is not null`,[entry.entity_id]);
     if(!result.rowCount)throw new TrashError("Die ursprünglichen Daten sind nicht mehr vorhanden.");

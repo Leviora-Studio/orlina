@@ -332,8 +332,8 @@ export default async function FinanceSettingsPage({
           <h3 className="font-semibold">Was bedeutet schreibender Zugriff?</h3>
           <p>
             Zusätzlich zum Ansehen und Exportieren dürfen Schreibberechtigte den
-            Haushaltsplan bearbeiten: Einnahmen, Ausgaben und Unterpunkte anlegen
-            oder löschen sowie Haushaltstitel, Bezeichnungen und geplante Beträge
+            Haushaltsplan bearbeiten: Haushaltstitel und ihre „davon“-Positionen
+            anlegen oder löschen sowie Titelnummern, Bezeichnungen und Beträge
             ändern. Diese Änderungen gelten für alle Berechtigten.
           </p>
           <p>
@@ -351,9 +351,9 @@ export default async function FinanceSettingsPage({
         <div className="grid gap-3 sm:grid-cols-2">
           <form
             action={addFinanceAccessUserAction.bind(null, fbId)}
-            className="flex flex-wrap items-end gap-2"
+            className="grid grid-cols-[minmax(0,1fr)_auto] items-end gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto]"
           >
-            <div className="flex-1">
+            <div className="col-span-2 min-w-0 sm:col-span-1">
               <label className="label">Nutzer freigeben</label>
               <Select
                 name="userId"
@@ -366,7 +366,7 @@ export default async function FinanceSettingsPage({
                 }))}
               />
             </div>
-            <div className="w-full sm:w-56">
+            <div className="min-w-0">
               <label className="label">Zugriff</label>
               <Select name="accessLevel" ariaLabel="Zugriff für neue Freigabe" defaultValue="read" options={ACCESS_LEVEL_OPTIONS} />
             </div>
@@ -375,9 +375,9 @@ export default async function FinanceSettingsPage({
 
           <form
             action={addFinanceAccessGroupAction.bind(null, fbId)}
-            className="flex flex-wrap items-end gap-2"
+            className="grid grid-cols-[minmax(0,1fr)_auto] items-end gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto]"
           >
-            <div className="flex-1">
+            <div className="col-span-2 min-w-0 sm:col-span-1">
               <label className="label">Gruppe freigeben</label>
               <Select
                 name="groupId"
@@ -390,7 +390,7 @@ export default async function FinanceSettingsPage({
                 }))}
               />
             </div>
-            <div className="w-full sm:w-56">
+            <div className="min-w-0">
               <label className="label">Zugriff</label>
               <Select name="accessLevel" ariaLabel="Zugriff für neue Freigabe" defaultValue="read" options={ACCESS_LEVEL_OPTIONS} />
             </div>
@@ -407,9 +407,9 @@ export default async function FinanceSettingsPage({
           {access.map((a) => (
             <div
               key={a.id}
-              className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-slate-200 px-3 py-2"
+              className="flex flex-wrap items-center gap-2 rounded-lg border border-subtle px-3.5 py-2.5"
             >
-              <span className="inline-flex items-center gap-2 text-sm">
+              <span className="inline-flex min-w-0 flex-1 basis-40 items-center gap-2 text-sm">
                 {a.userId ? (
                   <>
                     <Avatar
@@ -423,12 +423,12 @@ export default async function FinanceSettingsPage({
                   <><Icon icon={UsersRound} size={14} className="text-muted" /> {a.groupName} (Gruppe)</>
                 )}
               </span>
-              <form action={updateFinanceAccessLevelAction.bind(null, fbId, a.id)} className="flex flex-wrap items-center gap-2">
-                <div className="w-56"><Select name="accessLevel" key={`${a.id}-${a.accessLevel}`} ariaLabel={`Zugriff für ${a.username ?? a.groupName ?? "Freigabe"}`} defaultValue={a.accessLevel} options={ACCESS_LEVEL_OPTIONS} /></div>
-                <SubmitButton className="btn-secondary btn-sm">Speichern</SubmitButton>
+              <form action={updateFinanceAccessLevelAction.bind(null, fbId, a.id)} className="flex flex-wrap items-center gap-2 max-sm:contents">
+                <div className="w-full sm:w-56"><Select name="accessLevel" key={`${a.id}-${a.accessLevel}`} ariaLabel={`Zugriff für ${a.username ?? a.groupName ?? "Freigabe"}`} defaultValue={a.accessLevel} options={ACCESS_LEVEL_OPTIONS} /></div>
+                <SubmitButton className="btn-secondary max-sm:flex-1">Speichern</SubmitButton>
               </form>
-              <form action={removeFinanceAccessAction.bind(null, fbId, a.id)}>
-                <SubmitButton className="btn-secondary px-2 py-1">
+              <form action={removeFinanceAccessAction.bind(null, fbId, a.id)} className="max-sm:flex-1">
+                <SubmitButton className="btn-secondary w-full">
                   Entfernen
                 </SubmitButton>
               </form>
@@ -439,11 +439,10 @@ export default async function FinanceSettingsPage({
 
       {/* Haushaltsplan */}
       <CollapsibleSection group="Allgemein" title="Haushaltsplan" contentClassName="space-y-4">
-        <p className="text-sm text-slate-500">
-          Getrennt nach Einnahmen und Ausgaben. Oberpunkte werden von Hand
-          ausgefüllt (nicht automatisch summiert); bei Abweichung zur Summe der
-          Unterpunkte erscheint eine Warnung. Nur Ausgaben fließen in die
-          Ausgaben-Auswertungen ein.
+        <p className="text-sm text-secondary">
+          Getrennt nach Einnahmen und Ausgaben. Haben „davon“-Positionen Beträge,
+          ist der Ansatz des Haushaltstitels deren Summe; sonst wird er von Hand
+          eingetragen. Nur Ausgaben fließen in die Ausgaben-Auswertungen ein.
         </p>
 
         <FinancePlanEditor fbId={fbId} items={items} />

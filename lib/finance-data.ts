@@ -18,17 +18,10 @@ import { resolveSourceBoards } from "@/lib/finance";
 import { cashbookFinanceProjection } from "@/lib/cashbook/finance";
 import { accountFinanceProjection } from "@/lib/finance-account-data";
 import { budgetTitles } from "@/lib/card-budget";
+import { buildRows, effectivePlannedAmount, type ExpenseView } from "@/lib/finance-plan";
+export { buildRows, type ExpenseLeaf, type ExpenseRow, type ExpenseView } from "@/lib/finance-plan";
 
 export type PlanItem = typeof financePlanItems.$inferSelect;
-
-export type ExpenseLeaf = {
-  id: number;
-  haushaltstitel: string;
-  title: string;
-  planned: number | null;
-  spent: number;
-};
-export type ExpenseRow = ExpenseLeaf & { children: ExpenseLeaf[] };
 
 export type AntragRow = {
   href?: string;
@@ -56,65 +49,15 @@ export type FinanceData = {
   expenseAccountsOverridden: boolean;
   accessibleCount: number;
   inaccessible: { id: number; name: string }[];
+  /** Haushaltstitel; plannedAmount ist bereits der wirksame Ansatz (siehe effectivePlannedAmount). */
   incomeTops: PlanItem[];
   expenseTops: PlanItem[];
+  /** davon-Positionen eines Haushaltstitels. */
   childrenOf: (id: number) => PlanItem[];
   cardRows: AntragRow[];
   live: ExpenseView;
   actual: ExpenseView;
 };
-
-export type ExpenseView = {
-  rows: ExpenseRow[];
-  unmatched: { title: string; spent: number }[];
-  spentTotal: number; // dedupliziert (jeder Haushaltstitel einmal)
-};
-
-/** Baut die Ausgaben-Rollup-Zeilen (Oberpunkt summiert eigene + Unterpunkte). */
-export function buildRows(
-  tops: PlanItem[],
-  childrenOf: (id: number) => PlanItem[],
-  spentByTitle: Map<string, number>,
-): ExpenseView {
-  const used = new Set<string>();
-  const rows: ExpenseRow[] = tops.map((top) => {
-    const kids = childrenOf(top.id).map((k) => {
-      if (k.haushaltstitel) used.add(k.haushaltstitel);
-      return {
-        id: k.id,
-        haushaltstitel: k.haushaltstitel,
-        title: k.title,
-        planned: k.plannedAmount,
-        spent: k.haushaltstitel ? (spentByTitle.get(k.haushaltstitel) ?? 0) : 0,
-      };
-    });
-    if (top.haushaltstitel) used.add(top.haushaltstitel);
-    // Summe über die DISTINCT Haushaltstitel im Teilbaum (jeder Titel nur
-    // einmal) — sonst zählt ein an Ober- UND Unterpunkt gleicher Titel doppelt.
-    const titles = new Set<string>();
-    if (top.haushaltstitel) titles.add(top.haushaltstitel);
-    for (const k of kids) if (k.haushaltstitel) titles.add(k.haushaltstitel);
-    const total = [...titles].reduce((s, t) => s + (spentByTitle.get(t) ?? 0), 0);
-    return {
-      id: top.id,
-      haushaltstitel: top.haushaltstitel,
-      title: top.title,
-      planned: top.plannedAmount,
-      spent: total,
-      children: kids,
-    };
-  });
-  // Gesamt-Ausgaben: jeder genutzte Haushaltstitel GENAU EINMAL (auch wenn er
-  // an mehreren Oberpunkten hängt) — sonst Doppelzählung in der Summe.
-  const spentTotal = [...used].reduce(
-    (s, t) => s + (spentByTitle.get(t) ?? 0),
-    0,
-  );
-  const unmatched = [...spentByTitle.entries()]
-    .filter(([t]) => t && !used.has(t))
-    .map(([title, spent]) => ({ title, spent }));
-  return { rows, unmatched, spentTotal };
-}
 
 /** Lädt alle Daten der vier Finanz-Views (für Anzeige und Export). */
 export async function loadFinanceData(fb: FinanceBoard): Promise<FinanceData> {
@@ -123,8 +66,11 @@ export async function loadFinanceData(fb: FinanceBoard): Promise<FinanceData> {
     .from(financePlanItems)
     .where(trashAnd(activeRows.financePlanItems, eq(financePlanItems.financeBoardId, fb.id)))
     .orderBy(asc(financePlanItems.position));
-  const tops = items.filter((i) => i.parentId == null);
   const childrenOf = (pid: number) => items.filter((i) => i.parentId === pid);
+  // Haushaltstitel mit wirksamem Ansatz (Summe der davon-Beträge, sonst eingetragen).
+  const tops = items
+    .filter((i) => i.parentId == null)
+    .map((top) => ({ ...top, plannedAmount: effectivePlannedAmount(top, childrenOf(top.id)) }));
   const incomeTops = tops.filter((i) => i.kind === "income");
   const expenseTops = tops.filter((i) => i.kind === "expense");
   if (!fb.legacySources) {

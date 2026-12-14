@@ -9,11 +9,12 @@ import { and as trashAnd } from "drizzle-orm";
 
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
-import { asc, eq, max } from "drizzle-orm";
+import { and, asc, eq, inArray, max } from "drizzle-orm";
 import { db } from "@/lib/db";
 import { financeTemplates, financeTemplateItems } from "@/lib/db/schema";
 import { requireTemplateManager } from "@/lib/auth";
 import { parseEuroToCents } from "@/lib/money";
+import { canCarryYearEndReserve, davonSum, davonSumWithinLimit, parseYearEndReserveInput } from "@/lib/finance-plan";
 
 export type State = { error?: string; success?: string };
 
@@ -83,8 +84,9 @@ export async function duplicateFinanceTemplateAction(id: number): Promise<void> 
       .returning({ id: financeTemplates.id });
     newId = t.id;
 
-    // Erst die Oberpunkte (parentId=null) anlegen und alte→neue ID merken,
-    // dann die Unterpunkte mit umgehängter parentId.
+    // Erst die Haushaltstitel (parentId=null) anlegen und alte→neue ID merken,
+    // dann die davon-Positionen mit umgehängter parentId. Duplizieren ist eine
+    // 1:1-Kopie; bisherige Titelnummern an davon-Positionen bleiben erhalten.
     const idMap = new Map<number, number>();
     for (const it of items.filter((i) => i.parentId === null)) {
       const [ins] = await tx
@@ -97,6 +99,7 @@ export async function duplicateFinanceTemplateAction(id: number): Promise<void> 
           title: it.title,
           plannedAmount: it.plannedAmount,
           position: it.position,
+          yearEndReserve: it.yearEndReserve,
         })
         .returning({ id: financeTemplateItems.id });
       idMap.set(it.id, ins.id);
@@ -126,18 +129,20 @@ export async function addFinanceTemplateItemAction(
 ): Promise<void> {
   await requireTemplateManager();
   let effectiveKind: "income" | "expense" = kind === "income" ? "income" : "expense";
-  // Oberpunkt muss zu DIESEM Template gehören (kein board-/templateübergreifendes
-  // parentId über manipuliertes FormData); Unterpunkte erben das Kind.
+  // Haushaltstitel muss zu DIESEM Template gehören (kein templateübergreifendes
+  // parentId über manipuliertes FormData) und selbst ein Titel sein (eine Ebene);
+  // davon-Positionen erben die Art und erhalten keine eigene Titelnummer.
   if (parentId) {
     const [p] = await db
       .select({
         t: financeTemplateItems.templateId,
         kind: financeTemplateItems.kind,
+        parentId: financeTemplateItems.parentId,
       })
       .from(financeTemplateItems)
       .where(trashAnd(activeRows.financeTemplateItems, eq(financeTemplateItems.id, parentId)))
       .limit(1);
-    if (!p || p.t !== templateId) return;
+    if (!p || p.t !== templateId || p.parentId != null) return;
     effectiveKind = p.kind;
   }
   const [row] = await db
@@ -162,6 +167,28 @@ async function templateOfItem(itemId: number): Promise<number | null> {
   return it?.t ?? null;
 }
 
+type TemplateTx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+
+/** Summe der davon-Beträge eines Vorlagen-Haushaltstitels. */
+async function templateDavonSum(tx: TemplateTx, titleId: number): Promise<number | null> {
+  const children = await tx
+    .select({ plannedAmount: financeTemplateItems.plannedAmount })
+    .from(financeTemplateItems)
+    .where(trashAnd(activeRows.financeTemplateItems, eq(financeTemplateItems.parentId, titleId)));
+  return davonSum(children);
+}
+
+/** Wie im Haushaltsplan: Ansatz des Titels = Summe der davon-Beträge (sofern vorhanden). */
+async function syncTemplateTitleAmount(tx: TemplateTx, titleId: number): Promise<string | null> {
+  const sum = await templateDavonSum(tx, titleId);
+  if (sum == null) return null;
+  if (!davonSumWithinLimit(sum)) return "Die Summe der davon-Positionen ist zu groß (max. 20.000.000,00 €).";
+  await tx.update(financeTemplateItems).set({ plannedAmount: sum }).where(eq(financeTemplateItems.id, titleId));
+  return null;
+}
+
+class TemplateItemError extends Error {}
+
 export async function editFinanceTemplateItemAction(
   itemId: number,
   _prev: State,
@@ -170,19 +197,42 @@ export async function editFinanceTemplateItemAction(
   await requireTemplateManager();
   const tId = await templateOfItem(itemId);
   if (!tId) return { error: "Position nicht gefunden." };
+  const title = String(formData.get("title") ?? "").slice(0, 200);
   const rawAmount = String(formData.get("plannedAmount") ?? "").trim();
-  const plannedAmount = parseEuroToCents(rawAmount);
-  if (rawAmount !== "" && plannedAmount === null) {
-    return { error: "Betrag ungültig oder zu groß (max. 20.000.000,00 €)." };
+  const parsedAmount = parseEuroToCents(rawAmount);
+  const invalidAmount = rawAmount !== "" && parsedAmount === null;
+  try {
+    await db.transaction(async (tx) => {
+      const [item] = await tx
+        .select({ id: financeTemplateItems.id, parentId: financeTemplateItems.parentId })
+        .from(financeTemplateItems)
+        .where(trashAnd(activeRows.financeTemplateItems, eq(financeTemplateItems.id, itemId)))
+        .limit(1);
+      if (!item) throw new TemplateItemError("Position nicht gefunden.");
+      const titleId = item.parentId ?? item.id;
+      await tx.select({ id: financeTemplateItems.id }).from(financeTemplateItems).where(eq(financeTemplateItems.id, titleId)).for("update");
+      if (item.parentId != null) {
+        // davon-Position: keine eigene Titelnummer; eine bisherige bleibt unverändert.
+        if (invalidAmount) throw new TemplateItemError("Betrag ungültig oder zu groß (max. 20.000.000,00 €).");
+        await tx.update(financeTemplateItems).set({ title, plannedAmount: parsedAmount }).where(eq(financeTemplateItems.id, itemId));
+        const error = await syncTemplateTitleAmount(tx, titleId);
+        if (error) throw new TemplateItemError(error);
+        return;
+      }
+      const haushaltstitel = String(formData.get("haushaltstitel") ?? "").slice(0, 60);
+      const sum = await templateDavonSum(tx, item.id);
+      if (sum != null) {
+        if (!davonSumWithinLimit(sum)) throw new TemplateItemError("Die Summe der davon-Positionen ist zu groß (max. 20.000.000,00 €).");
+        await tx.update(financeTemplateItems).set({ haushaltstitel, title, plannedAmount: sum }).where(eq(financeTemplateItems.id, itemId));
+        return;
+      }
+      if (invalidAmount) throw new TemplateItemError("Betrag ungültig oder zu groß (max. 20.000.000,00 €).");
+      await tx.update(financeTemplateItems).set({ haushaltstitel, title, plannedAmount: parsedAmount }).where(eq(financeTemplateItems.id, itemId));
+    });
+  } catch (error) {
+    if (error instanceof TemplateItemError) return { error: error.message };
+    throw error;
   }
-  await db
-    .update(financeTemplateItems)
-    .set({
-      haushaltstitel: String(formData.get("haushaltstitel") ?? "").slice(0, 60),
-      title: String(formData.get("title") ?? "").slice(0, 200),
-      plannedAmount,
-    })
-    .where(eq(financeTemplateItems.id, itemId));
   revalidatePath(`/vorlagen/finanzen/${tId}`);
   return { success: "Gespeichert." };
 }
@@ -192,6 +242,58 @@ export async function deleteFinanceTemplateItemAction(
 ): Promise<void> {
   await requireTemplateManager();
   const tId = await templateOfItem(itemId);
-  await db.delete(financeTemplateItems).where(eq(financeTemplateItems.id, itemId));
+  await db.transaction(async (tx) => {
+    const [item] = await tx.select({ parentId: financeTemplateItems.parentId }).from(financeTemplateItems).where(eq(financeTemplateItems.id, itemId)).limit(1);
+    if (!item) return;
+    if (item.parentId != null) await tx.select({ id: financeTemplateItems.id }).from(financeTemplateItems).where(eq(financeTemplateItems.id, item.parentId)).for("update");
+    await tx.delete(financeTemplateItems).where(eq(financeTemplateItems.id, itemId));
+    if (item.parentId != null) await syncTemplateTitleAmount(tx, item.parentId);
+  });
   if (tId) revalidatePath(`/vorlagen/finanzen/${tId}`);
+}
+
+/** Restbetrag zum Jahresende eines Vorlagen-Haushaltstitels festlegen (wie im Haushaltsplan). */
+export async function saveTemplateYearEndReserveAction(
+  templateId: number,
+  previousItemId: number | null,
+  _prev: State,
+  formData: FormData,
+): Promise<State> {
+  await requireTemplateManager();
+  const input = parseYearEndReserveInput(formData, previousItemId);
+  if ("error" in input) return { error: input.error };
+  const { itemId, amount, previous } = input;
+  try {
+    await db.transaction(async (tx) => {
+      const ids = [...new Set([itemId, previous].filter((v): v is number => v != null))].sort((a, b) => a - b);
+      const rows = await tx
+        .select({ id: financeTemplateItems.id, templateId: financeTemplateItems.templateId, parentId: financeTemplateItems.parentId, kind: financeTemplateItems.kind, reserve: financeTemplateItems.yearEndReserve })
+        .from(financeTemplateItems)
+        .where(trashAnd(activeRows.financeTemplateItems, inArray(financeTemplateItems.id, ids)))
+        .orderBy(financeTemplateItems.id)
+        .for("update");
+      const target = rows.find((r) => r.id === itemId);
+      if (!target || target.templateId !== templateId || !canCarryYearEndReserve(target)) throw new TemplateItemError("Bitte einen Ausgaben-Haushaltstitel auswählen.");
+      if (target.id !== previous && target.reserve != null) throw new TemplateItemError("Für diesen Haushaltstitel ist bereits ein Restbetrag festgelegt.");
+      await tx.update(financeTemplateItems).set({ yearEndReserve: amount }).where(eq(financeTemplateItems.id, target.id));
+      const old = previous != null && previous !== target.id ? rows.find((r) => r.id === previous) : undefined;
+      if (old && old.templateId === templateId) await tx.update(financeTemplateItems).set({ yearEndReserve: null }).where(eq(financeTemplateItems.id, old.id));
+    });
+  } catch (error) {
+    if (error instanceof TemplateItemError) return { error: error.message };
+    throw error;
+  }
+  revalidatePath(`/vorlagen/finanzen/${templateId}`);
+  return { success: "Gespeichert." };
+}
+
+/** Restbetrag zum Jahresende eines Vorlagen-Haushaltstitels entfernen. */
+export async function removeTemplateYearEndReserveAction(templateId: number, itemId: number): Promise<void> {
+  await requireTemplateManager();
+  if (!Number.isSafeInteger(itemId) || itemId < 1) return;
+  await db
+    .update(financeTemplateItems)
+    .set({ yearEndReserve: null })
+    .where(and(eq(financeTemplateItems.id, itemId), eq(financeTemplateItems.templateId, templateId)));
+  revalidatePath(`/vorlagen/finanzen/${templateId}`);
 }

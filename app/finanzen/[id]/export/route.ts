@@ -15,6 +15,6 @@ export async function GET(request:Request,{params}:{params:Promise<{id:string}>}
  const data=await loadFinanceData(board),table=buildFinanceTable(view,data);
  const accounts=view==="live"||view==="actual"?data.expenseAccountNames:data.accountNames;
  table.subtitle=`${board.name} · ${accounts.length>1?"Konten":"Konto"}: ${accounts.length?accounts.join(", "):"nicht festgelegt"}`;
- if(data.inaccessible.length)table.notes=[`Datenumfang: ${data.inaccessible.length} Quellboards wegen fehlender Rechte nicht berücksichtigt.`];
+ if(data.inaccessible.length)table.notes=[...(table.notes??[]),`Datenumfang: ${data.inaccessible.length} Quellboards wegen fehlender Rechte nicht berücksichtigt.`];
  return exportDownload(request,table,`${board.name}_${VIEW_TITLES[view]}`);
 }

@@ -4,7 +4,7 @@
 import { PDFDocument, StandardFonts, rgb } from "pdf-lib";
 import { withPdfFallback } from "@/lib/pdf-render/chromium";
 import { chunkPdf, stampRunningElements, uniquifyFontSubsets } from "@/lib/pdf-render/compose";
-import { esc, formatDateTimeDe, htmlDocument } from "@/lib/pdf-render/document";
+import { PDF_COLORS, esc, formatDateTimeDe, htmlDocument, pdfRgb } from "@/lib/pdf-render/document";
 import { buildXlsx } from "@/lib/xlsx";
 
 export type Cell = string | number | null;
@@ -124,6 +124,40 @@ function tableFormat(columnCount: number): { format: "A4" | "A3"; landscape: boo
 }
 
 
+/**
+ * Lokale Ergänzungen zu `table.data` aus BASE_CSS: Auswahlkarte wie eine
+ * App-Karte (Papierfläche, feine Linie, abgerundet) mit den Kriterien
+ * nebeneinander und Detailtexte ohne Trennlinie zur eigenen Zeile. Der
+ * Tabellenkopf bleibt im gemeinsamen Collapse-Modell (eckig): abgerundete
+ * Kopfzellen im Separate-Modell versetzen die Kopflinie je Zelle um
+ * Subpixel. Nur PDF_COLORS-Tokens.
+ */
+const TABLE_CSS = `
+.xsel{margin-top:12pt;border:.5pt solid ${PDF_COLORS.hairline};border-radius:6pt;background:${PDF_COLORS.paper};padding:8pt 11pt 9pt;break-inside:avoid}
+.xsel .eyebrow{margin-bottom:5pt}
+/* Nur freie Hinweise, keine Kriterien: keine eigene Karte um den Info-Hinweis (keine Karte in der Karte). */
+.xsel.bare{border:0;background:none;padding:0}
+.xsel.bare .callout{margin-top:0}
+.xsel-grid{display:grid}
+.xsel-grid>div{padding:0 11pt;border-left:.5pt solid ${PDF_COLORS.rule};min-width:0}
+.xsel-grid>div:first-child{padding-left:0;border-left:0}
+.xsel-grid dt{margin-bottom:1.5pt}
+.xsel-grid dd{margin:0;font-size:8.5pt;line-height:1.4;color:${PDF_COLORS.ink};overflow-wrap:anywhere}
+.xsel .callout{margin-top:8pt}
+table.data.xtable tr.has-detail td{border-bottom:0}
+table.data.xtable tr.detail td{padding:0 6pt 6pt;font-size:8pt;line-height:1.45}
+table.data.xtable tr.detail .label{font-size:7.5pt;color:${PDF_COLORS.muted}}
+table.data.xtable td.volltext{color:${PDF_COLORS.muted};font-style:italic}
+table.data.xtable tr.sub td{color:${PDF_COLORS.secondary}}
+table.data.xtable tr.sub td.num{color:${PDF_COLORS.ink}}
+table.data.xtable tr.sub td.neg,table.data.xtable td.neg{color:${PDF_COLORS.danger}}
+table.data.xtable tr.total td{background:${PDF_COLORS.fill}}
+/* Gefüllte Zellen überlappen minimal, damit zwischen Spalten keine hellen Haarfugen entstehen. */
+table.data.xtable th:not(:last-child){box-shadow:.8pt 0 0 ${PDF_COLORS.head}}
+table.data.xtable tr.top td:not(:last-child),table.data.xtable tr.total td:not(:last-child){box-shadow:.8pt 0 0 ${PDF_COLORS.fill}}
+table.data.xtable td.empty{padding:16pt 6pt;text-align:center;color:${PDF_COLORS.muted}}
+`;
+
 /** HTML body of one export table (DESIGN.md §9.7), shared by exports and reports. */
 export function tableHtml(table: Table): { body: string; notes: { label: string; value: string }[] } {
     const weights = table.columns.map((column) => column.width ?? 1.7);
@@ -140,23 +174,40 @@ export function tableHtml(table: Table): { body: string; notes: { label: string;
         const share = weights[index] / weightTotal;
         if (!row.style && !column.money && !column.date && value.length > 220 && share < 0.5) {
           details.push({ label: column.header, value });
-          return `<td class="muted">Volltext unten</td>`;
+          return `<td class="volltext">Volltext unten</td>`;
         }
         const negative = column.money && typeof row.cells[index] === "number" && Number(row.cells[index]) < 0;
         const classes = [column.money || column.date ? "num" : "", column.money ? "right" : "", negative ? "neg" : "", column.key === "iban" || column.header === "IBAN" ? "mono" : ""].filter(Boolean).join(" ");
         return `<td${classes ? ` class="${classes}"` : ""}>${esc(negative ? value.replace("-", "−") : value)}</td>`;
       }).join("");
       const detailRows = details.map((detail) => `<tr class="detail"><td colspan="${table.columns.length}"><span class="label">${esc(detail.label)}:</span> ${esc(detail.value)}</td></tr>`).join("");
-      return `<tr${row.style ? ` class="${row.style}"` : ""}>${cells}</tr>${detailRows}`;
+      const rowClasses = [row.style ?? "", details.length ? "has-detail" : ""].filter(Boolean).join(" ");
+      return `<tr${rowClasses ? ` class="${rowClasses}"` : ""}>${cells}</tr>${detailRows}`;
     }).join("");
-    const body = `
+    // Auswahlkriterien nebeneinander (Filter · Sortierung · Zeilen · Spalten),
+    // freie Hinweise darunter als Info-Hinweis. Reihenfolge und Texte bleiben.
+    const criteria = notes.filter((note) => note.label !== "Hinweis:");
+    const hints = notes.filter((note) => note.label === "Hinweis:");
+    // Jede Spalte ist mindestens so breit wie ihr längstes Wort (geschätzt,
+    // höchstens 130 pt), damit Wörter wie „Originalreihenfolge“ nicht mitten
+    // im Wort umbrechen; reicht die Kartenbreite nicht, wird anteilig verkleinert.
+    const longestWord = (text: string) => Math.max(0, ...text.split(/\s+/).map((word) => word.length));
+    const { format, landscape } = tableFormat(table.columns.length);
+    const contentWidth = (format === "A3" ? 1190.55 : landscape ? 841.89 : 595.28) - 2 * 51 - 23 - (22 * criteria.length - 11);
+    const minimums = criteria.map((note) => Math.min(130, Math.max(longestWord(note.value) * 5.2, longestWord(note.label) * 4.6)));
+    const shrink = Math.min(1, contentWidth / Math.max(1, minimums.reduce((sum, value) => sum + value, 0)));
+    const tracks = criteria.map((note, index) => `minmax(${(minimums[index] * shrink).toFixed(1)}pt,${Math.min(4, Math.max(1, note.value.length / 28)).toFixed(2)}fr)`).join(" ");
+    const selection = notes.length
+      ? `<div class="xsel${criteria.length ? "" : " bare"}"><p class="eyebrow">EXPORTAUSWAHL</p>${criteria.length ? `<dl class="xsel-grid" style="grid-template-columns:${tracks}">${criteria.map((note) => `<div><dt class="label">${esc(note.label)}</dt><dd>${esc(note.value)}</dd></div>`).join("")}</dl>` : ""}${hints.map((note) => `<div class="callout info"><strong>${esc(note.label)}</strong> ${esc(note.value)}</div>`).join("")}</div>`
+      : "";
+    const body = `<style>${TABLE_CSS}</style>
       <h1>${esc(table.title)}</h1>
-      ${table.subtitle ? `<p class="lede" style="margin-top:3pt">${esc(table.subtitle)}</p>` : ""}
-      ${notes.length ? `<div class="callout" style="margin-top:12pt"><div class="label" style="color:#2858c4;margin-bottom:4pt">EXPORTAUSWAHL</div><dl style="display:grid;grid-template-columns:auto 1fr;column-gap:12pt;row-gap:3pt">${notes.map((note) => `<dt style="font-weight:500">${esc(note.label)}</dt><dd style="margin:0">${esc(note.value)}</dd>`).join("")}</dl></div>` : ""}
-      <table class="data" style="margin-top:14pt;font-size:${table.columns.length > 6 ? 8 : 8.5}pt">
+      ${table.subtitle ? `<p class="lede" style="margin-top:2pt">${esc(table.subtitle)}</p>` : ""}
+      ${selection}
+      <table class="data xtable" style="margin-top:14pt;font-size:${table.columns.length > 6 ? 8 : 8.5}pt">
         <colgroup>${weights.map((weight) => `<col style="width:${((weight / weightTotal) * 100).toFixed(2)}%">`).join("")}</colgroup>
         <thead><tr>${table.columns.map((column) => `<th${column.money ? ' class="right"' : ""}>${esc(column.header)}</th>`).join("")}</tr></thead>
-        <tbody>${rowsHtml || `<tr><td colspan="${table.columns.length}" class="muted" style="padding:14pt 6pt">Keine passenden Einträge vorhanden.</td></tr>`}</tbody>
+        <tbody>${rowsHtml || `<tr><td colspan="${table.columns.length}" class="empty">Keine passenden Einträge vorhanden.</td></tr>`}</tbody>
       </table>`;
   return { body, notes };
 }
@@ -174,12 +225,15 @@ async function chromiumTablesToPdf(docTitle: string, tables: Table[]): Promise<U
     if (table.exportedAt) createdAt = table.exportedAt;
     const { format, landscape } = tableFormat(table.columns.length);
     const { body, notes } = tableHtml(table);
-    const bytes = await chunkPdf(htmlDocument({ title: table.title, body }), { format, landscape, margin: { top: notes.length ? 30 : 24, right: 18, bottom: 20, left: 18 } });
+    // Die zweite Kopfzeile (Exportauswahl) braucht 6 mm; auf der ersten Seite steht die Auswahl bereits
+    // in der Auswahlkarte, dort entfällt sie und der Inhalt rückt um diesen Raum nach oben.
+    const lift = notes.length ? `<style>@page:first{margin-top:24mm}</style>${body}` : body;
+    const bytes = await chunkPdf(htmlDocument({ title: table.title, body: lift }), { format, landscape, margin: { top: notes.length ? 30 : 24, right: 18, bottom: 20, left: 18 } });
     const part = await PDFDocument.load(bytes);
     const offset = out.getPageCount();
     for (const page of await out.copyPages(part, part.getPageIndices())) out.addPage(page);
     const headerNote = notes.length ? `EXPORTAUSWAHL · ${notes.map((note) => `${note.label} ${note.value}`).join(" · ")}` : undefined;
-    for (let i = 0; i < part.getPageCount(); i++) stamps.push({ index: offset + i, elements: { organization: "Orlina", documentType: docTitle, headerNote, footerTitle: table.title } });
+    for (let i = 0; i < part.getPageCount(); i++) stamps.push({ index: offset + i, elements: { organization: "Orlina", documentType: docTitle, headerNote: i === 0 ? undefined : headerNote, footerTitle: table.title } });
   }
   await stampRunningElements(out, stamps, createdAt);
   uniquifyFontSubsets(out);
@@ -193,9 +247,21 @@ async function legacyTablesToPdf(docTitle: string, tables: Table[]): Promise<Uin
   doc.setTitle(pdfSafe(docTitle));doc.setProducer("Orlina");doc.setCreator("Orlina");doc.setLanguage("de-DE");
   const font = await doc.embedFont(StandardFonts.Helvetica);
   const bold = await doc.embedFont(StandardFonts.HelveticaBold);
-  const ink = rgb(.12,.17,.25), muted = rgb(.38,.43,.5), brand = rgb(.12,.32,.48);
-  const rule = rgb(.86,.89,.92), soft = rgb(.96,.97,.985), stripe = rgb(.982,.986,.993);
-  const margin = 36, bottom = 48, padding = 9;
+  // Dieselben App-Tokens wie der Chromium-Weg (PDF_COLORS): warme Tinte,
+  // Steinlinien, Papierflächen, Royal Cobalt nur als kleiner Akzent.
+  const ink = rgb(...pdfRgb("ink")), secondary = rgb(...pdfRgb("secondary")), muted = rgb(...pdfRgb("muted")), brand = rgb(...pdfRgb("brand"));
+  const rule = rgb(...pdfRgb("rule")), hairline = rgb(...pdfRgb("hairline")), strong = rgb(...pdfRgb("strong"));
+  const paper = rgb(...pdfRgb("paper")), fill = rgb(...pdfRgb("fill")), head = rgb(...pdfRgb("head")), danger = rgb(...pdfRgb("danger"));
+  const brandInk = rgb(...pdfRgb("brandInk"));
+  /** Abgerundetes Rechteck wie die App-Karten (rounded-xl ≈ 6 pt im Druck). */
+  const roundedRect = (target: import("pdf-lib").PDFPage, x: number, y: number, w: number, h: number, r: number, options: { color?: import("pdf-lib").RGB; borderColor?: import("pdf-lib").RGB; borderWidth?: number; top?: boolean }) => {
+    const rr = Math.min(r, w / 2, h / 2), bottomR = options.top ? 0 : rr;
+    // drawSvgPath: Ursprung oben links, y wächst nach unten.
+    const path = `M ${rr} 0 H ${w - rr} Q ${w} 0 ${w} ${rr} V ${h - bottomR} Q ${w} ${h} ${w - bottomR} ${h} H ${bottomR} Q 0 ${h} 0 ${h - bottomR} V ${rr} Q 0 0 ${rr} 0 Z`;
+    target.drawSvgPath(path, { x, y: y + h, color: options.color, borderColor: options.borderColor, borderWidth: options.borderWidth });
+  };
+  // 18 mm Rand wie alle pdf-lib-Ausweichdokumente; Fußzeile auf derselben Höhe wie im Report-Ausweichweg.
+  const margin = 51, bottom = 62, padding = 9;
   const footerTitles: string[] = [];
 
   for (const table of tables) {
@@ -222,7 +288,8 @@ async function legacyTablesToPdf(docTitle: string, tables: Table[]): Promise<Uin
       42,
       ...pdfSafe(column.header).split(/\s+/).map(word=>bold.widthOfTextAtSize(word,headerSize)+2*padding),
       column.date ? column.date === "datetime" ? 96 : 74 : 0,
-      column.key === "iban" || column.header === "IBAN" ? 110 : 0,
+      // Gruppierte IBANs bleiben möglichst einzeilig (wie im Chromium-Weg).
+      column.key === "iban" || column.header === "IBAN" ? Math.min(180,displayRows.reduce((widest,cells)=>Math.max(widest,font.widthOfTextAtSize(pdfSafe(cells[index]),size)+2*padding),110)) : 0,
       // Avoid splitting ordinary names into an almost complete word plus one letter.
       Math.min(140,displayRows.reduce((widest,cells)=>cells[index].split(/\s+/).reduce((max,word)=>Math.max(max,font.widthOfTextAtSize(pdfSafe(word),size)+2*padding),widest),0)),
       column.money ? displayRows.reduce((widest,cells)=>Math.max(widest,bold.widthOfTextAtSize(pdfSafe(cells[index]),size)+2*padding),64) : 0,
@@ -241,35 +308,37 @@ async function legacyTablesToPdf(docTitle: string, tables: Table[]): Promise<Uin
       return {label,lines:wrap(value,font,8.5,inner-158)};
     });
     const infoHeight = noteRows.length ? 29+noteRows.reduce((sum,note)=>sum+Math.max(1,note.lines.length)*11.5+5,0) : 0;
-    let page: import("pdf-lib").PDFPage, y=0, bodyTop=0, rowIndex=0;
+    let page: import("pdf-lib").PDFPage, y=0, bodyTop=0;
     function newPage() {
       page=doc.addPage([width,height]);footerTitles.push(table.title);
       let top=height-margin;
-      page.drawText("ORLINA  /  FINANZEN",{x:margin,y:top-7,size:8,font:bold,color:brand});
-      if (table.exportedAt) {
-        const stamp=`Erstellt am ${table.exportedAt}`;
-        page.drawText(stamp,{x:width-margin-font.widthOfTextAtSize(pdfSafe(stamp),8),y:top-7,size:8,font,color:muted});
-      }
-      top-=36;
+      // Laufende Kopfzeile wie im Report-Ausweichweg: „Orlina“ fett links, Dokumentart gedämpft rechts, Linie darunter.
+      page.drawText("Orlina",{x:margin,y:top,size:10,font:bold,color:ink});
+      const kind=`FINANZEN${table.exportedAt?`  ·  Erstellt am ${table.exportedAt}`:""}`;
+      page.drawText(pdfSafe(kind),{x:width-margin-font.widthOfTextAtSize(pdfSafe(kind),7.5),y:top,size:7.5,font,color:muted});
+      page.drawLine({start:{x:margin,y:top-10},end:{x:width-margin,y:top-10},thickness:.5,color:rule});
+      top-=40;
       for(const line of wrap(table.title,bold,20,inner)) {page.drawText(line,{x:margin,y:top,size:20,font:bold,color:ink});top-=25;}
-      if(table.subtitle) for(const line of wrap(table.subtitle,font,10,inner)) {page.drawText(line,{x:margin,y:top-1,size:10,font,color:muted});top-=14;}
+      if(table.subtitle) for(const line of wrap(table.subtitle,font,10,inner)) {page.drawText(line,{x:margin,y:top-1,size:10,font,color:secondary});top-=14;}
       top-=13;
       if(noteRows.length) {
-        page.drawRectangle({x:margin,y:top-infoHeight,width:inner,height:infoHeight,color:soft});
-        page.drawText("EXPORTAUSWAHL",{x:margin+12,y:top-16,size:7.5,font:bold,color:brand});
+        roundedRect(page,margin,top-infoHeight,inner,infoHeight,6,{color:paper,borderColor:hairline,borderWidth:.5});
+        page.drawText("EXPORTAUSWAHL",{x:margin+12,y:top-16,size:7,font:bold,color:secondary});
         let noteY=top-33;
         for(const note of noteRows) {
-          page.drawText(pdfSafe(note.label),{x:margin+12,y:noteY,size:8.5,font:bold,color:muted});
-          for(const line of note.lines) {page.drawText(line,{x:margin+140,y:noteY,size:8.5,font,color:muted});noteY-=11.5;}
+          const hint=note.label==="Hinweis:";
+          page.drawText(pdfSafe(note.label),{x:margin+12,y:noteY,size:8.5,font:hint?bold:font,color:hint?brand:muted});
+          for(const line of note.lines) {page.drawText(line,{x:margin+140,y:noteY,size:8.5,font,color:hint?brandInk:ink});noteY-=11.5;}
           noteY-=5;
         }
         top-=infoHeight+20;
       }
-      page.drawRectangle({x:margin,y:top-headerHeight,width:inner,height:headerHeight,color:soft});
-      page.drawLine({start:{x:margin,y:top},end:{x:width-margin,y:top},thickness:1.4,color:brand});
+      // Tabellenkopf wie in der App: helle warme Fläche, oben abgerundet, feine Linie unten.
+      roundedRect(page,margin,top-headerHeight,inner,headerHeight,5,{color:head,top:true});
+      page.drawLine({start:{x:margin,y:top-headerHeight},end:{x:width-margin,y:top-headerHeight},thickness:.5,color:rule});
       headers.forEach((lines,index)=>lines.forEach((line,lineIndex)=>{
         const x=table.columns[index].money?positions[index]+widths[index]-padding-bold.widthOfTextAtSize(line,headerSize):positions[index]+padding;
-        page.drawText(line,{x,y:top-17-lineIndex*11.5,size:headerSize,font:bold,color:ink});
+        page.drawText(line,{x,y:top-17-lineIndex*11.5,size:headerSize,font:bold,color:secondary});
       }));
       y=top-headerHeight;bodyTop=y;
       if(y<bottom+64) throw new Error("Die Exportauswahl enthält zu viele Hinweise. Bitte weniger Filter verwenden.");
@@ -296,8 +365,9 @@ async function legacyTablesToPdf(docTitle: string, tables: Table[]): Promise<Uin
       return {...row,lines,details,font:bodyFont,height:Math.max(1,...lines.map(cell=>cell.length))*leading+18+details.reduce((sum,detail)=>sum+detail.lines.length*leading+29,0)};
     });
     if(!prepared.length) {
-      page!.drawRectangle({x:margin,y:y-48,width:inner,height:48,color:stripe});
-      page!.drawText("Keine passenden Einträge vorhanden.",{x:margin+padding,y:y-28,size,font,color:muted});
+      const empty="Keine passenden Einträge vorhanden.";
+      page!.drawText(empty,{x:margin+(inner-font.widthOfTextAtSize(empty,size))/2,y:y-30,size,font,color:muted});
+      page!.drawLine({start:{x:margin,y:y-48},end:{x:width-margin,y:y-48},thickness:.5,color:hairline});
     }
     for(const [index,row] of prepared.entries()) {
       const freshCapacity=bodyTop-bottom;
@@ -310,25 +380,30 @@ async function legacyTablesToPdf(docTitle: string, tables: Table[]): Promise<Uin
       while(offset<count) {
         if(y-bottom<leading+18) newPage();
         if(offset>0) {
-          page!.drawRectangle({x:margin,y:y-19,width:inner,height:19,color:soft});
+          page!.drawRectangle({x:margin,y:y-19,width:inner,height:19,color:paper});
           page!.drawText("Fortsetzung der vorherigen Tabellenzeile",{x:margin+padding,y:y-12,size:7.5,font,color:muted});
           y-=19;
         }
         const take=Math.min(count-offset,Math.floor((y-bottom-18)/leading));
         if(take<1) throw new Error("Für diese Exportauswahl bleibt kein Platz für Datenzeilen.");
         const blockHeight=take*leading+18;
-        const fill=row.style==="total"?rgb(.91,.94,.98):row.style==="section"?rgb(.9,.93,.97):row.style==="top"?soft:rowIndex%2?stripe:undefined;
-        if(fill) page!.drawRectangle({x:margin,y:y-blockHeight,width:inner,height:blockHeight,color:fill});
-        if(row.style==="total") page!.drawLine({start:{x:margin,y},end:{x:width-margin,y},thickness:1.2,color:brand});
+        // Kein Zebra: nur Ober- und Summenzeilen erhalten die dezente Fläche.
+        const rowFill=row.style==="total"||row.style==="top"?fill:undefined;
+        if(rowFill) page!.drawRectangle({x:margin,y:y-blockHeight,width:inner,height:blockHeight,color:rowFill});
+        if(row.style==="total") page!.drawLine({start:{x:margin,y},end:{x:width-margin,y},thickness:1,color:ink});
         row.lines.forEach((lines,columnIndex)=>lines.slice(offset,offset+take).forEach((line,lineIndex)=>{
-          const column=table.columns[columnIndex],cellFont=column.money?bold:row.font;
+          const column=table.columns[columnIndex],cellFont=row.font;
           const indent=row.style==="sub"&&columnIndex===1?12:0;
           const x=column.money?positions[columnIndex]+widths[columnIndex]-padding-cellFont.widthOfTextAtSize(line,size):positions[columnIndex]+padding+indent;
-          const color=column.money&&typeof row.cells[columnIndex]==="number"&&Number(row.cells[columnIndex])<0?rgb(.65,.18,.22):row.style==="sub"?muted:ink;
+          const color=column.money&&typeof row.cells[columnIndex]==="number"&&Number(row.cells[columnIndex])<0?danger:row.style==="sub"&&!column.money?secondary:ink;
           page!.drawText(line,{x,y:y-padding-size-lineIndex*leading,size,font:cellFont,color});
         }));
         y-=blockHeight;offset+=take;
-        page!.drawLine({start:{x:margin,y},end:{x:width-margin,y},thickness:.45,color:rule});
+        if(row.style==="total") {
+          // Buchhalterischer Abschluss: doppelte Linie unter der Summe.
+          page!.drawLine({start:{x:margin,y},end:{x:width-margin,y},thickness:.75,color:ink});
+          page!.drawLine({start:{x:margin,y:y-2},end:{x:width-margin,y:y-2},thickness:.75,color:ink});
+        } else if(!(row.details.length&&offset>=count)) page!.drawLine({start:{x:margin,y},end:{x:width-margin,y},thickness:row.style==="section"?.75:.5,color:row.style==="section"?strong:hairline});
         if(offset<count) newPage();
       }
       // Long prose gets full line width immediately below its own entry.
@@ -339,24 +414,21 @@ async function legacyTablesToPdf(docTitle: string, tables: Table[]): Promise<Uin
           if(y-bottom<leading+29) newPage();
           const take=Math.min(detail.lines.length-offset,Math.floor((y-bottom-29)/leading));
           const blockHeight=take*leading+29;
-          page!.drawRectangle({x:margin,y:y-blockHeight,width:inner,height:blockHeight,color:rowIndex%2?stripe:rgb(1,1,1)});
-          page!.drawLine({start:{x:margin+1,y:y-7},end:{x:margin+1,y:y-blockHeight+7},thickness:1.5,color:rule});
-          page!.drawText(pdfSafe(`${detail.label}${offset?" (Fortsetzung)":""}`),{x:margin+padding,y:y-13,size:8,font:bold,color:muted});
-          detail.lines.slice(offset,offset+take).forEach((line,index)=>page!.drawText(line,{x:margin+padding,y:y-28-index*leading,size,font,color:ink}));
+          page!.drawText(pdfSafe(`${detail.label}${offset?" (Fortsetzung)":""}`),{x:margin+padding,y:y-13,size:8,font,color:muted});
+          detail.lines.slice(offset,offset+take).forEach((line,index)=>page!.drawText(line,{x:margin+padding,y:y-28-index*leading,size,font,color:secondary}));
           y-=blockHeight;offset+=take;
-          page!.drawLine({start:{x:margin,y},end:{x:width-margin,y},thickness:.45,color:rule});
+          page!.drawLine({start:{x:margin,y},end:{x:width-margin,y},thickness:.5,color:hairline});
           if(offset<detail.lines.length) newPage();
         }
       }
-      rowIndex++;
     }
   }
   const pages=doc.getPages();
   pages.forEach((page,index)=>{
     const width=page.getWidth(),label=`Seite ${index+1} von ${pages.length}`;
-    page.drawLine({start:{x:margin,y:32},end:{x:width-margin,y:32},thickness:.5,color:rule});
-    page.drawText(pdfSafe(`Orlina | ${footerTitles[index]}`),{x:margin,y:19,size:8,font,color:muted});
-    page.drawText(label,{x:width-margin-font.widthOfTextAtSize(label,8),y:19,size:8,font,color:muted});
+    page.drawLine({start:{x:margin,y:48},end:{x:width-margin,y:48},thickness:.5,color:rule});
+    page.drawText(pdfSafe(`Orlina | ${footerTitles[index]}`),{x:margin,y:30,size:8,font,color:muted});
+    page.drawText(label,{x:width-margin-font.widthOfTextAtSize(label,8),y:30,size:8,font,color:muted});
   });
   return doc.save();
 }

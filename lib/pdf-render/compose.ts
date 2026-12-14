@@ -69,7 +69,7 @@ export async function stampRunningElements(doc: PDFDocument, pages: { index: num
     header,footer{position:absolute;font-size:7.5pt;color:${PDF_COLORS.muted}}
     header{border-bottom:.5pt solid ${PDF_COLORS.rule};padding-bottom:2.5mm}
     header .row{display:flex;justify-content:space-between;align-items:center;gap:12pt}
-    header .org{display:flex;align-items:center;gap:5pt;color:${PDF_COLORS.ink};font-size:8pt;font-weight:500}
+    header .org{display:flex;align-items:center;gap:5pt;color:${PDF_COLORS.ink};font-size:8pt;font-weight:600;letter-spacing:-.005em}
     header img{height:12pt;width:auto}
     header .note{margin-top:1.5mm;font-size:7pt;line-height:1.35;color:${PDF_COLORS.secondary};max-height:9mm;overflow:hidden}
     footer{display:flex;justify-content:space-between;gap:12pt;border-top:.5pt solid ${PDF_COLORS.rule};padding-top:2.5mm;font-size:7pt}

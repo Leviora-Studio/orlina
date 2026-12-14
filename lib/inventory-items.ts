@@ -3,7 +3,7 @@
 
 import { activeRows } from "@/lib/trash-visibility";
 import { and as trashAnd } from "drizzle-orm";
-import { and, asc, eq, inArray, ne, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, ne, or, sql } from "drizzle-orm";
 import { db } from "@/lib/db";
 import {
   attachments,
@@ -20,6 +20,8 @@ import {
   type InventoryOption,
 } from "@/lib/db/schema";
 import { deleteStoredFile } from "@/lib/attachments";
+import { cardFileFields, inventoryFileFields, knownFileSha, logFileEvent, prehashStoredFiles, userActor } from "@/lib/file-audit";
+import { finalizeCardFileTrash, prehashCardFiles } from "@/lib/attachment-trash";
 import { buildInventoryNumber } from "@/lib/numbering";
 import {
   getActiveLoanMap,
@@ -444,18 +446,13 @@ export async function updateInventoryItem(
  *  - Vorgänge, in denen das Stück nur EINES von mehreren ist, bleiben bestehen;
  *    ihr Karten-Titel (×N) wird nach dem Entfernen aktualisiert.
  */
-export async function deleteInventoryItem(id: number): Promise<void> {
+export async function deleteInventoryItem(id: number, actorUserId: number | null = null): Promise<void> {
   // Dateipfade VOR dem Löschen sichern: Der FK-Cascade entfernt zwar die Zeilen
   // in inventory_attachments, nicht aber die Dateien im Upload-Verzeichnis.
   // Ohne diesen Schritt blieben Kaufbelege, Leihverträge und vor allem
   // Studierendenausweise dauerhaft auf der Platte liegen, obwohl der Gegenstand
   // gelöscht wurde (Aufbewahrungs-/Datenschutzproblem).
-  const filePaths = (
-    await db
-      .select({ path: inventoryAttachments.path })
-      .from(inventoryAttachments)
-      .where(trashAnd(activeRows.inventoryAttachments, eq(inventoryAttachments.itemId, id)))
-  ).map((r) => r.path);
+  const filePaths: string[] = [];
 
   // Vorgänge, die dieses Stück als Leit-Stück haben — sie verschwinden per
   // FK-Cascade mit dem Gegenstand (`inventory_loans.item_id` ON DELETE CASCADE).
@@ -490,6 +487,16 @@ export async function deleteInventoryItem(id: number): Promise<void> {
     ),
   );
 
+  // Prüfsummen aller betroffenen Dateien VOR der Transaktion (keine Datei-IO unter
+  // Sperren): eigene Anhänge, Ausweise der Leit-Vorgänge, Tracking-Kartendateien.
+  const preInventoryFiles = await db.select({ id: inventoryAttachments.id, path: inventoryAttachments.path }).from(inventoryAttachments)
+    .where(or(eq(inventoryAttachments.itemId, id), leadLoanIds.length ? inArray(inventoryAttachments.loanId, leadLoanIds) : sql`false`));
+  const hashes = new Map([
+    ...await prehashStoredFiles(preInventoryFiles.map((file) => ({ fileTable: "inventory_attachments" as const, fileId: file.id, path: file.path }))),
+    ...await prehashCardFiles(leadCardIds),
+  ]);
+  const actor = userActor(actorUserId);
+
   await db.transaction(async (tx) => {
     // Studierendenausweise der mit-cascadierten Vorgänge ZUERST löschen — exakt
     // wie in `deleteLoan`. Sie hängen am LEIT-Stück des Vorgangs, und das muss
@@ -508,21 +515,37 @@ export async function deleteInventoryItem(id: number): Promise<void> {
             eq(inventoryAttachments.kind, "student_card"),
           ),
         )
-        .returning({ path: inventoryAttachments.path });
+        .returning();
       filePaths.push(...ausweise.map((a) => a.path));
+      // Ausweise bleiben im Dateiprotokoll ihres Gegenstands nachvollziehbar.
+      for (const file of ausweise) await logFileEvent(tx, { ...inventoryFileFields(file), action: "delete", actor,
+        sha256: await knownFileSha(tx, "inventory_attachments", file.id, file.path, hashes), details: { source: "web", reason: "Gegenstand des Leihvorgangs gelöscht", deletedItemId: id, finallyDeleted: true } });
     }
-    await tx.delete(inventoryItems).where(eq(inventoryItems.id, id)); // Cascade
+    // Eigene Anhänge (Belege, Verträge, …) verschwinden per FK-Cascade mit dem
+    // Gegenstand: Jede Datei erhält VORHER eine „delete"-Zeile. Das Protokoll des
+    // Gegenstands bleibt danach erhalten (item_id wird NULL; Inventar und
+    // Bezeichnung stehen als Schnappschuss in der Zeile).
+    const reason = "Gegenstand gelöscht";
+    const eigeneDateien = await tx.select().from(inventoryAttachments).where(eq(inventoryAttachments.itemId, id)).for("update");
+    filePaths.push(...eigeneDateien.map((a) => a.path));
+    for (const file of eigeneDateien) await logFileEvent(tx, { ...inventoryFileFields(file), action: "delete", actor,
+      sha256: await knownFileSha(tx, "inventory_attachments", file.id, file.path, hashes), details: { source: "web", reason, finallyDeleted: true } });
     if (leadCardIds.length) {
       // Anhänge der Tracking-Karten: `attachments.card_id` ist ON DELETE
       // CASCADE, die Dateien bleiben aber liegen. Die Karten sind normale
       // Kanban-Karten, an die jedes Board-Mitglied PDFs hängen kann.
       const kartenDateien = await tx
-        .select({ path: attachments.path })
+        .select()
         .from(attachments)
         .where(trashAnd(activeRows.attachments, inArray(attachments.cardId, leadCardIds)));
       filePaths.push(...kartenDateien.map((a) => a.path));
-      await tx.delete(cards).where(inArray(cards.id, leadCardIds));
+      const loanOfCard = new Map(leadLoans.map((loan) => [loan.cardId, loan.id]));
+      for (const file of kartenDateien) await logFileEvent(tx, { ...cardFileFields(file), itemId: id, loanId: loanOfCard.get(file.cardId) ?? null, action: "delete", actor,
+        sha256: await knownFileSha(tx, "attachments", file.id, file.path, hashes), details: { source: "web", reason: "Gegenstand samt Leihvorgang und Tracking-Karte gelöscht", trackingCardId: file.cardId, finallyDeleted: true } });
+      for (const cardId of leadCardIds) filePaths.push(...await finalizeCardFileTrash(tx, cardId, actor, { itemId: id, loanId: loanOfCard.get(cardId) ?? null, reason: "Gegenstand samt Leihvorgang und Tracking-Karte gelöscht" }, hashes));
     }
+    await tx.delete(inventoryItems).where(eq(inventoryItems.id, id)); // Cascade
+    if (leadCardIds.length) await tx.delete(cards).where(inArray(cards.id, leadCardIds));
   });
 
   // Erst NACH dem Commit die Dateien entfernen: Rollt die Transaktion zurück,

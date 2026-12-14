@@ -12,6 +12,8 @@ import { isCardAttachmentVisible } from "@/lib/card-attachment-visibility";
 import { requireMutableCard } from "@/lib/card-freeze";
 import { absPath } from "@/lib/attachments";
 import { TrashError } from "@/lib/trash-error";
+import { cardFileFields, knownFileSha, logFileEvent, prehashStoredFiles, runAuditQuery, userActor, type FileActor, type FileAuditExecutor, type FileHashes } from "@/lib/file-audit";
+import { describeCardFile } from "@/lib/file-audit-display";
 import { activeRows } from "@/lib/trash-visibility";
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
@@ -30,7 +32,7 @@ export function attachmentTrashContext(value: unknown): AttachmentTrashContext {
 /** The caller already holds the card lock and checks its live write/field rights.
  * Snapshot the complete metadata and remove only the live reference atomically.
  * File bytes remain at their original path throughout the retention period. */
-export async function stageAttachmentTrash(tx: Tx, cardId: number, attachmentId: number, userId: number | null) {
+export async function stageAttachmentTrash(tx: Tx, cardId: number, attachmentId: number, userId: number | null, options: { audit?: boolean; actor?: FileActor; details?: Record<string, unknown>; hashes?: FileHashes } = {}) {
   const card = await requireMutableCard(tx, cardId);
   const [stored] = await tx.select({ file: attachments, uploadedAt: sql<string>`${attachments.uploadedAt}::text` }).from(attachments).where(and(eq(attachments.id, attachmentId), eq(attachments.cardId, cardId))).for("update");
   const file = stored?.file;
@@ -47,7 +49,10 @@ export async function stageAttachmentTrash(tx: Tx, cardId: number, attachmentId:
   }).returning({ id: trashEntries.id });
   await tx.delete(attachments).where(eq(attachments.id, file.id));
   await tx.update(cards).set({ updatedAt: new Date() }).where(eq(cards.id, cardId));
-  await tx.insert(cardActivity).values({ cardId, userId, type: "attachment_trashed", detail: `In den Papierkorb verschoben: ${file.filename}` });
+  await tx.insert(cardActivity).values({ cardId, userId, type: "attachment_trashed", detail: `In den Papierkorb verschoben: ${describeCardFile(file)}` });
+  // Ersetzen protokolliert selbst ein zusammenfassendes „replace"-Ereignis.
+  if (options.audit !== false) await logFileEvent(tx, { ...cardFileFields(file), action: "trash", actor: options.actor ?? userActor(userId), boardId: card.boardId,
+    sha256: await knownFileSha(tx, "attachments", file.id, file.path, options.hashes), details: { trashEntryId: entry.id, ...options.details } });
   return entry.id;
 }
 
@@ -100,6 +105,7 @@ export async function restoreBoardAttachment(user: User, boardId: number, id: nu
   const board = await getBoardById(boardId);
   if (initial.boardId !== boardId || !board || !await canAccessBoard(user, board, "write") || !isCardAttachmentVisible(initial.attachment, await getVisibleFieldKeys(boardId))) throw new TrashError("Kein Zugriff auf diese Datei.");
   try { await access(absPath(initial.attachment.path)); } catch { throw new TrashError("Die gespeicherte Datei fehlt. Wiederherstellung nicht möglich."); }
+  const hashes = await prehashStoredFiles([{ fileTable: "attachments", fileId: initial.attachment.id, path: initial.attachment.path }]);
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
@@ -117,9 +123,53 @@ export async function restoreBoardAttachment(user: User, boardId: number, id: nu
     const uploader = file.uploadedBy == null ? null : (await client.query("select id from users where id=$1", [file.uploadedBy])).rows[0];
     await client.query("insert into attachments(id,card_id,kind,upload_purpose,folder_id,filename,path,mime,size,uploaded_at,uploaded_by) values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)", [file.id, card.id, file.kind, file.uploadPurpose, folder?.id ?? null, file.filename, file.path, file.mime, file.size, file.uploadedAt, uploader?.id ?? null]);
     await client.query("update cards set updated_at=now() where id=$1", [card.id]);
-    await client.query("insert into card_activity(card_id,user_id,type,detail) values($1,$2,'attachment_restored',$3)", [card.id, user.id, `Aus dem Papierkorb wiederhergestellt: ${file.filename}`]);
+    await client.query("insert into card_activity(card_id,user_id,type,detail) values($1,$2,'attachment_restored',$3)", [card.id, user.id, `Aus dem Papierkorb wiederhergestellt: ${describeCardFile(file)}`]);
+    await logFileEvent(client, { ...cardFileFields({ ...file, cardId: card.id, folderId: folder?.id ?? null }), action: "restore", actor: userActor(user.id), boardId,
+      sha256: await knownFileSha(client, "attachments", file.id, file.path, hashes),
+      details: { trashEntryId: id, ...(file.folderId != null && folder == null ? { folderBefore: file.folderId, folderAfter: null, note: "Ordner existiert nicht mehr; Datei liegt im Hauptordner." } : {}) } });
     await client.query("update trash_entries set state='restored',finished_at=now(),finished_by=$2,last_error=null,context='{}',cleanup_paths='[]' where id=$1", [id, user.id]);
     await client.query("COMMIT");
   } catch (error) { await client.query("ROLLBACK"); throw error; }
   finally { client.release(); }
+}
+
+/**
+ * VOR einer direkten Kartenlöschung (ohne Papierkorb) und außerhalb jeder
+ * Transaktion: Prüfsummen der aktiven Dateien und der Dateien im
+ * Datei-Papierkorb dieser Karten (Protokoll, sonst Platte).
+ */
+export async function prehashCardFiles(cardIds: readonly number[]): Promise<FileHashes> {
+  if (!cardIds.length) return new Map();
+  const active = await db.select({ id: attachments.id, path: attachments.path }).from(attachments).where(inArray(attachments.cardId, [...cardIds]));
+  const trashed = await db.select({ context: trashEntries.context }).from(trashEntries)
+    .where(and(eq(trashEntries.kind, "attachment"), eq(trashEntries.state, "trashed"), inArray(sql<string>`${trashEntries.context}->>'cardId'`, cardIds.map(String))));
+  const files = active.map((file) => ({ fileTable: "attachments" as const, fileId: file.id, path: file.path }));
+  for (const { context } of trashed) {
+    const file = (context as Partial<AttachmentTrashContext> | null)?.attachment;
+    if (file && Number.isSafeInteger(file.id) && typeof file.path === "string") files.push({ fileTable: "attachments", fileId: file.id, path: file.path });
+  }
+  return prehashStoredFiles(files);
+}
+
+/**
+ * Eine Karte wird direkt gelöscht (Leihvorgang/Gegenstand gelöscht), nicht über
+ * den Papierkorb. Ihre Dateien im Datei-Papierkorb könnten danach nie mehr
+ * wiederhergestellt werden: Jede erhält jetzt eine „purge"-Zeile, der Eintrag
+ * wird abgeschlossen. MUSS in der Transaktion der Kartenlöschung laufen (vor dem
+ * Löschen der Karte); gibt die Speicherpfade für das Entfernen nach dem Commit zurück.
+ */
+export async function finalizeCardFileTrash(exec: FileAuditExecutor, cardId: number, actor: FileActor, event: { itemId?: number | null; loanId?: number | null; reason: string }, hashes?: FileHashes): Promise<string[]> {
+  const rows = await runAuditQuery(exec, sql`select id, context, cleanup_paths, deleted_at, expires_at from trash_entries where kind='attachment' and state='trashed' and context->>'cardId'=${String(cardId)} order by id for update`);
+  const paths: string[] = [];
+  for (const row of rows) {
+    const context = attachmentTrashContext(row.context);
+    const file = context.attachment;
+    await logFileEvent(exec, { ...cardFileFields({ ...file, cardId }), itemId: event.itemId ?? null, loanId: event.loanId ?? null, action: "purge", actor,
+      boardId: context.boardId, cardLabel: context.cardTitle, cardNumber: context.cardNumber, folderName: null,
+      sha256: await knownFileSha(exec, "attachments", file.id, file.path, hashes),
+      details: { trashEntryId: row.id, trigger: "card_deleted", reason: event.reason, deletedAt: row.deleted_at, expiresAt: row.expires_at } });
+    paths.push(...(Array.isArray(row.cleanup_paths) ? row.cleanup_paths.filter((path): path is string => typeof path === "string") : []));
+    await runAuditQuery(exec, sql`update trash_entries set state='purged', finished_at=now(), label='', context='{}', cleanup_paths='[]', last_error=null, finished_by=${actor.kind === "user" ? actor.userId : null}::int where id=${row.id as number}::int`);
+  }
+  return paths;
 }
