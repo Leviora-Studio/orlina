@@ -32,8 +32,7 @@ async function assertCashbookAccount(tx: Tx, accountId: number, year: number, ex
     if (!account) throw new Error("Das Konto ist nicht verfügbar.");
     if (await cashbookAccountYearTaken(accountId, year, exceptId, tx)) throw new Error(`Für dieses Konto gibt es bereits ein Kassenbuch für ${year}.`);
 }
-export async function saveCashbookConfig(user: User, id: number, revision: number, config: CashbookConfig, financeBoardId?: number | null, year?:number, accountId?: number | null) { config = cashbookConfigSchema.parse(config); const mappingValues = Object.values(config.mapping).filter(Boolean); if (new Set(mappingValues).size !== mappingValues.length)
-    throw new Error("Jedes PDF-Feld darf nur einmal zugeordnet werden."); const { book } = await requireCashbook(user, id, "manage"); if (config.officeId && !(await db.select({ id: users.id }).from(users).where(and(eq(users.id, config.officeId), eq(users.isActive, true)))).length)
+export async function saveCashbookConfig(user: User, id: number, revision: number, config: CashbookConfig, financeBoardId?: number | null, year?:number, accountId?: number | null) { config = cashbookConfigSchema.parse(config); const { book } = await requireCashbook(user, id, "manage"); if (config.officeId && !(await db.select({ id: users.id }).from(users).where(and(eq(users.id, config.officeId), eq(users.isActive, true)))).length)
     throw new Error("Bitte eine aktive Person als Bürokraft auswählen."); const writers = await cashbookWriters(book); if ([config.speakerId, config.financeId].some(id => id != null && !writers.some(u => u.id === id)))
     throw new Error("Rollen erfordern aktuellen Schreibzugriff."); if (config.speakerId && config.speakerId === config.financeId)
     throw new Error("Die beiden Rollen müssen unterschiedliche Personen sein."); if (!validPurpose(config.purposeTemplate))

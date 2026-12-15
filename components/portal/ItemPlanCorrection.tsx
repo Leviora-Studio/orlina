@@ -12,15 +12,15 @@ import { formatCents } from "@/lib/money";
 import type { AccountOption } from "@/lib/accounts";
 import type { AccountBudgetCatalogs } from "@/lib/budget-title-catalog";
 
-export type CorrectionItem = { id: number; index: number; label: string; amount: number; before: { accountId: number | null; budgetTitle: string } | null };
-export type ItemDraft = { accountId: number | null; budgetTitle: string };
-export type FlatRow = { amount: number; budgetTitle: string; accountId: number | null };
+export type CorrectionItem = { id: number; index: number; label: string; amount: number; before: { accountId: number | null; budgetTitle: string; davonId: number | null } | null };
+export type ItemDraft = { accountId: number | null; budgetTitle: string; davonId: number | null };
+export type FlatRow = { amount: number; budgetTitle: string; accountId: number | null; davonId?: number | null };
 export type Change = { label: string; before: string; after: string };
 
-export function ItemPlanCorrection({ open, review, saving, items, drafts, flat, keptFlat, accounts, catalogs, reason, confirmation, changes, message, accountName, onDraft, onAccount, onToggleFlat, onReason, onConfirmation, onClose, onPreview, onBack, onSave }: {
+export function ItemPlanCorrection({ open, review, saving, items, drafts, flat, keptFlat, accounts, catalogs, davonLabels = {}, reason, confirmation, changes, message, accountName, onDraft, onAccount, onToggleFlat, onReason, onConfirmation, onClose, onPreview, onBack, onSave }: {
   open: boolean; review: boolean; saving: boolean;
   items: CorrectionItem[]; drafts: Record<number, ItemDraft>; flat: FlatRow[]; keptFlat: boolean[];
-  accounts: AccountOption[]; catalogs: AccountBudgetCatalogs;
+  accounts: AccountOption[]; catalogs: AccountBudgetCatalogs; davonLabels?: Record<number, string>;
   reason: string; confirmation: string; changes: Change[]; message: string;
   accountName: (id: number | null | undefined) => string;
   onDraft: (id: number, draft: ItemDraft) => void; onAccount: (id: number, accountId: number | null) => void; onToggleFlat: (index: number) => void;
@@ -28,6 +28,11 @@ export function ItemPlanCorrection({ open, review, saving, items, drafts, flat, 
   onClose: () => void; onPreview: () => void; onBack: () => void; onSave: () => void;
 }) {
   const accountOptions = [{ value: "", label: "Konto wählen" }, ...accounts.map((account) => ({ value: String(account.id), label: account.name }))];
+  const davonSuffix = (accountId: number | null | undefined, budgetTitle: string, davonId: number | null | undefined) => {
+    if (davonId == null) return "";
+    const label = catalogs[String(accountId)]?.find((o) => o.value === budgetTitle)?.davon?.find((d) => d.id === davonId)?.label ?? davonLabels[davonId];
+    return label ? ` (${label})` : "";
+  };
   return <>
     <Modal portal manageFocus open={open && !review} onClose={() => { if (!saving) onClose(); }} title="Einplanung korrigieren" maxWidth="max-w-6xl">
       <div className="space-y-6">
@@ -35,16 +40,17 @@ export function ItemPlanCorrection({ open, review, saving, items, drafts, flat, 
         <fieldset disabled={saving} className="min-w-0">
           <ol className="divide-y divide-subtle rounded-xl border border-subtle">
             {items.map((item) => {
-              const draft = drafts[item.id] ?? { accountId: null, budgetTitle: "" };
+              const draft = drafts[item.id] ?? { accountId: null, budgetTitle: "", davonId: null };
+              const sameTitle = item.before && item.before.accountId === draft.accountId && item.before.budgetTitle === draft.budgetTitle;
               return <li key={item.id} className="grid min-w-0 gap-4 p-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.6fr)]">
                 <div className="min-w-0 space-y-1">
                   <p className="text-sm font-semibold text-primary"><span className="tabular-nums text-muted">{item.index + 1}.</span> {item.label}</p>
                   <p className="text-sm tabular-nums text-secondary">{formatCents(item.amount)}</p>
-                  <p className="text-xs text-muted">Bisher: {item.before ? `${accountName(item.before.accountId)} · HT ${item.before.budgetTitle}` : "nicht eingeplant"}</p>
+                  <p className="text-xs text-muted">Bisher: {item.before ? `${accountName(item.before.accountId)} · HT ${item.before.budgetTitle}${davonSuffix(item.before.accountId, item.before.budgetTitle, item.before.davonId)}` : "nicht eingeplant"}</p>
                 </div>
                 <div className="grid min-w-0 gap-3 sm:grid-cols-[minmax(0,13rem)_minmax(0,1fr)]">
                   <Select portal searchable ariaLabel={`Konto Position ${item.index + 1}`} value={draft.accountId ? String(draft.accountId) : ""} options={accountOptions} onChange={(value) => onAccount(item.id, value ? Number(value) : null)} />
-                  <BudgetTitleSelect ariaLabel={`Haushaltstitel Position ${item.index + 1}`} value={draft.budgetTitle} preservedValue={item.before && item.before.accountId === draft.accountId ? item.before.budgetTitle : undefined} options={catalogs[String(draft.accountId)] ?? []} onChange={(value) => onDraft(item.id, { ...draft, budgetTitle: value })} />
+                  <BudgetTitleSelect ariaLabel={`Haushaltstitel Position ${item.index + 1}`} value={draft.budgetTitle} preservedValue={item.before && item.before.accountId === draft.accountId ? item.before.budgetTitle : undefined} davonId={draft.davonId} preservedDavonId={sameTitle ? item.before?.davonId ?? null : null} preservedDavonLabel={item.before?.davonId != null ? davonLabels[item.before.davonId] : undefined} options={catalogs[String(draft.accountId)] ?? []} onChange={(value) => onDraft(item.id, { ...draft, budgetTitle: value, davonId: value === draft.budgetTitle ? draft.davonId : null })} onDavonChange={(davonId) => onDraft(item.id, { ...draft, davonId })} />
                 </div>
               </li>;
             })}
@@ -52,7 +58,7 @@ export function ItemPlanCorrection({ open, review, saving, items, drafts, flat, 
           {flat.length > 0 && <div className="mt-4 space-y-2">
             <h3 className="text-sm font-semibold text-primary">Bisherige Einplanung ohne Positionsbezug</h3>
             <ul className="divide-y divide-subtle rounded-xl border border-subtle">{flat.map((row, index) => <li key={index} className="flex flex-wrap items-center justify-between gap-3 p-3 text-sm">
-              <span className={keptFlat[index] ? "text-secondary" : "text-muted line-through"}>{formatCents(row.amount)} · {accountName(row.accountId)} · HT {row.budgetTitle}</span>
+              <span className={keptFlat[index] ? "text-secondary" : "text-muted line-through"}>{formatCents(row.amount)} · {accountName(row.accountId)} · HT {row.budgetTitle}{davonSuffix(row.accountId, row.budgetTitle, row.davonId)}</span>
               <button type="button" className="btn-secondary btn-sm" onClick={() => onToggleFlat(index)}>{keptFlat[index] ? "Entfernen" : "Behalten"}</button>
             </li>)}</ul>
           </div>}

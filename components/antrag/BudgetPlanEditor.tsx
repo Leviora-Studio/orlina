@@ -14,16 +14,17 @@ import { type BudgetPlanAllocation, type BudgetPlanDraft, parseBudgetPlan } from
 import { centsToInput, formatCents, parseEuroToCents } from "@/lib/money";
 import type { AccountOption } from "@/lib/accounts";
 
-export function BudgetPlanEditor({ cardId, initial, revision, readOnly, locked, accounts, defaultAccountId, budgetCatalogs = {}, planYear, approvedTotal = null }: {
+export function BudgetPlanEditor({ cardId, initial, revision, readOnly, locked, accounts, defaultAccountId, budgetCatalogs = {}, davonLabels = {}, planYear, approvedTotal = null }: {
   cardId:number; initial:BudgetPlanAllocation[]; revision:number; readOnly:boolean; locked:boolean;
   /** Antragsportal: Summe der genehmigten Beträge; Abweichungen werden rot angezeigt, aber nicht verhindert. */
   approvedTotal?:number|null;
   accounts:AccountOption[]; defaultAccountId:number|null; budgetCatalogs?:AccountBudgetCatalogs;
+  davonLabels?:Record<number,string>;
   /** Haushaltsjahr der Einplanung: Jahr der verknüpften Sitzung, sonst Eingangsjahr. */
   planYear?:number;
 }) {
   const router=useRouter();
-  const draftRows=(items:BudgetPlanAllocation[])=>items.map(row=>({amount:centsToInput(row.amount),budgetTitle:row.budgetTitle,accountId:row.accountId ?? defaultAccountId}));
+  const draftRows=(items:BudgetPlanAllocation[])=>items.map(row=>({amount:centsToInput(row.amount),budgetTitle:row.budgetTitle,accountId:row.accountId ?? defaultAccountId,davonId:row.davonId ?? null}));
   const [open,setOpen]=useState(false),[rows,setRows]=useState<BudgetPlanDraft[]>(()=>draftRows(initial));
   const [savedRevision,setRevision]=useState(revision),[dirty,setDirty]=useState(false),[saving,setSaving]=useState(false);
   const [message,setMessage]=useState(""),[error,setError]=useState(false),[removeIndex,setRemoveIndex]=useState<number|null>(null);
@@ -31,11 +32,12 @@ export function BudgetPlanEditor({ cardId, initial, revision, readOnly, locked, 
   const [startCorrection,setStartCorrection]=useState(false),[review,setReview]=useState(false),[reason,setReason]=useState(""),[confirmation,setConfirmation]=useState("");
   const [changes,setChanges]=useState<{label:string;before:string;after:string}[]>([]);
   const inFlight=useRef(false);
-  useEffect(()=>{if(!dirty&&!saving&&revision>=savedRevision){setRows(initial.map(row=>({amount:centsToInput(row.amount),budgetTitle:row.budgetTitle,accountId:row.accountId??defaultAccountId})));setRevision(revision);}},[initial,revision,dirty,saving,savedRevision,defaultAccountId]);
+  useEffect(()=>{if(!dirty&&!saving&&revision>=savedRevision){setRows(initial.map(row=>({amount:centsToInput(row.amount),budgetTitle:row.budgetTitle,accountId:row.accountId??defaultAccountId,davonId:row.davonId??null})));setRevision(revision);}},[initial,revision,dirty,saving,savedRevision,defaultAccountId]);
   useEffect(()=>{const handler=(event:BeforeUnloadEvent)=>{if(dirty){event.preventDefault();event.returnValue="";}};window.addEventListener("beforeunload",handler);return()=>window.removeEventListener("beforeunload",handler);},[dirty]);
   const accountName=(id:number|null|undefined)=>accounts.find(a=>a.id===id)?.name??"Nicht angegeben";
+  const davonName=(row:{accountId?:number|null;budgetTitle:string;davonId?:number|null})=>row.davonId==null?"":(budgetCatalogs[String(row.accountId??defaultAccountId)]?.find(o=>o.value===row.budgetTitle)?.davon?.find(d=>d.id===row.davonId)?.label??davonLabels[row.davonId]??"");
   function change(next:BudgetPlanDraft[]){setRows(next);setDirty(true);setMessage("");}
-  const addRow=()=>change([...rows,{amount:"",budgetTitle:"",accountId:defaultAccountId}]);
+  const addRow=()=>change([...rows,{amount:"",budgetTitle:"",accountId:defaultAccountId,davonId:null}]);
   function begin(){setOpen(true);setMessage("");if(!rows.length)addRow();}
   function preview(){
     try{
@@ -45,11 +47,11 @@ export function BudgetPlanEditor({ cardId, initial, revision, readOnly, locked, 
       const differences:{label:string;before:string;after:string}[]=[];
       for(let index=0;index<Math.max(initial.length,next.length);index++){
         const before=initial[index],after=next[index];
-        for(const key of ["amount","accountId","budgetTitle"] as const){
+        for(const key of ["amount","accountId","budgetTitle","davonId"] as const){
           const old=before?.[key],value=after?.[key];
-          if(old===value)continue;
-          const display=(item:BudgetPlanAllocation|undefined)=>!item?"Keine Zeile":key==="amount"?formatCents(item.amount):key==="accountId"?accountName(item.accountId):item.budgetTitle;
-          differences.push({label:`Zeile ${index+1} · ${key==="amount"?"Betrag":key==="accountId"?"Konto":"Haushaltstitel"}`,before:display(before),after:display(after)});
+          if((old??null)===(value??null))continue;
+          const display=(item:BudgetPlanAllocation|undefined)=>!item?"Keine Zeile":key==="amount"?formatCents(item.amount):key==="accountId"?accountName(item.accountId):key==="davonId"?(davonName(item)||"Ohne davon-Position"):item.budgetTitle;
+          differences.push({label:`Zeile ${index+1} · ${key==="amount"?"Betrag":key==="accountId"?"Konto":key==="davonId"?"davon-Position":"Haushaltstitel"}`,before:display(before),after:display(after)});
         }
       }
       if(!differences.length)throw new Error("Bitte mindestens einen Betrag, ein Konto oder einen Haushaltstitel ändern.");
@@ -74,13 +76,13 @@ export function BudgetPlanEditor({ cardId, initial, revision, readOnly, locked, 
   const total = initial.reduce((sum, row) => sum + row.amount, 0);
   function summary(items:BudgetPlanAllocation[], muted=false) {
     return items.length ? <ol className="divide-y divide-subtle rounded-lg border border-subtle">
-      {items.map((row,index)=><li key={index} className={`space-y-2 p-4 ${muted?"bg-sunken":""}`}>
+      {items.map((row,index)=>{const davon=davonName(row);return <li key={index} className={`space-y-2 p-4 ${muted?"bg-sunken":""}`}>
         <div className="flex flex-wrap items-baseline justify-between gap-2">
-          <span className="text-sm font-medium text-secondary">Haushaltstitel {row.budgetTitle}</span>
+          <span className="text-sm font-medium text-secondary">Haushaltstitel {row.budgetTitle}{davon?` (${davon})`:""}</span>
           <span className="font-semibold tabular-nums text-primary">{formatCents(row.amount)}</span>
         </div>
         <p className="break-words text-sm text-muted">Konto: {accountName(row.accountId)}</p>
-      </li>)}
+      </li>;})}
     </ol> : <p className="rounded-lg border border-dashed border-subtle p-4 text-sm text-muted">Noch keine Haushaltstitel eingeplant.</p>;
   }
   const draftTotal = rows.reduce((sum, row) => sum + (parseEuroToCents(row.amount) ?? 0), 0);
@@ -95,7 +97,7 @@ export function BudgetPlanEditor({ cardId, initial, revision, readOnly, locked, 
       <div className="grid min-w-0 gap-4 sm:grid-cols-2">
         <label className="min-w-0 text-sm">Betrag (€)<input aria-label={`Betrag Zeile ${index+1}`} className="input mt-1 tabular-nums" inputMode="decimal" value={row.amount} onChange={event=>change(rows.map((r,i)=>i===index?{...r,amount:event.target.value}:r))}/></label>
       <div className="min-w-0"><p className="mb-1 text-sm">Konto</p><Select portal searchable ariaLabel={`Konto Zeile ${index+1}`} value={row.accountId?String(row.accountId):""} options={[{value:"",label:"Bitte Konto auswählen"},...accounts.map(account=>({value:String(account.id),label:account.name}))]} onChange={value=>{const id=value?Number(value):null;if(id!==row.accountId)setAccountChange({index,accountId:id});}}/></div>
-        <div className="min-w-0 text-sm sm:col-span-2"><p className="mb-1">Haushaltstitel</p><BudgetTitleSelect ariaLabel={`Haushaltstitel Zeile ${index+1}`} value={row.budgetTitle} preservedValue={initial.some(item=>(item.accountId??defaultAccountId)===row.accountId&&item.budgetTitle===row.budgetTitle)?row.budgetTitle:undefined} options={budgetCatalogs[String(row.accountId)]??[]} onChange={value=>change(rows.map((r,i)=>i===index?{...r,budgetTitle:value}:r))}/></div>
+        <div className="min-w-0 text-sm sm:col-span-2"><p className="mb-1">Haushaltstitel</p><BudgetTitleSelect ariaLabel={`Haushaltstitel Zeile ${index+1}`} value={row.budgetTitle} preservedValue={initial.some(item=>(item.accountId??defaultAccountId)===row.accountId&&item.budgetTitle===row.budgetTitle)?row.budgetTitle:undefined} davonId={row.davonId ?? null} preservedDavonId={initial.some(item=>(item.accountId??defaultAccountId)===row.accountId&&item.budgetTitle===row.budgetTitle&&item.davonId===row.davonId)?row.davonId??null:null} preservedDavonLabel={row.davonId!=null?davonLabels[row.davonId]:undefined} options={budgetCatalogs[String(row.accountId)]??[]} onChange={value=>change(rows.map((r,i)=>i===index?{...r,budgetTitle:value,davonId:value===r.budgetTitle?r.davonId:null}:r))} onDavonChange={davonId=>change(rows.map((r,i)=>i===index?{...r,davonId}:r))}/></div>
       </div>
 
     </div>)}
@@ -130,7 +132,7 @@ export function BudgetPlanEditor({ cardId, initial, revision, readOnly, locked, 
         {actions}
       </div>
     </Modal>
-    <ConfirmDialog open={accountChange!=null} title="Konto ändern" message={`Konto für diese Zeile wirklich von „${accountName(accountChange==null?null:rows[accountChange.index]?.accountId)}“ zu „${accountName(accountChange?.accountId)}“ ändern?`} confirmLabel="Konto wechseln" onClose={()=>setAccountChange(null)} onConfirm={()=>{if(accountChange)change(rows.map((row,index)=>index===accountChange.index?{...row,accountId:accountChange.accountId,budgetTitle:""}:row));setAccountChange(null);}}/>
+    <ConfirmDialog open={accountChange!=null} title="Konto ändern" message={`Konto für diese Zeile wirklich von „${accountName(accountChange==null?null:rows[accountChange.index]?.accountId)}“ zu „${accountName(accountChange?.accountId)}“ ändern?`} confirmLabel="Konto wechseln" onClose={()=>setAccountChange(null)} onConfirm={()=>{if(accountChange)change(rows.map((row,index)=>index===accountChange.index?{...row,accountId:accountChange.accountId,budgetTitle:"",davonId:null}:row));setAccountChange(null);}}/>
     <ConfirmDialog open={removeIndex!=null} title="Einplanung entfernen" message="Diese Zeile entfernen? Die Änderung wird erst beim Speichern übernommen." confirmLabel="Entfernen" onClose={()=>setRemoveIndex(null)} onConfirm={()=>{change(rows.filter((_,index)=>index!==removeIndex));setRemoveIndex(null);}}/>
     <Modal portal manageFocus open={review} onClose={()=>{if(!saving)setReview(false);}} title="Korrektureintrag verbindlich bestätigen" maxWidth="max-w-4xl">
       <div className="space-y-5">

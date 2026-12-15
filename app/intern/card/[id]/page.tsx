@@ -63,7 +63,7 @@ import { isCardAttachmentVisible } from "@/lib/card-attachment-visibility";
 import { instructionTemplateVersion } from "@/lib/instruction-form";
 import { loadReview } from "@/lib/application-portal/review";
 import { ApplicationReviewPanel, ApplicationVersions } from "@/components/portal/ApplicationReviewPanel";
-import { itemPlanTitles } from "@/lib/application-portal/item-plan-db";
+import { itemPlanTitles, resolveDavonLabels } from "@/lib/application-portal/item-plan-db";
 import { History, Undo2 } from "lucide-react";
 
 function fmt(d: Date) {
@@ -244,6 +244,7 @@ export default async function AntragDetailPage({
   // Portal-Anträge planen Haushaltstitel je Position; Kataloge nur bei Schreibzugriff.
   const budgetCatalogs = board.isApplicationBoard && canMove ? await getAccountBudgetCatalogs(planYear) : {};
   const itemTitleLabels = review ? Object.fromEntries([...(await itemPlanTitles(card.id))].map(([itemId, title]) => [itemId, title.label])) : {};
+  const davonLabels = board.isApplicationBoard ? await resolveDavonLabels((budgetPlan?.allocations ?? []).map((row) => row.davonId)) : {};
   const editorProps = {
     readOnly: !canEdit,
     submissionLocked: !!review,
@@ -318,10 +319,10 @@ export default async function AntragDetailPage({
         ) : undefined}
       />
 
-      {/* Oben: Antragsinhalt bzw. Kartenfelder in voller Breite, rechts kompakte
-          Metadaten (Status, Sitzung, Herkunft, Bearbeitung, Fassungen, Buchungen).
-          Mobil: Metadaten, Inhalt, weitere Seitenbereiche. */}
-      <div className="grid grid-cols-[minmax(0,1fr)] items-start gap-6 lg:grid-cols-[minmax(0,1fr)_20rem] lg:grid-rows-[auto_1fr] xl:grid-cols-[minmax(0,1fr)_22rem]">
+      {/* Hauptspalte links mit einheitlichem Rhythmus; rechts kompakte
+          Metadaten (Status, Sitzung, Herkunft, Fassungen, Buchungen).
+          Mobil: Status/Metadaten oben, danach Hauptinhalt, dann Fassungen/Buchungen. */}
+      <div className="grid grid-cols-[minmax(0,1fr)] items-start gap-4 lg:grid-cols-[minmax(0,1fr)_20rem] lg:grid-rows-[auto_1fr] lg:gap-5 xl:grid-cols-[minmax(0,1fr)_22rem]">
       <aside className="min-w-0 space-y-4 lg:col-start-2 lg:row-start-1" aria-label="Kartendetails">
       {!card.lockedAt && <CardLockControls statusId={card.statusId} cardId={card.id} locked={false} pending={board.isApplicationBoard && !!statuses.find(s => s.id === card.statusId)?.isLockColumn} canEdit={canMove} />}
       <section className="card divide-y divide-subtle text-sm">
@@ -372,7 +373,7 @@ export default async function AntragDetailPage({
 
       </aside>
 
-      <div className="min-w-0 space-y-6 lg:col-start-1 lg:row-span-2 lg:row-start-1">
+      <div className="min-w-0 space-y-4 lg:col-start-1 lg:row-span-2 lg:row-start-1">
       {review && <ApplicationReviewPanel
         cardId={card.id} canEdit={canMove} hasCert={hasCert} locked={!!card.lockedAt}
         payload={review.payload} items={review.items.map((item) => ({ id: item.id, annex: item.annex, label: item.label, productName: item.productName, productUrl: item.productUrl, offers: item.offers, offerReason: item.offerReason, requestedCents: item.requestedCents, approvedCents: item.approvedCents }))}
@@ -381,56 +382,16 @@ export default async function AntragDetailPage({
         withdrawn={card.withdrawnAt ? { at: card.withdrawnAt.toISOString(), reason: card.withdrawalReason, source: card.withdrawalSource, inColumn: card.statusId === board.withdrawnStatusId, statusId: board.withdrawnStatusId } : null}
         amendment={amendmentUnseen && card.amendedAt ? { at: card.amendedAt.toISOString() } : null}
         replacedBy={review.replacedBy.filter((entry): entry is NonNullable<typeof entry> => !!entry)} replaces={review.replaces.filter((entry): entry is NonNullable<typeof entry> => !!entry)}
-        plan={{ revision: budgetPlan?.revision ?? 0, allocations: budgetPlan?.allocations ?? [], accounts: planAccounts, catalogs: budgetCatalogs, titleLabels: itemTitleLabels, defaultAccountId: board.defaultAccountId, planYear, canPlan: canMove }} />}
-      {!review && <section className="card p-5">
-        <h2 className="mb-3 text-lg font-semibold text-primary">Felder</h2>
+        plan={{ revision: budgetPlan?.revision ?? 0, allocations: budgetPlan?.allocations ?? [], accounts: planAccounts, catalogs: budgetCatalogs, titleLabels: itemTitleLabels, davonLabels, defaultAccountId: board.defaultAccountId, planYear, canPlan: canMove }} />}
+      <section className="card p-5">
+        <h2 className="mb-3 text-lg font-semibold text-primary">{review ? "Interne Felder" : "Felder"}</h2>
         <fieldset disabled={!canEdit} className="min-w-0">
           <CardEditor {...editorProps} />
         </fieldset>
-      </section>}
+      </section>
 
-      {board.isApplicationBoard && !review && <BudgetPlanEditor cardId={card.id} initial={budgetPlan?.allocations ?? []} revision={budgetPlan?.revision ?? 0} accounts={planAccounts} budgetCatalogs={budgetCatalogs} defaultAccountId={board.defaultAccountId} planYear={planYear} locked={!!card.lockedAt} readOnly={!canMove} />}
-      </div>
+      {board.isApplicationBoard && !review && <BudgetPlanEditor cardId={card.id} initial={budgetPlan?.allocations ?? []} revision={budgetPlan?.revision ?? 0} accounts={planAccounts} budgetCatalogs={budgetCatalogs} davonLabels={davonLabels} defaultAccountId={board.defaultAccountId} planYear={planYear} locked={!!card.lockedAt} readOnly={!canMove} />}
 
-      <div className="min-w-0 space-y-4 lg:col-start-2 lg:row-start-2">
-      {/* Portal-Anträge: interne Arbeitsfelder (Antragsangaben selbst stehen links). */}
-      {review && <section className="card p-4">
-        <h2 className="mb-3 text-small font-semibold text-primary">Interne Felder</h2>
-        <fieldset disabled={!canEdit} className="min-w-0">
-          <CardEditor {...editorProps} stacked />
-        </fieldset>
-      </section>}
-      {review && <ApplicationVersions versions={review.versions.map((entry) => ({ ...entry, submittedAt: entry.submittedAt.toISOString(), supersededAt: entry.supersededAt?.toISOString() ?? null, pdf: entry.pdf ? { id: entry.pdf.id, filename: entry.pdf.filename } : null }))} />}
-      {bookings.length > 0 && (
-        <section className="card text-sm">
-          <div className="border-b border-subtle px-4 py-3">
-            <h2 className="flex items-center gap-2 text-small font-semibold text-primary"><Icon icon={BookOpenText} className="text-muted" />Im Kassenbuch vorhandene Buchungen<span className="ml-auto text-xs font-normal tabular-nums text-muted">{bookings.length}</span></h2>
-            <p className="mt-0.5 text-xs text-muted">Zum Öffnen des Vorgangs sind Kassenbuchrechte erforderlich.</p>
-          </div>
-          <ul className="divide-y divide-subtle">
-            {bookings.map(entry => (
-              <li key={entry.id}>
-                <Link className="block px-4 py-3 transition-colors duration-fast hover:bg-surface-hover" href={`/intern/kassenbuch/vorgang/${entry.id}`}>
-                  <span className="flex items-baseline justify-between gap-3">
-                    <strong className="min-w-0 truncate font-semibold text-primary">{entry.bookingNumber || "Ohne Buchungsnummer"}</strong>
-                    <span className="shrink-0 font-semibold tabular-nums text-primary">{formatCents(entry.data.amount)}</span>
-                  </span>
-                  <span className="mt-0.5 block truncate text-small text-secondary">HT {entry.data.budgetTitle} · {entry.data.holder}{entry.data.purpose ? ` · ${entry.data.purpose}` : ""}</span>
-                  <span className="mt-0.5 block text-xs text-muted">Anweisung {entry.authorizedAt ? fmt(entry.authorizedAt) : "—"} · Buchungstag {entry.bookingDate ? entry.bookingDate.split("-").reverse().join(".") : "offen"}{entry.correctsId ? ` · Korrektur zu #${entry.correctsId}` : ""}</span>
-                </Link>
-              </li>
-            ))}
-          </ul>
-        </section>
-      )}
-
-      {card.lockedAt && <CardLockControls statusId={card.statusId} cardId={card.id} locked pending={false} canEdit={canMove} />}
-      </div>
-      </div>
-
-      {/* Unten, klar getrennt: Dateien, dann Austausch und Verlauf. */}
-      <div className="mt-8 space-y-6 border-t border-subtle pt-8">
-      <div className={`grid grid-cols-[minmax(0,1fr)] items-start gap-6 ${hasReceipts ? "xl:grid-cols-2" : ""}`}>
       {/* Anhänge */}
       <section className="card space-y-4 p-5">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -511,9 +472,6 @@ export default async function AntragDetailPage({
 
       {hasReceipts && <ReceiptSection cardId={card.id} canEdit={canEdit} canUpload={canMove} items={visibleAtts.filter(a => a.uploadPurpose === "receipt").map(a => ({id:a.id,filename:a.filename,mime:a.mime}))} />}
 
-      </div>
-
-      <div className="grid grid-cols-[minmax(0,1fr)] items-start gap-6 xl:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
       {/* Kommentare */}
       <section className="card space-y-4 p-5">
         <h2 className="text-lg font-semibold text-primary">Kommentare</h2>
@@ -557,7 +515,6 @@ export default async function AntragDetailPage({
       </section>
 
       <CardActivity activity={activity} visibleFields={visibleSet} applicationBoard={board.isApplicationBoard} fileLog={await cardFileAuditView(card.id, visibleSet)} />
-      </div>
 
       {/* Löschen */}
       {canEdit && <section className="card flex flex-col gap-3 border-danger-200 p-5 sm:flex-row sm:items-center sm:justify-between">
@@ -574,6 +531,35 @@ export default async function AntragDetailPage({
           recycleBinMessage="Die Karte wird mit ihren Inhalten und Anhängen für 30 Tage in den Board-Papierkorb verschoben. Personen mit Schreibzugriff können sie dort wiederherstellen oder nach zusätzlicher Bestätigung endgültig löschen."
         />
       </section>}
+      </div>
+
+      <div className="min-w-0 space-y-4 lg:col-start-2 lg:row-start-2">
+      {review && <ApplicationVersions versions={review.versions.map((entry) => ({ ...entry, submittedAt: entry.submittedAt.toISOString(), supersededAt: entry.supersededAt?.toISOString() ?? null, pdf: entry.pdf ? { id: entry.pdf.id, filename: entry.pdf.filename } : null }))} />}
+      {bookings.length > 0 && (
+        <section className="card text-sm">
+          <div className="border-b border-subtle px-4 py-3">
+            <h2 className="flex items-center gap-2 text-small font-semibold text-primary"><Icon icon={BookOpenText} className="text-muted" />Im Kassenbuch vorhandene Buchungen<span className="ml-auto text-xs font-normal tabular-nums text-muted">{bookings.length}</span></h2>
+            <p className="mt-0.5 text-xs text-muted">Zum Öffnen des Vorgangs sind Kassenbuchrechte erforderlich.</p>
+          </div>
+          <ul className="divide-y divide-subtle">
+            {bookings.map(entry => (
+              <li key={entry.id}>
+                <Link className="block px-4 py-3 transition-colors duration-fast hover:bg-surface-hover" href={`/intern/kassenbuch/vorgang/${entry.id}`}>
+                  <span className="flex items-baseline justify-between gap-3">
+                    <strong className="min-w-0 truncate font-semibold text-primary">{entry.bookingNumber || "Ohne Buchungsnummer"}</strong>
+                    <span className="shrink-0 font-semibold tabular-nums text-primary">{formatCents(entry.data.amount)}</span>
+                  </span>
+                  <span className="mt-0.5 block truncate text-small text-secondary">HT {entry.data.budgetTitle} · {entry.data.holder}{entry.data.purpose ? ` · ${entry.data.purpose}` : ""}</span>
+                  <span className="mt-0.5 block text-xs text-muted">Anweisung {entry.authorizedAt ? fmt(entry.authorizedAt) : "—"} · Buchungstag {entry.bookingDate ? entry.bookingDate.split("-").reverse().join(".") : "offen"}{entry.correctsId ? ` · Korrektur zu #${entry.correctsId}` : ""}</span>
+                </Link>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+
+      {card.lockedAt && <CardLockControls statusId={card.statusId} cardId={card.id} locked pending={false} canEdit={canMove} />}
+      </div>
       </div>
     </div>
   );

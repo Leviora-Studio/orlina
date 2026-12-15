@@ -4,8 +4,10 @@
 // PDFs des Antragsportals (docs/ANTRAGSPORTAL_PLAN.md): gebündelter Finanzantrag
 // (Vorschau und Endfassung), Antragsbescheid und Entwurfslink. Nur Chromium.
 import QRCode from "qrcode";
-import { renderPdf } from "@/lib/pdf-render/chromium";
+import { PDFDocument } from "pdf-lib";
+import { renderPdf, renderPdfWithBoxes } from "@/lib/pdf-render/chromium";
 import { FOOTER_LIFT_MM, PDF_COLORS, esc, escLines, htmlDocument, pngDataUrl, safeHref } from "@/lib/pdf-render/document";
+import { embedSignatureSlots } from "@/lib/pdf-render/signature-slots";
 import { PDF_TEMPLATE_FONT_FACES } from "@/lib/pdf-render/fonts.generated";
 import { formatCents } from "@/lib/money";
 import { groupIban } from "@/lib/application-portal/model";
@@ -64,8 +66,9 @@ const CSS = `
   .declaration p{margin-top:6pt;font-size:9pt;line-height:1.5}
   .declaration p:first-child{margin-top:0}
   .fingerprint{font-size:7pt;letter-spacing:.02em;font-variant-numeric:tabular-nums;color:${PDF_COLORS.secondary};word-break:break-all}
-  .signature-line{margin-top:76pt;width:85mm}
-  .signature-line div{border-top:.75pt solid ${PDF_COLORS.ink};padding-top:4pt;font-size:8pt;color:${PDF_COLORS.muted}}
+  .signature-block{margin-top:20pt;width:82mm}
+  .signature-slot{height:54pt;margin-bottom:5pt}
+  .signature-caption{border-top:.75pt solid ${PDF_COLORS.ink};padding-top:4pt;font-size:8pt;color:${PDF_COLORS.muted}}
   .decision{margin-top:16pt;padding:11pt 14pt;border-radius:6pt;font-size:12.5pt;font-weight:700;letter-spacing:-.012em;display:flex;align-items:center;gap:9pt}
   .decision::before{content:"";flex:none;width:8pt;height:8pt;border-radius:99pt;background:currentColor}
   .decision.approved{background:${PDF_COLORS.successWash};border:.5pt solid ${PDF_COLORS.successRule};color:${PDF_COLORS.successInk}}
@@ -164,10 +167,15 @@ export type DecisionPdfData = {
 /** Antragsbescheid: Annahme mit Tabellen oder Ablehnung mit Text und Hinweis. */
 export async function renderDecisionPdf(data: DecisionPdfData): Promise<Uint8Array> {
   const label = `${data.decision === "approved" ? "Antragsannahme" : "Antragsablehnung"} ${data.number ?? ""}`.trim();
-  return renderPdf(decisionHtml(data), {
+  const { pdf, boxes } = await renderPdfWithBoxes(decisionHtml(data), ["#sig-slot-committee"], {
     margin: { top: 18, right: 18, bottom: 20, left: 18 }, headerTemplate: "<span></span>", footerTemplate: footer(label),
     metadata: { title: label, author: data.branding.organization || "Orlina" },
   });
+  const slot = boxes["#sig-slot-committee"];
+  if (!slot) return pdf;
+  const doc = await PDFDocument.load(pdf, { updateMetadata: false });
+  embedSignatureSlots(doc, [{ id: "committee", label: "Unterschrift für das Gremium", ...slot }]);
+  return doc.save({ useObjectStreams: false });
 }
 
 /** HTML des Antragsbescheids (auch für visuelle Prüfungen). */
@@ -191,7 +199,7 @@ export function decisionHtml(data: DecisionPdfData): string {
       ${a.length ? `<div class="page-break"></div><div class="section-title"><h2>Anlage A – Kauf auf Rechnung</h2></div>${annexTable(a, true)}` : ""}
       ${b.length ? `${a.length ? "" : `<div class="page-break"></div>`}<div class="section-title"><h2>Anlage B – Kauf auf Quittung</h2></div>${annexTable(b, true)}` : ""}
       <div class="section-title"><h2>Zusammenfassung</h2></div>${summary}` : ""}
-    <div class="signature-line avoid"><div>Unterschrift für das Gremium</div></div>`;
+    <div class="signature-block avoid"><div id="sig-slot-committee" class="signature-slot"></div><div class="signature-caption">Unterschrift für das Gremium</div></div>`;
   return htmlDocument({ title: `${approved ? "Antragsannahme" : "Antragsablehnung"} ${data.number ?? ""}`.trim(), css: CSS, body });
 }
 

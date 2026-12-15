@@ -4,18 +4,15 @@
 import { activeRows } from "@/lib/trash-visibility";
 import { and as trashAnd } from "drizzle-orm";
 import { z } from "zod";
-import { readFile } from "node:fs/promises";
 import { eq } from "drizzle-orm";
-import { PDFDocument } from "pdf-lib";
 import { revalidatePath } from "next/cache";
 import { moveToTrash } from "@/lib/trash";
 import { redirect } from "next/navigation";
 import { requireAdmin, requireUser } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { cashbooks, cashbookEntries } from "@/lib/db/schema";
-import { absPath, deleteStoredFile, saveNamedBuffer, validateUpload, receiptFileName } from "@/lib/attachments";
+import { deleteStoredFile, validateUpload, receiptFileName } from "@/lib/attachments";
 import { PDF_MIME } from "@/lib/constants";
-import { readPdfFields } from "@/lib/pdf-edit";
 import type { CashbookConfig, CashbookRole } from "@/lib/cashbook-types";
 import { requireCashbook, requireCashbookEntry } from "@/lib/cashbook/access";
 import { cashbookCandidates } from "@/lib/cashbook/projection";
@@ -41,7 +38,7 @@ async function run(action: () => Promise<number | void>): Promise<CashbookAction
 catch (error) {
     return { error: error instanceof z.ZodError ? "Bitte alle Einstellungen prüfen: Eine Eingabe ist ungültig oder zu lang." : userMessage(error, "Speichern fehlgeschlagen. Bitte aktualisieren und erneut versuchen.") };
 } }
-export async function configCashbookAction(id: number, revision: number, config: CashbookConfig, financeBoardId?:number|null, year?:number, accountId?:number|null) { const user = await requireUser(); const { book } = await requireCashbook(user, id, "manage"); return run(() => saveCashbookConfig(user, id, revision, { ...config, templatePath: book.config.templatePath }, financeBoardId, year, accountId)); }
+export async function configCashbookAction(id: number, revision: number, config: CashbookConfig, financeBoardId?:number|null, year?:number, accountId?:number|null) { const user = await requireUser(); await requireCashbook(user, id, "manage"); return run(() => saveCashbookConfig(user, id, revision, { ...config, templatePath: null, mapping: {} }, financeBoardId, year, accountId)); }
 export async function grantCashbookAction(id: number, kind: "user" | "group", subjectId: number, access: "read" | "write" | "remove") { const user = await requireUser(); if (!["user", "group"].includes(kind) || !["read", "write", "remove"].includes(access) || !Number.isSafeInteger(subjectId) || subjectId < 1)
     return { error: "Ungültige Freigabe." }; return run(() => saveCashbookGrant(user, id, kind, subjectId, access)); }
 export async function draftCashbookAction(bookId: number, id: number | null, revision: number, data: unknown, role: CashbookRole) { const user = await requireUser(); return run(() => saveCashbookDraft(user, bookId, id, revision, data, role)); }
@@ -67,16 +64,6 @@ export async function signCashbookAction(id: number, revision: number, input: Sa
 catch (error) {
     return { ok: false, error: userMessage(error, "Unterschrift fehlgeschlagen.") };
 } }
-export async function uploadCashbookTemplateAction(id: number, revision: number, _previous: CashbookActionState, data: FormData): Promise<CashbookActionState> { const user = await requireUser(); const { book } = await requireCashbook(user, id, "manage"); const file = data.get("file"); if (!(file instanceof File))
-    return { error: "Bitte ein PDF auswählen." }; const invalid = validateUpload(file, PDF_MIME); if (invalid)
-    return { error: invalid }; const bytes = Buffer.from(await file.arrayBuffer()); try {
-    await PDFDocument.load(bytes);
-}
-catch {
-    return { error: "Die PDF-Vorlage ist nicht lesbar." };
-} const saved = await saveNamedBuffer(`cashbooks/${id}/templates`, "Anweisungsvorlage.pdf", bytes, "application/pdf"); const result = await run(() => saveCashbookConfig(user, id, revision, { ...book.config, templatePath: saved.relPath, mapping: {} })); if (result.error)
-    await deleteStoredFile(saved.relPath); return result; }
-export async function cashbookTemplateFieldsAction(id: number) { const { book } = await requireCashbook(await requireUser(), id, "manage"); return book.config.templatePath ? (await readPdfFields(await readFile(absPath(book.config.templatePath)))).filter(f => f.type === "text").map(f => f.name) : []; }
 export async function uploadBusinessReceiptAction(id: number, revision: number, _previous: CashbookActionState, data: FormData) { const user = await requireUser(); const { entry, book } = await requireCashbookEntry(user, id); await requireCashbook(user, book.id, "write"); if (entry.creatorId !== user.id || entry.state !== "draft" || !entry.data.business || entry.revision !== revision)
     return { error: "Der Geschäftsbedarfsentwurf ist nicht bearbeitbar." }; const file = data.get("file"); if (!(file instanceof File))
     return { error: "Bitte eine Quittung auswählen." }; const invalid = validateUpload(file, PDF_MIME); if (invalid)

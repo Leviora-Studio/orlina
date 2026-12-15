@@ -3,9 +3,9 @@
 
 "use client";
 
-import { useActionState, useEffect, useRef } from "react";
+import { useActionState, useEffect, useRef, useState } from "react";
 import { createAccountAction, type State } from "@/app/admin/accounts/actions";
-
+import { groupIban } from "@/lib/application-portal/model";
 import { Select } from "@/components/Select";
 
 export function CreateAccountForm({financeBoards=[]}:{financeBoards?:{id:number;name:string}[]}) {
@@ -13,9 +13,13 @@ export function CreateAccountForm({financeBoards=[]}:{financeBoards?:{id:number;
     createAccountAction,
     {} as State,
   );
+  const [iban, setIban] = useState("");
   const ref = useRef<HTMLFormElement>(null);
   useEffect(() => {
-    if (state.success) ref.current?.reset();
+    if (state.success) {
+      ref.current?.reset();
+      setIban("");
+    }
   }, [state.success]);
 
   return (
@@ -23,14 +27,29 @@ export function CreateAccountForm({financeBoards=[]}:{financeBoards?:{id:number;
       ref={ref}
       action={action}
       noValidate
-      className="card flex flex-wrap items-end gap-2 p-4"
+      className="card flex flex-wrap items-end gap-3 p-4"
     >
-      <div className="flex-1">
-        <label className="label">Neues Konto</label>
+      <div className="min-w-48 flex-1">
+        <label className="label" htmlFor="new-account-name">Neues Konto *</label>
         <input
+          id="new-account-name"
           name="name"
           className="input"
           placeholder="Konto-Bezeichnung"
+          required
+        />
+      </div>
+      <div className="min-w-64 flex-1">
+        <label className="label" htmlFor="new-account-iban">IBAN *</label>
+        <input
+          id="new-account-iban"
+          name="iban"
+          className="input font-mono"
+          placeholder="DE89 3704 0044 0532 0130 00"
+          maxLength={42}
+          autoComplete="off"
+          value={groupIban(iban)}
+          onChange={(e) => setIban(e.target.value.toUpperCase().replace(/\s+/g, ""))}
           required
         />
       </div>
@@ -40,6 +59,7 @@ export function CreateAccountForm({financeBoards=[]}:{financeBoards?:{id:number;
       </button>
       {(state.error || state.success) && (
         <p
+          role={state.error ? "alert" : "status"}
           className={`w-full text-sm ${
             state.error ? "text-red-600" : "text-green-600"
           }`}

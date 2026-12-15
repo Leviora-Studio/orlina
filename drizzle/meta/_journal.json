@@ -932,6 +932,13 @@
       "when": 1796569200000,
       "tag": "0132_personal_resource_order",
       "breakpoints": true
+    },
+    {
+      "idx": 133,
+      "version": "7",
+      "when": 1796655600000,
+      "tag": "0133_account_iban",
+      "breakpoints": true
     }
   ]
 }

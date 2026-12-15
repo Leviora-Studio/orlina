@@ -9,9 +9,13 @@ export const metadata = { title: "Antragsentwurf fortsetzen — Orlina" };
 export default function ContinueDraftPage() {
   return <main className="mx-auto max-w-5xl px-4 pb-16 pt-8 sm:pt-10">
     <PublicNav current="antrag" />
-    <BackLink href="/">Zurück</BackLink>
-    <h1 className="mt-3 text-2xl font-bold text-primary">Antragsentwurf fortsetzen</h1>
-    <p className="mb-6 mt-2 max-w-prose text-base text-secondary">Füge deinen Entwurfslink ein. Du findest ihn in deinem gespeicherten PDF „Entwurfslink“ oder dort, wo du ihn kopiert hast.</p>
-    <div className="card p-5 sm:p-7"><ContinueDraftForm /></div>
+    <BackLink href="/">Zurück zur Übersicht</BackLink>
+    <div className="mb-6 mt-3">
+      <h1 className="text-2xl font-bold text-primary">Antragsentwurf fortsetzen</h1>
+      <p className="mt-1.5 max-w-prose text-base text-secondary">
+        Füge deinen persönlichen Entwurfslink ein. Du findest ihn in deinem gespeicherten PDF „Entwurfslink“ oder dort, wo du ihn kopiert hast.
+      </p>
+    </div>
+    <section className="card max-w-2xl p-5 sm:p-7"><ContinueDraftForm /></section>
   </main>;
 }

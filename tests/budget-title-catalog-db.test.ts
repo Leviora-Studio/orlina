@@ -25,7 +25,7 @@ test("account and cashbook catalogs constrain new titles, preserve history and e
   assert.match(new URL(process.env.DATABASE_URL!).pathname, /^\/orlina_workflows_test_/);
   const [owner, writer, reader, outsider] = await db.insert(s.users).values(["owner","writer","reader","outside"].map(name=>({username:`catalog-${name}-${randomUUID()}`,role:name==="owner"?"admin" as const:"user" as const}))).returning();
   const [first, second, inaccessible] = await db.insert(s.financeBoards).values([{name:"First catalog",ownerId:owner.id},{name:"Second catalog",ownerId:owner.id},{name:"Private catalog",ownerId:outsider.id}]).returning();
-  await db.insert(s.financePlanItems).values([
+  const [item1200] = await db.insert(s.financePlanItems).values([
     {financeBoardId:first.id,haushaltstitel:"1200",title:"Office materials",plannedAmount:9876543},
     {financeBoardId:first.id,haushaltstitel:"1300",title:"Travel"},
     {financeBoardId:first.id,haushaltstitel:"1400",title:"Events"},
@@ -34,7 +34,11 @@ test("account and cashbook catalogs constrain new titles, preserve history and e
     {financeBoardId:first.id,haushaltstitel:"",title:"Expense heading"},
     {financeBoardId:second.id,haushaltstitel:"2200",title:"Second office"},
     {financeBoardId:second.id,haushaltstitel:"2210",title:"Second travel"},
-  ]);
+  ]).returning();
+  const [davonA, davonB] = await db.insert(s.financePlanItems).values([
+    {financeBoardId:first.id,parentId:item1200.id,haushaltstitel:"",title:"Kultur",kind:"expense",position:1},
+    {financeBoardId:first.id,parentId:item1200.id,haushaltstitel:"",title:"Sport",kind:"expense",position:2},
+  ]).returning();
   const [account, other, unmapped] = await db.insert(s.accounts).values(["one","two","unmapped"].map(name=>({name:`catalog-${name}-${randomUUID()}`}))).returning();
   const output=await mkdtemp(join(tmpdir(),"orlina-catalog-actions-")),entry=join(output,"accounts.cjs");
   await build({entryPoints:[join(process.cwd(),"app/admin/accounts/actions.ts")],outfile:entry,bundle:true,platform:"node",format:"cjs",packages:"external",plugins:[{name:"session",setup(builder){
@@ -52,6 +56,17 @@ test("account and cashbook catalogs constrain new titles, preserve history and e
     const catalog=await getFinanceBudgetTitles(first.id);
     assert.deepEqual(catalog.map(option=>option.value),["1200","1300","1400"]);
     assert.match(catalog[0].label,/1200.*Office materials.*Paper/);assert.doesNotMatch(JSON.stringify(catalog),/9876543|plannedAmount|Income/);
+    assert.deepEqual(catalog[0].davon, [{id:davonA.id,label:"davon Kultur"},{id:davonB.id,label:"davon Sport"}]);
+    assert.equal(catalog[1].davon, undefined);
+    // Konten-Anlage verlangt gültige IBAN.
+    const badAcc = new FormData(); badAcc.set("name", `iban-test-${randomUUID()}`); badAcc.set("iban", "INVALID");
+    assert.ok((await loaded.exports.createAccountAction({}, badAcc)).error);
+    const goodAccName = `iban-test-${randomUUID()}`;
+    const goodAcc = new FormData(); goodAcc.set("name", goodAccName); goodAcc.set("iban", "DE89 3704 0044 0532 0130 00");
+    assert.ok((await loaded.exports.createAccountAction({}, goodAcc)).success);
+    const [createdAcc] = await db.select().from(s.accounts).where(eq(s.accounts.name, goodAccName));
+    assert.equal(createdAcc?.iban, "DE89370400440532013000");
+    await db.delete(s.accounts).where(eq(s.accounts.id, createdAcc.id));
     const catalogs=await getAccountBudgetCatalogs(2026);assert.deepEqual(catalogs[String(account.id)],catalog);assert.deepEqual(catalogs[String(unmapped.id)],[]);
     assert.equal(await canAccessFinanceBoard(writer,first),false,"a board writer need not receive access to the financial overview to choose title codes/names");
     const [board]=await db.insert(s.boards).values({name:"Catalog applications",ownerId:owner.id,isApplicationBoard:true,defaultAccountId:account.id}).returning();
@@ -62,7 +77,8 @@ test("account and cashbook catalogs constrain new titles, preserve history and e
     for(const [accountId,budgetTitle] of [[account.id,"2200"],[account.id,"9999"],[unmapped.id,"1200"]] as const)await assert.rejects(writeBudgetPlan(writer,card.id,0,[{amount:"10",accountId,budgetTitle}],{confirmAccountChange:true}),/Finanzboard|Finanzübersicht|Haushaltsplan/);
     assert.deepEqual(await db.select().from(s.cardBudgetPlans).where(eq(s.cardBudgetPlans.cardId,card.id)),[]);
     await assert.rejects(writeBudgetPlan(reader,card.id,0,[{amount:"10",budgetTitle:"1200"}]),/Schreibzugriff/);
-    const rows=[{amount:"10",accountId:account.id,budgetTitle:"1200"},{amount:"20",accountId:other.id,budgetTitle:"2200"}];
+    const rows=[{amount:"10",accountId:account.id,budgetTitle:"1200",davonId:davonA.id},{amount:"20",accountId:other.id,budgetTitle:"2200"}];
+    await assert.rejects(writeBudgetPlan(writer,card.id,0,[{amount:"10",accountId:account.id,budgetTitle:"1300",davonId:davonA.id}],{confirmAccountChange:true}),/davon/);
     assert.equal(await writeBudgetPlan(writer,card.id,0,rows,{confirmAccountChange:true}),1);
     await lockApplicationCard(writer,card.id,status.id);
     const correction={confirmAccountChange:true,correction:{reason:"Correct title",confirmation:"BESTÄTIGEN"}};

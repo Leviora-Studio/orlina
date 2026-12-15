@@ -6,9 +6,9 @@ import { sanitizeSingleLine } from "./text";
 
 export class BudgetPlanError extends Error {}
 
-/** `itemId`: Antragsposition eines Portal-Antrags (application_items.id); fehlt bei pauschalen Zeilen. */
-export type BudgetPlanAllocation = { amount: number; budgetTitle: string; accountId?:number|null; itemId?:number };
-export type BudgetPlanDraft = { amount: string; budgetTitle: string; accountId?:number|null; itemId?:number };
+/** `itemId`: Antragsposition eines Portal-Antrags (application_items.id); `davonId`: optionale davon-Position (finance_plan_items.id). */
+export type BudgetPlanAllocation = { amount: number; budgetTitle: string; accountId?:number|null; itemId?:number; davonId?:number };
+export type BudgetPlanDraft = { amount: string; budgetTitle: string; accountId?:number|null; itemId?:number; davonId?:number|null };
 
 /** Validate the entire draft before writing; blank or partial rows are never silently dropped. */
 export function parseBudgetPlan(input: unknown, defaultAccountId?:number|null): BudgetPlanAllocation[] {
@@ -27,7 +27,10 @@ export function parseBudgetPlan(input: unknown, defaultAccountId?:number|null): 
     if (accountId != null && (!Number.isSafeInteger(accountId) || accountId<1 || accountId>2147483647)) throw new BudgetPlanError(`Zeile ${index+1}: Bitte ein gültiges Konto auswählen.`);
     const itemId = Object.hasOwn(row,"itemId") ? row.itemId : undefined;
     if (itemId !== undefined && (!Number.isSafeInteger(itemId) || itemId<1 || itemId>2147483647)) throw new BudgetPlanError(`Zeile ${index+1}: Ungültige Antragsposition.`);
-    return { amount, budgetTitle, ...(accountId !== undefined ? {accountId} : {}), ...(itemId !== undefined ? {itemId} : {}) };
+    const rawDavonId = Object.hasOwn(row, "davonId") ? row.davonId : undefined;
+    const davonId = rawDavonId == null ? undefined : rawDavonId;
+    if (davonId !== undefined && (!Number.isSafeInteger(davonId) || davonId < 1 || davonId > 2147483647)) throw new BudgetPlanError(`Zeile ${index + 1}: Ungültige davon-Position.`);
+    return { amount, budgetTitle, ...(accountId !== undefined ? {accountId} : {}), ...(itemId !== undefined ? {itemId} : {}), ...(davonId !== undefined ? {davonId} : {}) };
   });
 }
 

@@ -16,6 +16,7 @@ import { sanitizeMultiLine } from "./text";
 import { formatCents } from "./money";
 import { currentVersion, versionItems } from "./application-portal/versions";
 import { allocationsByItem, normalizeItemAllocations } from "./application-portal/item-plan";
+import { resolveDavonLabels } from "./application-portal/item-plan-db";
 
 /** `explicitItems`: Die Weboberfläche sendet Positionsbezüge vollständig; REST/MCP kennen sie nicht und erben sie (siehe normalizeItemAllocations). */
 export type BudgetPlanWriteOptions = { confirmAccountChange?:boolean; correction?: {reason:string;confirmation:string}; explicitItems?: boolean };
@@ -53,7 +54,7 @@ export async function writeBudgetPlan(user: User, cardId: number, revision: numb
     const accountChanged = allocations.some(row=>row.accountId !== ((row.itemId != null ? beforeByItem.get(row.itemId)?.accountId : beforeFlat[flat.indexOf(row)]?.accountId) ?? defaultAccountId));
     if (accountChanged && options.confirmAccountChange !== true) throw new BudgetPlanError("Bitte den Wechsel des Kontos ausdrücklich bestätigen.");
     // Inhaltlicher Vergleich (gespeichertes JSONB ordnet Schlüssel anders als die Eingabe).
-    const signature = (rows:BudgetPlanAllocation[]) => JSON.stringify(rows.map(row=>[row.amount,row.budgetTitle,row.accountId ?? null,row.itemId ?? null]));
+    const signature = (rows:BudgetPlanAllocation[]) => JSON.stringify(rows.map(row=>[row.amount,row.budgetTitle,row.accountId ?? null,row.itemId ?? null,row.davonId ?? null]));
     if (signature(allocations)===signature(before)) throw new BudgetPlanError("Bitte mindestens einen Betrag, ein Konto oder einen Haushaltstitel ändern.");
     try { await validatePlannedBudgetTitles(tx, allocations, before, await cardPlanYear(cardId, tx)); }
     catch (error) { throw new BudgetPlanError(reportErrorMessage(error, "Bitte den Haushaltstitel prüfen.", "budget-plan-titles")); }
@@ -63,8 +64,10 @@ export async function writeBudgetPlan(user: User, cardId: number, revision: numb
     else await tx.insert(cardBudgetPlans).values({cardId,allocations,revision:nextRevision});
     await tx.update(cards).set({ updatedAt: new Date() }).where(eq(cards.id, cardId));
     const accountNames = await tx.select().from(accounts).where(activeRows.accounts);
+    const davonNames = await resolveDavonLabels([...before, ...allocations].map(row => row.davonId), tx);
     const itemLabel = (row:BudgetPlanAllocation) => { if (row.itemId == null) return ""; const item = items.find(entry => entry.id === row.itemId); return item ? ` · Position ${item.position + 1}: ${item.label}` : " · Position einer früheren Fassung"; };
-    const describe = (rows:BudgetPlanAllocation[])=> rows.length ? rows.map((row,index)=>`${index+1}. ${formatCents(row.amount)} · Konto ${accountNames.find(a=>a.id===row.accountId)?.name ?? "nicht angegeben"} · HT ${row.budgetTitle}${itemLabel(row)}`).join("\n") : "Keine Einplanung";
+    const davonSuffix = (row:BudgetPlanAllocation) => row.davonId != null ? ` (${davonNames[row.davonId] ?? `davon #${row.davonId}`})` : "";
+    const describe = (rows:BudgetPlanAllocation[])=> rows.length ? rows.map((row,index)=>`${index+1}. ${formatCents(row.amount)} · Konto ${accountNames.find(a=>a.id===row.accountId)?.name ?? "nicht angegeben"} · HT ${row.budgetTitle}${davonSuffix(row)}${itemLabel(row)}`).join("\n") : "Keine Einplanung";
     await tx.insert(cardActivity).values({ cardId, userId: user.id, type: card.lockedAt ? "budget_plan_correction" : "budget_plan", detail: `${card.lockedAt ? "Korrektureintrag" : "Haushaltstitel-Einplanung aktualisiert"}${reason ? `\nBegründung: ${reason}` : ""}\nVorher:\n${describe(before)}\nNachher:\n${describe(allocations)}` });
     return nextRevision;
   });

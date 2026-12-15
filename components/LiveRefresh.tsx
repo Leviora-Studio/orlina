@@ -19,14 +19,21 @@ export function LiveRefresh({ src }: { src: string }) {
 
   useEffect(() => {
     // Mehrere Events (z. B. Neusortierung vieler Karten) zu einem Refresh
-    // zusammenfassen.
-    const refresh = () => {
+    // zusammenfassen. Nur echte Server-Events dürfen den Hinweis auslösen,
+    // niemals bloße Reconnects oder Tab-Wechsel.
+    let announcePending = false;
+    const refresh = (announce = false) => {
+      announcePending ||= announce;
       if (timer.current) clearTimeout(timer.current);
-      timer.current = setTimeout(() => requestLiveRefresh(()=>router.refresh()), 250);
+      timer.current = setTimeout(() => {
+        const shouldAnnounce = announcePending;
+        announcePending = false;
+        requestLiveRefresh(() => router.refresh(), shouldAnnounce);
+      }, 250);
     };
 
     const es = new EventSource(src);
-    es.onmessage = refresh;
+    es.onmessage = () => refresh(true);
 
     // Bei jeder (Wieder-)Verbindung nachziehen: EventSource verbindet nach
     // Abbrüchen selbst neu, aber der Server sendet dabei kein „change" — ohne
@@ -39,13 +46,13 @@ export function LiveRefresh({ src }: { src: string }) {
         firstOpen = false;
         return;
       }
-      refresh();
+      refresh(false);
     };
 
     // App/Tab kommt zurück in den Vordergrund (iOS suspendiert Hintergrund-Tabs
     // inkl. SSE, ohne dass zwingend ein reconnect/onopen feuert) → Stand holen.
     const onVisible = () => {
-      if (document.visibilityState === "visible") refresh();
+      if (document.visibilityState === "visible") refresh(false);
     };
     document.addEventListener("visibilitychange", onVisible);
 

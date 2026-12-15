@@ -24,7 +24,7 @@
  * bisherigen pdf-lib-Generatoren zurück.
  */
 import type { Browser } from "playwright-core";
-import { PDFDocument } from "pdf-lib";
+import { PDFArray, PDFDict, PDFDocument, PDFHexString, PDFName, PDFNumber, PDFString } from "pdf-lib";
 
 export class PdfRendererUnavailable extends Error {
   constructor(cause: unknown) {
@@ -123,6 +123,151 @@ async function withMetadata(bytes: Uint8Array, metadata: RenderOptions["metadata
   doc.setProducer("Orlina");
   doc.setLanguage("de-DE");
   return doc.save();
+}
+
+export type MeasuredPdfBox = {
+  page: number;
+  xRatio: number;
+  yRatio: number;
+  wRatio: number;
+  hRatio: number;
+};
+
+const MEASURE_URI_PREFIX = "https://orlina-measure.invalid/";
+
+/**
+ * Extrahiert die von Chromium tatsächlich paginierten Rechtecke der
+ * Mess-Links direkt aus dem generierten PDF (`/Annots` → `/Link` → `/Rect`).
+ * Dadurch stimmen Seite und Position auch bei `.page-break`, `break-inside: avoid`
+ * und mehrseitigen Tabellen exakt mit dem endgültigen PDF überein.
+ */
+function extractMeasuredBoxes(
+  doc: PDFDocument,
+  selectors: readonly string[],
+  targetSize?: [number, number],
+): Record<string, MeasuredPdfBox | null> {
+  const boxes: Record<string, MeasuredPdfBox | null> = Object.fromEntries(selectors.map((s) => [s, null]));
+  const pages = doc.getPages();
+  for (let pageIndex = 0; pageIndex < pages.length; pageIndex++) {
+    const page = pages[pageIndex];
+    const annots = page.node.Annots();
+    if (!annots) continue;
+    const rawSize = page.getSize();
+    const pageW = targetSize ? targetSize[0] : rawSize.width;
+    const pageH = targetSize ? targetSize[1] : rawSize.height;
+    if (pageW <= 0 || pageH <= 0) continue;
+
+    for (const ref of annots.asArray()) {
+      const dict = doc.context.lookupMaybe(ref, PDFDict);
+      if (!dict) continue;
+      if (dict.lookup(PDFName.of("Subtype")) !== PDFName.of("Link")) continue;
+      const action = dict.lookupMaybe(PDFName.of("A"), PDFDict);
+      const uriObj = action?.lookup(PDFName.of("URI"));
+      const uri = uriObj instanceof PDFString || uriObj instanceof PDFHexString ? uriObj.decodeText() : null;
+      if (!uri || !uri.startsWith(MEASURE_URI_PREFIX)) continue;
+      const index = Number(uri.slice(MEASURE_URI_PREFIX.length));
+      if (!Number.isInteger(index) || index < 0 || index >= selectors.length) continue;
+      const rect = dict.lookupMaybe(PDFName.of("Rect"), PDFArray);
+      if (!rect || rect.size() < 4) continue;
+      const nums = [0, 1, 2, 3].map((i) => rect.lookupMaybe(i, PDFNumber)?.asNumber());
+      if (nums.some((n) => typeof n !== "number" || !Number.isFinite(n))) continue;
+      const [x1, y1, x2, y2] = nums as [number, number, number, number];
+      const minX = Math.min(x1, x2);
+      const maxX = Math.max(x1, x2);
+      const minY = Math.min(y1, y2);
+      const maxY = Math.max(y1, y2);
+      if (maxX <= minX || maxY <= minY) continue;
+      const xRatio = Math.max(0, Math.min(1, minX / pageW));
+      const yRatio = Math.max(0, Math.min(1, (pageH - maxY) / pageH));
+      const wRatio = Math.max(0.01, Math.min(1 - xRatio, (maxX - minX) / pageW));
+      const hRatio = Math.max(0.01, Math.min(1 - yRatio, (maxY - minY) / pageH));
+      boxes[selectors[index]] = { page: pageIndex, xRatio, yRatio, wRatio, hRatio };
+    }
+  }
+  return boxes;
+}
+
+/**
+ * Rendert ein HTML-Dokument zu PDF-Bytes und vermisst angegebene DOM-Elemente
+ * in normierten Seitenkoordinaten (0..1 von oben links). Gedacht für
+ * serverseitig nachzutragende AcroForm-Felder (z. B. zweites Ort-/Datumsfeld)
+ * sowie einheitliche Signaturbereiche.
+ */
+export async function renderPdfWithBoxes(
+  html: string,
+  selectors: readonly string[],
+  options: RenderOptions = {},
+): Promise<{ pdf: Uint8Array; boxes: Record<string, MeasuredPdfBox | null> }> {
+  await acquire();
+  try {
+    const browser = await getBrowser();
+    const context = await browser.newContext({ offline: true, locale: "de-DE", timezoneId: "Europe/Berlin" });
+    try {
+      const page = await context.newPage();
+      page.setDefaultTimeout(RENDER_TIMEOUT_MS);
+      await page.route("**/*", (route) => (route.request().url().startsWith("data:") ? route.continue() : route.abort()));
+      const margin = options.margin ?? { top: 20, right: 18, bottom: 20, left: 18 };
+      const [shortSide, longSide] = (options.format ?? "A4") === "A3" ? [297, 420] : [210, 297];
+      const [width, height] = options.landscape ? [longSide, shortSide] : [shortSide, longSide];
+      await page.setContent(html, { waitUntil: "load" });
+      await page.evaluate(() => document.fonts.ready.then(() => undefined));
+
+      const headerFooter = !!(options.headerTemplate || options.footerTemplate);
+      const pdfOptions = {
+        width: `${width}mm`,
+        height: `${height}mm`,
+        printBackground: true,
+        preferCSSPageSize: options.preferCSSPageSize ?? false,
+        displayHeaderFooter: headerFooter,
+        headerTemplate: options.headerTemplate ?? "<span></span>",
+        footerTemplate: options.footerTemplate ?? "<span></span>",
+        margin: { top: `${margin.top}mm`, right: `${margin.right}mm`, bottom: `${margin.bottom}mm`, left: `${margin.left}mm` },
+        outline: false,
+      };
+
+      // 1. Sauberes, unverändertes Ziel-PDF (tagged, ohne Mess-Marker).
+      const bytes = await page.pdf({ ...pdfOptions, tagged: true });
+      const pt = (mm: number) => Math.round((mm * 72 / 25.4) * 100) / 100;
+      const exactSize: [number, number] | undefined = options.preferCSSPageSize ? undefined : [pt(width), pt(height)];
+      const pdf = await withMetadata(new Uint8Array(bytes), options.metadata, exactSize);
+
+      if (!selectors.length) return { pdf, boxes: {} };
+
+      // 2. Layout-neutrale Link-Marker (position: absolute; inset: 0) injizieren
+      // und die tatsächlich paginierten PDF-Rechtecke direkt aus Chromium lesen.
+      await page.evaluate(
+        ({ list, prefix }: { list: readonly string[]; prefix: string }) => {
+          list.forEach((selector, index) => {
+            const el = document.querySelector<HTMLElement>(selector);
+            if (!el) return;
+            if (getComputedStyle(el).position === "static") el.style.position = "relative";
+            const anchor = document.createElement("a");
+            anchor.href = `${prefix}${index}`;
+            anchor.textContent = "\u00A0";
+            anchor.style.cssText =
+              "position:absolute;inset:0;display:block;width:100%;height:100%;margin:0;padding:0;border:0;box-sizing:border-box;text-decoration:none;color:transparent;font-size:1px;line-height:1;overflow:hidden;";
+            el.appendChild(anchor);
+          });
+        },
+        { list: selectors, prefix: MEASURE_URI_PREFIX },
+      );
+
+      const measureBytes = await page.pdf({ ...pdfOptions, tagged: false });
+      const measureDoc = await PDFDocument.load(measureBytes, { updateMetadata: false });
+      const boxes = extractMeasuredBoxes(measureDoc, selectors, exactSize);
+      return { pdf, boxes };
+    } finally {
+      await context.close().catch(() => undefined);
+    }
+  } catch (error) {
+    if (error instanceof PdfRendererUnavailable) throw error;
+    if (error instanceof Error && /Target (page, context or browser )?closed|Browser has been closed|has been disconnected/i.test(error.message)) {
+      browserPromise = null;
+    }
+    throw error;
+  } finally {
+    release();
+  }
 }
 
 /** Rendert ein vollständiges HTML-Dokument zu PDF-Bytes. */

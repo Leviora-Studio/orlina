@@ -29,7 +29,7 @@ import { moveCardAction } from "@/app/intern/board/actions";
 
 type Item = { id: number; annex: "A" | "B"; label: string; productName: string | null; productUrl: string | null; offers: { url: string; priceCents: number }[]; offerReason: string | null; requestedCents: number; approvedCents: number | null };
 type Totals = { a: { requested: number; approved: number }; b: { requested: number; approved: number }; total: { requested: number; approved: number }; undecided: number };
-type PlanRow = { amount: number; budgetTitle: string; accountId?: number | null; itemId?: number };
+type PlanRow = { amount: number; budgetTitle: string; accountId?: number | null; itemId?: number; davonId?: number };
 export type ItemPlanProps = {
   revision: number;
   allocations: PlanRow[];
@@ -38,6 +38,8 @@ export type ItemPlanProps = {
   catalogs: AccountBudgetCatalogs;
   /** Eingeplante Titel je Position („Nummer — Bezeichnung“), auch für Lesende. */
   titleLabels: Record<number, string>;
+  /** Anzeigenamen gespeicherter davon-Positionen (`davon …`). */
+  davonLabels?: Record<number, string>;
   defaultAccountId: number | null;
   planYear: number;
   canPlan: boolean;
@@ -69,6 +71,33 @@ const summaryClass = "flex cursor-pointer list-none items-center gap-2 rounded-m
 const day = (value: string) => value ? value.split("-").reverse().join(".") : "—";
 const chevron = <Icon icon={ChevronRight} className="shrink-0 text-muted transition-transform duration-fast group-open:rotate-90" />;
 
+/** E-Mail sauber umbrechen: bevorzugt vor „@“ und nach „.“ statt mitten im Wort. */
+function EmailDisplay({ email }: { email: string }) {
+  const at = email.indexOf("@");
+  const content = at > 0 ? (
+    <>
+      {email.slice(0, at)}
+      <wbr />
+      @
+      {email.slice(at + 1).split(".").map((part, index) => (
+        <span key={index}>
+          {index > 0 ? <>.</> : null}
+          {index > 0 ? <wbr /> : null}
+          {part}
+        </span>
+      ))}
+    </>
+  ) : email;
+  return (
+    <a
+      href={`mailto:${email}`}
+      className="mt-0.5 block max-w-full break-words [overflow-wrap:anywhere] text-secondary hover:text-link hover:underline"
+    >
+      {content}
+    </a>
+  );
+}
+
 function ApprovedInput({ cardId, item, disabled, onSaved }: { cardId: number; item: Item; disabled: boolean; onSaved: (totals: Totals, cents: number | null) => void }) {
   const [text, setText] = useState(centsToInput(item.approvedCents));
   const [state, setState] = useState<"idle" | "saving" | "error">("idle");
@@ -93,8 +122,8 @@ function ApprovedInput({ cardId, item, disabled, onSaved }: { cardId: number; it
 }
 
 const draftsFrom = (rows: PlanRow[], items: Item[], defaultAccountId: number | null): Record<number, ItemDraft> =>
-  Object.fromEntries(items.map((item) => { const row = rows.find((entry) => entry.itemId === item.id); return [item.id, row ? { accountId: row.accountId ?? null, budgetTitle: row.budgetTitle } : { accountId: defaultAccountId, budgetTitle: "" }]; }));
-const flatFrom = (rows: PlanRow[]): FlatRow[] => rows.filter((row) => row.itemId == null).map((row) => ({ amount: row.amount, budgetTitle: row.budgetTitle, accountId: row.accountId ?? null }));
+  Object.fromEntries(items.map((item) => { const row = rows.find((entry) => entry.itemId === item.id); return [item.id, row ? { accountId: row.accountId ?? null, budgetTitle: row.budgetTitle, davonId: row.davonId ?? null } : { accountId: defaultAccountId, budgetTitle: "", davonId: null }]; }));
+const flatFrom = (rows: PlanRow[]): FlatRow[] => rows.filter((row) => row.itemId == null).map((row) => ({ amount: row.amount, budgetTitle: row.budgetTitle, accountId: row.accountId ?? null, davonId: row.davonId ?? null }));
 
 export function ApplicationReviewPanel(props: ReviewPanelProps) {
   const router = useRouter();
@@ -136,17 +165,26 @@ export function ApplicationReviewPanel(props: ReviewPanelProps) {
 
   const accountName = (id: number | null | undefined) => plan.accounts.find((account) => account.id === id)?.name ?? "Nicht angegeben";
   const savedRow = (itemId: number) => plan.allocations.find((row) => row.itemId === itemId);
-  const titleLabel = (itemId: number, code: string) => plan.catalogs[String(drafts[itemId]?.accountId)]?.find((option) => option.value === code)?.label ?? plan.titleLabels[itemId] ?? code;
+  const davonText = (accountId: number | null | undefined, code: string, davonId: number | null | undefined) => {
+    if (davonId == null) return "";
+    const label = plan.catalogs[String(accountId)]?.find((o) => o.value === code)?.davon?.find((d) => d.id === davonId)?.label ?? plan.davonLabels?.[davonId];
+    return label ? ` (${label})` : "";
+  };
+  const titleLabel = (itemId: number, code: string, davonId?: number | null) => {
+    if (plan.titleLabels[itemId]) return plan.titleLabels[itemId];
+    const base = plan.catalogs[String(drafts[itemId]?.accountId)]?.find((option) => option.value === code)?.label ?? code;
+    return `${base}${davonText(drafts[itemId]?.accountId, code, davonId)}`;
+  };
   const setDraft = (itemId: number, next: ItemDraft) => { setDrafts((all) => ({ ...all, [itemId]: next })); setDirty(true); setPlanMessage(null); };
   const chooseAccount = (itemId: number, accountId: number | null) => {
     const draft = drafts[itemId];
     if (accountId === draft?.accountId) return;
-    if (draft?.budgetTitle) setAccountChange({ itemId, accountId }); else setDraft(itemId, { accountId, budgetTitle: "" });
+    if (draft?.budgetTitle) setAccountChange({ itemId, accountId }); else setDraft(itemId, { accountId, budgetTitle: "", davonId: null });
   };
   const discard = () => { setDrafts(draftsFrom(plan.allocations, props.items, plan.defaultAccountId)); setKeptFlat(flat.map(() => true)); setDirty(false); setPlanMessage(null); };
   const payload = () => [
-    ...items.flatMap((item) => { const draft = drafts[item.id]; return draft?.budgetTitle ? [{ itemId: item.id, amount: centsToInput(plannedItemAmount(item)), budgetTitle: draft.budgetTitle, accountId: draft.accountId }] : []; }),
-    ...flat.flatMap((row, index) => keptFlat[index] ? [{ amount: centsToInput(row.amount), budgetTitle: row.budgetTitle, accountId: row.accountId }] : []),
+    ...items.flatMap((item) => { const draft = drafts[item.id]; return draft?.budgetTitle ? [{ itemId: item.id, amount: centsToInput(plannedItemAmount(item)), budgetTitle: draft.budgetTitle, accountId: draft.accountId, ...(draft.davonId != null ? { davonId: draft.davonId } : {}) }] : []; }),
+    ...flat.flatMap((row, index) => keptFlat[index] ? [{ amount: centsToInput(row.amount), budgetTitle: row.budgetTitle, accountId: row.accountId, ...(row.davonId != null ? { davonId: row.davonId } : {}) }] : []),
   ];
   async function save(correction?: { reason: string; confirmation: string }) {
     if (inFlight.current) return;
@@ -165,11 +203,11 @@ export function ApplicationReviewPanel(props: ReviewPanelProps) {
     const list: Change[] = [];
     items.forEach((item, index) => {
       const before = savedRow(item.id), draft = drafts[item.id];
-      const beforeText = before ? `${accountName(before.accountId)} · HT ${before.budgetTitle}` : "Nicht eingeplant";
-      const afterText = draft?.budgetTitle ? `${accountName(draft.accountId)} · HT ${draft.budgetTitle}` : "Nicht eingeplant";
+      const beforeText = before ? `${accountName(before.accountId)} · HT ${before.budgetTitle}${davonText(before.accountId, before.budgetTitle, before.davonId)}` : "Nicht eingeplant";
+      const afterText = draft?.budgetTitle ? `${accountName(draft.accountId)} · HT ${draft.budgetTitle}${davonText(draft.accountId, draft.budgetTitle, draft.davonId)}` : "Nicht eingeplant";
       if (beforeText !== afterText) list.push({ label: `Position ${index + 1}: ${item.label}`, before: beforeText, after: afterText });
     });
-    flat.forEach((row, index) => { if (!keptFlat[index]) list.push({ label: `Pauschale Zeile ${index + 1}`, before: `${formatCents(row.amount)} · ${accountName(row.accountId)} · HT ${row.budgetTitle}`, after: "Entfernt" }); });
+    flat.forEach((row, index) => { if (!keptFlat[index]) list.push({ label: `Pauschale Zeile ${index + 1}`, before: `${formatCents(row.amount)} · ${accountName(row.accountId)} · HT ${row.budgetTitle}${davonText(row.accountId, row.budgetTitle, row.davonId)}`, after: "Entfernt" }); });
     if (!list.length) { setPlanMessage({ text: "Bitte mindestens ein Konto oder einen Haushaltstitel ändern.", error: true }); return; }
     if (items.some((item) => drafts[item.id]?.budgetTitle && !drafts[item.id]?.accountId)) { setPlanMessage({ text: "Bitte für jede eingeplante Position ein Konto auswählen.", error: true }); return; }
     setChanges(list); setConfirmation(""); setPlanMessage(null); setReview(true);
@@ -184,13 +222,13 @@ export function ApplicationReviewPanel(props: ReviewPanelProps) {
   const amountGrid = "grid grid-cols-[1.75rem_minmax(0,1fr)] gap-x-3 sm:grid-cols-[1.75rem_minmax(0,1fr)_7.5rem_8.5rem]";
 
   const planning = (item: Item, index: number) => {
-    const draft = drafts[item.id] ?? { accountId: null, budgetTitle: "" };
+    const draft = drafts[item.id] ?? { accountId: null, budgetTitle: "", davonId: null };
+    const saved = savedRow(item.id);
     if (planEditable) return <div className="grid min-w-0 gap-2 sm:grid-cols-[minmax(0,12rem)_minmax(0,1fr)]">
       <Select portal searchable ariaLabel={`Konto Position ${index + 1}`} value={draft.accountId ? String(draft.accountId) : ""} options={accountOptions} disabled={saving} onChange={(value) => chooseAccount(item.id, value ? Number(value) : null)} />
-      <BudgetTitleSelect ariaLabel={`Haushaltstitel Position ${index + 1}`} value={draft.budgetTitle} disabled={saving} preservedValue={savedRow(item.id)?.accountId === draft.accountId ? savedRow(item.id)?.budgetTitle : undefined} options={plan.catalogs[String(draft.accountId)] ?? []} onChange={(value) => { if (value !== draft.budgetTitle) setDraft(item.id, { ...draft, budgetTitle: value }); }} />
+      <BudgetTitleSelect ariaLabel={`Haushaltstitel Position ${index + 1}`} value={draft.budgetTitle} disabled={saving} preservedValue={saved?.accountId === draft.accountId ? saved?.budgetTitle : undefined} davonId={draft.davonId} preservedDavonId={saved?.accountId === draft.accountId && saved?.budgetTitle === draft.budgetTitle ? saved?.davonId ?? null : null} preservedDavonLabel={saved?.davonId != null ? plan.davonLabels?.[saved.davonId] : undefined} options={plan.catalogs[String(draft.accountId)] ?? []} onChange={(value) => { if (value !== draft.budgetTitle) setDraft(item.id, { ...draft, budgetTitle: value, davonId: null }); }} onDavonChange={(davonId) => { if (davonId !== draft.davonId) setDraft(item.id, { ...draft, davonId }); }} />
     </div>;
-    const row = savedRow(item.id);
-    return row ? <p className="min-w-0 text-sm text-secondary"><span className="text-muted">{accountName(row.accountId)} · </span><span className="font-medium text-primary">{titleLabel(item.id, row.budgetTitle)}</span></p>
+    return saved ? <p className="min-w-0 text-sm text-secondary"><span className="text-muted">{accountName(saved.accountId)} · </span><span className="font-medium text-primary">{titleLabel(item.id, saved.budgetTitle, saved.davonId)}</span></p>
       : <p className="text-sm text-muted">Noch kein Haushaltstitel eingeplant.</p>;
   };
 
@@ -213,8 +251,8 @@ export function ApplicationReviewPanel(props: ReviewPanelProps) {
         <p className="font-semibold">Neue Fassung {props.version.number} eingegangen am {date(props.amendment.at)}.</p>
         <p className="mt-0.5">Die Daten unten zeigen den neuen Stand. Haushaltstitel unveränderter Positionen wurden übernommen.</p>
       </>, props.canEdit && <button type="button" className="btn-secondary btn-wrap" disabled={pending} onClick={() => run(() => markAmendmentSeenAction(props.cardId))}>Als gesehen markieren</button>)}</Callout>}
-      <dl className="grid gap-x-6 gap-y-3 pt-1 text-sm sm:grid-cols-2 xl:grid-cols-4">
-        <div className="min-w-0"><dt className="text-xs font-medium text-muted">Antragsteller/in</dt><dd className="mt-0.5 break-words text-primary">{props.payload.applicant.name}<span className="block break-all text-muted">{props.payload.applicant.email}</span></dd></div>
+      <dl className="grid gap-x-6 gap-y-3 pt-1 text-sm sm:grid-cols-2">
+        <div className="min-w-0"><dt className="text-xs font-medium text-muted">Antragsteller/in</dt><dd className="mt-0.5 break-words text-primary">{props.payload.applicant.name}{props.payload.applicant.email && <EmailDisplay email={props.payload.applicant.email} />}</dd></div>
         <div className="min-w-0"><dt className="text-xs font-medium text-muted">Veranstaltung</dt><dd className="mt-0.5 break-words text-primary">{props.payload.event.title}</dd></div>
         <div className="min-w-0"><dt className="text-xs font-medium text-muted">Datum und Ort</dt><dd className="mt-0.5 break-words text-primary">{day(props.payload.event.date)}<span className="block text-muted">{props.payload.event.place}</span></dd></div>
         <div className="min-w-0"><dt className="text-xs font-medium text-muted">Standort · Teilnehmende</dt><dd className="mt-0.5 break-words text-primary">{props.payload.locationName || "—"}<span className="block text-muted">{props.payload.event.participants ?? "—"} erwartet</span></dd></div>
@@ -296,7 +334,7 @@ export function ApplicationReviewPanel(props: ReviewPanelProps) {
           <AttachmentLink id={props.decision.id} filename={props.decision.filename} mime={props.decision.mime} src={`/api/attachment/${props.decision.id}`} editable={props.canEdit && !props.locked} signOnly hasCert={props.hasCert} className="text-link underline" />
           <span className={props.decision.signed ? "text-xs text-green-700" : "text-xs text-amber-700"}>{props.decision.signed ? "signiert" : "noch nicht signiert"}</span></p>
         {props.decision.stale && <p role="alert" className="flex gap-2 rounded-md bg-amber-50 p-2 text-amber-900"><Icon icon={CircleAlert} className="mt-0.5 shrink-0" />Der Bescheid ist veraltet (Beträge, Haushaltstitel, Hinweis oder Fassung haben sich geändert). Bitte neu erzeugen.</p>}
-        <p className="text-xs text-muted">{props.locked ? "Der Bescheid ist für die Antragstellenden über den Status-Link sichtbar." : "Öffne den Bescheid zum Signieren (Signaturbox auf die Unterschriftszeile ziehen). Antragstellende sehen ihn erst nach der Kartensperre. Die Antragsannahme nennt die eingeplanten Haushaltstitel je Position."}</p>
+        <p className="text-xs text-muted">{props.locked ? "Der Bescheid ist für die Antragstellenden über den Status-Link sichtbar." : "Öffne den Bescheid zum Signieren und klicke direkt auf das Unterschriftsfeld (oder ziehe bei Bedarf über „Signieren“ einen eigenen Bereich auf). Antragstellende sehen ihn erst nach der Kartensperre. Die Antragsannahme nennt die eingeplanten Haushaltstitel je Position."}</p>
       </div> : <p className="text-sm text-muted">Noch kein Bescheid erzeugt. Die Antragsannahme nennt die eingeplanten Haushaltstitel je Position.</p>}
       {editable && <div className="flex flex-wrap gap-3">
         <button type="button" className="btn-primary bg-green-700 hover:bg-green-800" disabled={pending || dirty} title={dirty ? "Bitte zuerst die Einplanung speichern." : undefined} onClick={() => decide("approved")}><Icon icon={FileCheck2} />Antrag annehmen</button>
@@ -307,14 +345,14 @@ export function ApplicationReviewPanel(props: ReviewPanelProps) {
 
     <ConfirmDialog open={confirmFill} title="Beträge überschreiben?" message="Einige Positionen haben bereits einen anderen genehmigten Betrag. Sollen diese mit dem beantragten Betrag überschrieben werden? „Abbrechen“ füllt nur die leeren Felder." confirmLabel="Alle überschreiben" onClose={() => { setConfirmFill(false); run(() => fillApprovedAmountsAction(props.cardId, false)); }} onConfirm={() => { setConfirmFill(false); run(() => fillApprovedAmountsAction(props.cardId, true)); }} />
     <ConfirmDialog open={confirmDecision != null} title="Bestehenden Bescheid ersetzen?" message={`Der bisherige Bescheid wird endgültig gelöscht${props.decision?.signed ? " (einschließlich seiner Signatur)" : ""} und durch eine ${confirmDecision === "approved" ? "Antragsannahme" : "Antragsablehnung"} ersetzt.`} confirmLabel="Ersetzen" onClose={() => setConfirmDecision(null)} onConfirm={() => { const decision = confirmDecision!; setConfirmDecision(null); run(() => generateDecisionAction(props.cardId, decision, true)); }} />
-    <ConfirmDialog open={accountChange != null} title="Konto ändern" message={`Konto dieser Position wirklich von „${accountName(accountChange ? drafts[accountChange.itemId]?.accountId : null)}“ zu „${accountName(accountChange?.accountId)}“ ändern? Der Haushaltstitel wird dabei zurückgesetzt.`} confirmLabel="Konto wechseln" onClose={() => setAccountChange(null)} onConfirm={() => { if (accountChange) setDraft(accountChange.itemId, { accountId: accountChange.accountId, budgetTitle: "" }); setAccountChange(null); }} />
+    <ConfirmDialog open={accountChange != null} title="Konto ändern" message={`Konto dieser Position wirklich von „${accountName(accountChange ? drafts[accountChange.itemId]?.accountId : null)}“ zu „${accountName(accountChange?.accountId)}“ ändern? Der Haushaltstitel wird dabei zurückgesetzt.`} confirmLabel="Konto wechseln" onClose={() => setAccountChange(null)} onConfirm={() => { if (accountChange) setDraft(accountChange.itemId, { accountId: accountChange.accountId, budgetTitle: "", davonId: null }); setAccountChange(null); }} />
     <ConfirmDialog open={removeFlat != null} title="Pauschale Einplanung entfernen" message="Diese Zeile ohne Positionsbezug entfernen? Die Änderung wird erst beim Speichern übernommen." confirmLabel="Entfernen" onClose={() => setRemoveFlat(null)} onConfirm={() => { setKeptFlat((list) => list.map((kept, i) => i === removeFlat ? false : kept)); setDirty(true); setRemoveFlat(null); }} />
     <ConfirmDialog open={startCorrection} title="Korrektureintrag anlegen" message="Die Karte bleibt gesperrt. Du kannst ausschließlich Konten und Haushaltstitel der Positionen korrigieren. Die bisherigen Werte bleiben mit Begründung und Person nachvollziehbar erhalten." confirmLabel="Korrektur vorbereiten" onClose={() => setStartCorrection(false)} onConfirm={() => { setStartCorrection(false); discard(); setCorrecting(true); }} />
     {plan.canPlan && props.locked && <ItemPlanCorrection open={correcting} review={review} saving={saving}
-      items={items.map((item, index) => { const row = savedRow(item.id); return { id: item.id, index, label: item.label, amount: plannedItemAmount(item), before: row ? { accountId: row.accountId ?? null, budgetTitle: row.budgetTitle } : null }; })}
-      drafts={drafts} flat={flat} keptFlat={keptFlat} accounts={plan.accounts} catalogs={plan.catalogs}
+      items={items.map((item, index) => { const row = savedRow(item.id); return { id: item.id, index, label: item.label, amount: plannedItemAmount(item), before: row ? { accountId: row.accountId ?? null, budgetTitle: row.budgetTitle, davonId: row.davonId ?? null } : null }; })}
+      drafts={drafts} flat={flat} keptFlat={keptFlat} accounts={plan.accounts} catalogs={plan.catalogs} davonLabels={plan.davonLabels}
       reason={reason} confirmation={confirmation} changes={changes} message={planMessage?.error ? planMessage.text : ""} accountName={accountName}
-      onDraft={setDraft} onAccount={(itemId, accountId) => setDraft(itemId, { accountId, budgetTitle: "" })} onToggleFlat={(index) => { setKeptFlat((list) => list.map((kept, i) => i === index ? !kept : kept)); setDirty(true); }}
+      onDraft={setDraft} onAccount={(itemId, accountId) => setDraft(itemId, { accountId, budgetTitle: "", davonId: null })} onToggleFlat={(index) => { setKeptFlat((list) => list.map((kept, i) => i === index ? !kept : kept)); setDirty(true); }}
       onReason={(value) => { setReason(value); setDirty(true); }} onConfirmation={setConfirmation}
       onClose={closeCorrection} onPreview={previewCorrection} onBack={() => setReview(false)} onSave={() => void save({ reason, confirmation })} />}
   </section>;

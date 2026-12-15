@@ -48,7 +48,7 @@ export function carryOverAllocations(allocations: BudgetPlanAllocation[], oldIte
   }
   const carried = newItems.flatMap(item => {
     const row = byNew.get(item.id);
-    return row ? [{ amount: plannedItemAmount(item), budgetTitle: row.budgetTitle, ...(row.accountId !== undefined ? { accountId: row.accountId } : {}), itemId: item.id }] : [];
+    return row ? [{ amount: plannedItemAmount(item), budgetTitle: row.budgetTitle, ...(row.accountId !== undefined ? { accountId: row.accountId } : {}), ...(row.davonId !== undefined ? { davonId: row.davonId } : {}), itemId: item.id }] : [];
   });
   return [...carried, ...allocations.filter(row => row.itemId == null)];
 }
@@ -82,7 +82,7 @@ export function normalizeItemAllocations(input: BudgetPlanAllocation[], items: P
   });
   if (!explicit) {
     const previous = before.filter(row => row.itemId != null && byId.has(row.itemId) && !claimed.has(row.itemId));
-    const same = (a: BudgetPlanAllocation, b: BudgetPlanAllocation) => a.amount === b.amount && a.budgetTitle === b.budgetTitle && (a.accountId ?? null) === (b.accountId ?? null);
+    const same = (a: BudgetPlanAllocation, b: BudgetPlanAllocation) => a.amount === b.amount && a.budgetTitle === b.budgetTitle && (a.accountId ?? null) === (b.accountId ?? null) && (a.davonId ?? null) === (b.davonId ?? null);
     for (const row of rows) {
       if (row.itemId != null) continue;
       const match = previous.find(old => !claimed.has(old.itemId!) && same(old, row));

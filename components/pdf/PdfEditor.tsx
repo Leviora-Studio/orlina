@@ -19,6 +19,13 @@ import {
   type SavePdfInput,
   type SavePdfResult,
 } from "@/app/intern/card/[id]/pdf-actions";
+import {
+  isSignatureSlotOccupied,
+  ORLINA_SIGNATURE_SLOTS_KEY,
+  parseSignatureSlots,
+  type NormalizedRect,
+  type SignatureSlot,
+} from "@/lib/pdf-signature-slots";
 
 // pdf.js-Worker lokal (kein CDN — CSP-/Offline-tauglich).
 pdfjs.GlobalWorkerOptions.workerSrc = new URL(
@@ -44,6 +51,7 @@ type SignItem = {
   yRatio: number;
   wRatio: number;
   hRatio: number;
+  slotLabel?: string;
 };
 
 type FieldMeta = {
@@ -99,6 +107,8 @@ export type PdfEditorProps = {
   saveButtonTitle?: string;
   /** Meldet ungespeicherte Änderungen (für die Rückfrage beim Schließen). */
   onDirtyChange?: (dirty: boolean) => void;
+  /** Optional: nur dieses vordefinierte Signaturfeld (z. B. "speaker"/"finance") zum Anklicken anbieten. */
+  activeSignatureSlotId?: string;
 };
 
 // Obergrenzen wie serverseitig (pdf-actions/pdf-apply), damit nichts still
@@ -161,9 +171,11 @@ export default function PdfEditor({
   saveButtonLabel = "Speichern",
   saveButtonTitle = "Speichert die Änderungen ins Original",
   onDirtyChange,
+  activeSignatureSlotId,
 }: PdfEditorProps) {
   const router = useRouter();
   const containerRef = useRef<HTMLDivElement>(null);
+  const loadSeqRef = useRef(0);
   const initialTextsRef = useRef<string>("[]");
   // Gespeicherte Freitexte beim Laden (für „nur Geänderte senden" und Löschen).
   const initialTextItemsRef = useRef<TextItem[]>([]);
@@ -171,6 +183,8 @@ export default function PdfEditor({
   const [reloadKey, setReloadKey] = useState(0);
   const [fieldsError, setFieldsError] = useState(false);
   const [numPages, setNumPages] = useState(0);
+  const [signatureSlots, setSignatureSlots] = useState<SignatureSlot[]>([]);
+  const [existingSigs, setExistingSigs] = useState<NormalizedRect[]>([]);
   const [baseWidth, setBaseWidth] = useState(800);
   const [zoom, setZoom] = useState(1);
   const [tool, setTool] = useState<Tool>("none");
@@ -278,9 +292,88 @@ export default function PdfEditor({
   }, []);
 
   const drawSign = useCallback((s: SignItem) => {
+    setError(null);
     setSign(s);
     setTool("none");
   }, []);
+
+  const selectSignatureSlot = useCallback((slot: SignatureSlot) => {
+    if (!hasCert) {
+      setError("Kein Signatur-Zertifikat hinterlegt — bitte zuerst in den Konto-Einstellungen hinzufügen.");
+      return;
+    }
+    setError(null);
+    setSign({
+      page: slot.page,
+      xRatio: slot.xRatio,
+      yRatio: slot.yRatio,
+      wRatio: slot.wRatio,
+      hRatio: slot.hRatio,
+      slotLabel: slot.label,
+    });
+    setTool("none");
+  }, [hasCert]);
+
+  const handleDocumentLoad = useCallback(async (pdf: {
+    numPages: number;
+    getMetadata: () => Promise<{ info?: unknown }>;
+    getPage: (pageNumber: number) => Promise<{
+      getViewport: (opts: { scale: number }) => {
+        width: number;
+        height: number;
+        convertToViewportRectangle: (rect: number[]) => number[];
+      };
+      getAnnotations: () => Promise<{ fieldType?: string; rect?: number[] }[]>;
+    }>;
+  }) => {
+    const seq = ++loadSeqRef.current;
+    setNumPages(pdf.numPages);
+    setSignatureSlots([]);
+    setExistingSigs([]);
+    if (!editable) return;
+    try {
+      const meta = await pdf.getMetadata();
+      const custom = (meta.info as { Custom?: Record<string, unknown> } | undefined)?.Custom;
+      const slots = parseSignatureSlots(custom?.[ORLINA_SIGNATURE_SLOTS_KEY]).filter(
+        (slot) => slot.page < pdf.numPages,
+      );
+      if (seq !== loadSeqRef.current) return;
+      setSignatureSlots(slots);
+      if (!slots.length) return;
+      const pagesToInspect = [...new Set(slots.map((slot) => slot.page))];
+      const detected: NormalizedRect[] = [];
+      for (const pageIdx of pagesToInspect) {
+        const page = await pdf.getPage(pageIdx + 1);
+        const vp = page.getViewport({ scale: 1 });
+        if (!vp.width || !vp.height) continue;
+        const annots = await page.getAnnotations();
+        for (const ann of annots) {
+          if (ann.fieldType !== "Sig" || !Array.isArray(ann.rect) || ann.rect.length !== 4) continue;
+          const [x1, y1, x2, y2] = vp.convertToViewportRectangle(ann.rect);
+          const wRatio = Math.abs(x2 - x1) / vp.width;
+          const hRatio = Math.abs(y2 - y1) / vp.height;
+          if (wRatio <= 0 || hRatio <= 0) continue;
+          detected.push({
+            page: pageIdx,
+            xRatio: Math.min(x1, x2) / vp.width,
+            yRatio: Math.min(y1, y2) / vp.height,
+            wRatio,
+            hRatio,
+          });
+        }
+      }
+      if (seq === loadSeqRef.current) setExistingSigs(detected);
+    } catch {
+      // Metadaten sind optional; das freie Aufziehen bleibt immer verfügbar.
+    }
+  }, [editable]);
+
+  const clickableSlots = editable
+    ? signatureSlots.filter((slot) => {
+        if (activeSignatureSlotId && slot.id !== activeSignatureSlotId) return false;
+        return !isSignatureSlotOccupied(slot, existingSigs);
+      })
+    : [];
 
   function changedFields() {
     const out: { name: string; value: string | boolean }[] = [];
@@ -353,7 +446,16 @@ export default function PdfEditor({
         fields: fieldEdits,
       },
       signature: sign
-        ? { placement: sign, reason: sigReason.trim() || undefined }
+        ? {
+            placement: {
+              page: sign.page,
+              xRatio: sign.xRatio,
+              yRatio: sign.yRatio,
+              wRatio: sign.wRatio,
+              hRatio: sign.hRatio,
+            },
+            reason: sigReason.trim() || undefined,
+          }
         : undefined,
     };
     setSaving(true);
@@ -511,7 +613,9 @@ export default function PdfEditor({
               onClick={() => setTool((t) => (t === "sign" ? "none" : "sign"))}
               title={
                 hasCert
-                  ? "Bereich für die Signatur aufziehen"
+                  ? clickableSlots.length > 0
+                    ? "Eigenen Signaturbereich frei aufziehen"
+                    : "Bereich für die Signatur aufziehen"
                   : "Kein Zertifikat hinterlegt (Konto-Einstellungen)"
               }
             >
@@ -519,13 +623,17 @@ export default function PdfEditor({
               <Icon icon={PenLine} />
               Signieren
             </button>
-            {tool !== "none" && (
+            {tool !== "none" ? (
               <span className="hidden rounded-md bg-brand-50 px-2 py-1 text-xs text-brand-800 sm:inline">
                 {tool === "text"
                   ? "Auf die Seite klicken, um Text zu setzen (danach verschiebbar)"
                   : "Auf der Seite einen Bereich aufziehen"}
               </span>
-            )}
+            ) : !sign && clickableSlots.length > 0 ? (
+              <span className="hidden rounded-md bg-brand-50 px-2 py-1 text-xs text-brand-800 sm:inline">
+                Auf das markierte Unterschriftsfeld klicken – oder „Signieren“ zum freien Aufziehen
+              </span>
+            ) : null}
           </>
         )}
 
@@ -590,7 +698,7 @@ export default function PdfEditor({
               // Nach einem Teil-Erfolg die gespeicherte Fassung neu laden.
               key={reloadKey}
               file={reloadKey ? `${src}${src.includes("?") ? "&" : "?"}v=${reloadKey}` : src}
-              onLoadSuccess={({ numPages: n }) => setNumPages(n)}
+              onLoadSuccess={(pdf) => void handleDocumentLoad(pdf as unknown as Parameters<typeof handleDocumentLoad>[0])}
               onLoadError={() => setLoadError(true)}
               loading={<p className="p-6 text-center text-sm text-neutral-300">PDF wird geladen…</p>}
               error={<p className="mx-auto max-w-md rounded-lg bg-surface p-6 text-sm text-red-700">Fehler beim Laden.</p>}
@@ -607,6 +715,9 @@ export default function PdfEditor({
                   fieldValues={fieldValues}
                   onChangeField={onChangeField}
                   sign={sign && sign.page === i ? sign : null}
+                  signatureSlots={clickableSlots.filter((slot) => slot.page === i)}
+                  hasCert={hasCert}
+                  onSelectSlot={selectSignatureSlot}
                   editable={editable}
                   editFormFields={editable && !signOnly}
                   onAddText={addText}
@@ -637,7 +748,9 @@ export default function PdfEditor({
               <div className="mb-4">
                 <h3 className="mb-1 flex items-center gap-2 font-semibold text-primary"><Icon icon={PenLine} className="text-muted" />Signatur</h3>
                 <p className="mb-2 text-xs text-slate-500">
-                  Bereich auf Seite {sign.page + 1} aufgezogen.
+                  {sign.slotLabel
+                    ? `Signaturfeld „${sign.slotLabel}“ auf Seite ${sign.page + 1} ausgewählt.`
+                    : `Bereich auf Seite ${sign.page + 1} aufgezogen.`}
                 </p>
                 <label className="label">Grund (optional)</label>
                 <input
@@ -770,6 +883,9 @@ function PageLayer({
   fieldValues,
   onChangeField,
   sign,
+  signatureSlots,
+  hasCert,
+  onSelectSlot,
   editable,
   editFormFields,
   onAddText,
@@ -791,6 +907,9 @@ function PageLayer({
   fieldValues: Record<string, string | boolean>;
   onChangeField: (name: string, value: string | boolean) => void;
   sign: SignItem | null;
+  signatureSlots: SignatureSlot[];
+  hasCert: boolean;
+  onSelectSlot: (slot: SignatureSlot) => void;
   editable: boolean;
   editFormFields: boolean;
   onAddText: (page: number, x: number, y: number, sizeRatio: number) => void;
@@ -1076,10 +1195,55 @@ function PageLayer({
             />
           ))}
 
+        {/* Vordefinierte Signaturfelder (Ein-Klick-Signatur in Orlina-Formularen).
+            Beim manuellen Aufziehen (tool === "sign") ausgeblendet, damit jeder
+            Bereich frei gezeichnet werden kann. */}
+        {editable && tool === "none" && signatureSlots.map((slot) => {
+          const sameAsSign = !!sign &&
+            Math.abs(sign.xRatio - slot.xRatio) < 0.005 &&
+            Math.abs(sign.yRatio - slot.yRatio) < 0.005 &&
+            Math.abs(sign.wRatio - slot.wRatio) < 0.005 &&
+            Math.abs(sign.hRatio - slot.hRatio) < 0.005;
+          if (sameAsSign) return null;
+          return (
+            <button
+              key={slot.id}
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onSelectSlot(slot);
+              }}
+              onPointerDown={(e) => e.stopPropagation()}
+              style={{
+                left: `${slot.xRatio * 100}%`,
+                top: `${slot.yRatio * 100}%`,
+                width: `${slot.wRatio * 100}%`,
+                height: `${slot.hRatio * 100}%`,
+              }}
+              title={
+                hasCert
+                  ? `Hier klicken zum Signieren (${slot.label})`
+                  : "Kein Signatur-Zertifikat hinterlegt (Konto-Einstellungen)"
+              }
+              className="absolute z-10 flex cursor-pointer flex-col items-center justify-center gap-0.5 rounded border-2 border-dashed border-brand-500/80 bg-brand-50/45 px-2 text-center text-brand-800 transition-colors duration-fast hover:border-brand-600 hover:bg-brand-50/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-brand-600"
+            >
+              <span className="flex items-center gap-1 text-[11px] font-semibold leading-tight">
+                <Icon icon={PenLine} size={14} className="shrink-0" />
+                <span>Hier klicken zum Signieren</span>
+              </span>
+              {slot.label && (
+                <span className="max-w-full truncate text-[9px] text-brand-700/85">
+                  {slot.label}
+                </span>
+              )}
+            </button>
+          );
+        })}
+
         {/* Signatur-Bereich */}
         {sign && (
           <div
-            className="absolute z-10 flex flex-col justify-center overflow-hidden rounded border-2 border-brand-500 bg-brand-50/70 px-1 text-[10px] text-brand-800"
+            className="absolute z-10 flex flex-col items-center justify-center gap-0.5 overflow-hidden rounded border-2 border-brand-600 bg-brand-50/80 px-1.5 text-center text-[10px] text-brand-800"
             style={{
               left: `${sign.xRatio * 100}%`,
               top: `${sign.yRatio * 100}%`,
@@ -1089,7 +1253,15 @@ function PageLayer({
             onClick={(e) => e.stopPropagation()}
             onPointerDown={(e) => e.stopPropagation()}
           >
-            <span className="font-semibold">Signatur</span>
+            <span className="flex items-center gap-1 font-semibold">
+              <Icon icon={PenLine} size={12} className="shrink-0" />
+              <span>Signatur</span>
+            </span>
+            {sign.slotLabel && (
+              <span className="max-w-full truncate text-[9px] text-brand-700">
+                {sign.slotLabel}
+              </span>
+            )}
             <button
               type="button"
               onClick={onRemoveSign}

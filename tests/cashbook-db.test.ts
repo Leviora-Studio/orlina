@@ -38,7 +38,7 @@ test("irreversible card freeze, two signatures, returns, office processing, corr
     const [board] = await db.insert(s.boards).values({ name: "Applications", ownerId: owner.id, isApplicationBoard: true, legacyFinanceFields:true }).returning();
     const [incoming, accepted, completed] = await db.insert(s.boardStatuses).values([{ boardId: board.id, name: "Incoming" }, { boardId: board.id, name: "Accepted", isLockColumn: true }, { boardId: board.id, name: "Completed" }]).returning();
     await db.update(s.boards).set({ completedStatusId: completed.id }).where(eq(s.boards.id, board.id));
-    const [account] = await db.insert(s.accounts).values({ name: `Cashbook account ${randomUUID()}` }).returning();
+    const [account] = await db.insert(s.accounts).values({ name: `Cashbook account ${randomUUID()}`, iban: "DE89370400440532013000" }).returning();
     const [card] = await db.insert(s.cards).values({ boardId: board.id, statusId: incoming.id, title: "Application", applicant: "Synthetic", token: randomUUID(), number: "AN-001", accountId: account.id, approvedAmount: 30000 }).returning();
     const applicationDoc=await PDFDocument.create();applicationDoc.addPage().drawText("Original application");
     const applicationBytes=Buffer.from(await applicationDoc.save());await writeFile(join(folder,"application.pdf"),applicationBytes);
@@ -75,15 +75,7 @@ test("irreversible card freeze, two signatures, returns, office processing, corr
     await assert.rejects(createCashbook(second, "Forbidden"));
     await saveCashbookGrant(owner, bookId, "user", second.id, "write");
     await saveCashbookGrant(owner, bookId, "user", reader.id, "read");
-    const template = await PDFDocument.create();
-    const page = template.addPage(), form = template.getForm();
-    const mapping: Record<string, string> = {};
-    for (const [i, key] of ["amount", "holder", "iban", "bank", "purpose", "speakerPlaceDate", "financePlaceDate"].entries()) {
-        mapping[key] = key;
-        form.createTextField(key).addToPage(page, { x: 40, y: 700 - i * 50, width: 450, height: 30 });
-    }
-    await writeFile(join(folder, "template.pdf"), await template.save());
-    const config = { ...defaultCashbookConfig, bookingNumbering:{prefix:"KÖT",digits:4}, speakerId: owner.id, financeId: second.id, officeId: office.id, sourceBoardIds: [board.id], templatePath: "template.pdf", mapping };
+    const config = { ...defaultCashbookConfig, bookingNumbering:{prefix:"KÖT",digits:4}, speakerId: owner.id, financeId: second.id, officeId: office.id, sourceBoardIds: [board.id] };
     const catalogId = await budgetTitleFixture(owner.id,["1200","1300"],[account.id],[bookId]);
     await saveCashbookConfig(owner, bookId, 0, config);
     const payment: CashbookPayment = { cardId: card.id, business: false, number: "ignored", receiptIds: [receipt.id], amount: 2500, budgetTitle: "1200", holder: "Synthetic holder", iban: "DE89370400440532013000", bank: "Synthetic bank", purpose: "Materials", place: "Köthen", date: "2026-11-13" };
@@ -180,7 +172,9 @@ test("irreversible card freeze, two signatures, returns, office processing, corr
     const firstSignedFile = await onlyInstruction("signed");
     const firstSignedBytes = await readFile(join(folder, firstSignedFile.path));
     // Simulate an in-progress entry from an older release without the new metadata.
-    const legacyForm = await storeCashbookFile(bookId, id, await readFile(join(folder, "template.pdf")), "Old-form.pdf", "form");
+    const legacyDoc = await PDFDocument.create();
+    legacyDoc.addPage();
+    const legacyForm = await storeCashbookFile(bookId, id, Buffer.from(await legacyDoc.save()), "Old-form.pdf", "form");
     legacyForm.secondPlaceDate = firstSignedFile.secondPlaceDate;
     await db.update(s.cashbookEntries).set({files: (await current()).files.map(file => {
         if (!isInstructionFile(file)) return file;

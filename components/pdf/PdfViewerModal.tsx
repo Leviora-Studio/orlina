@@ -32,6 +32,8 @@ export type PdfViewerModalProps = {
   sourceVersion?: string;
   saveButtonLabel?: string;
   saveButtonTitle?: string;
+  /** Optional: nur dieses vordefinierte Signaturfeld (z. B. "speaker"/"finance") zum Anklicken anbieten. */
+  activeSignatureSlotId?: string;
 };
 
 export function PdfViewerModal({
@@ -49,6 +51,7 @@ export function PdfViewerModal({
   sourceVersion,
   saveButtonLabel,
   saveButtonTitle,
+  activeSignatureSlotId,
 }: PdfViewerModalProps) {
   // Ungespeicherte Editor-Änderungen nicht per Esc/Klick daneben verwerfen.
   const dirtyRef = useRef(false);
@@ -116,6 +119,7 @@ export function PdfViewerModal({
             sourceVersion={sourceVersion}
             saveButtonLabel={saveButtonLabel}
             saveButtonTitle={saveButtonTitle}
+            activeSignatureSlotId={activeSignatureSlotId}
           />
         ) : (
           <>

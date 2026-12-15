@@ -20,7 +20,8 @@ export default async function AccountsPage() {
       <div>
         <h2 className="text-lg font-semibold">Konten</h2>
         <p className="text-sm text-slate-500">
-          Ordne jedem Konto ein Finanzboard zu. Dessen Haushaltsplan liefert die
+          Lege Konten mit ihrer IBAN an (für Anweisungsanordnungen im Kassenbuch)
+          und ordne optional ein Finanzboard zu. Dessen Haushaltsplan liefert die
           auswählbaren Haushaltstitel bei der Einplanung auf Antragsboards.
         </p>
       </div>

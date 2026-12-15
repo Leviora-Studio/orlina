@@ -26,6 +26,7 @@ export type AttachmentLinkProps = {
   /** Abweichende Editor-Endpunkte (z. B. Inventar statt Karten-Anhang). */
   fieldsUrl?: string;
   saveAction?: PdfViewerModalProps["saveAction"];
+  activeSignatureSlotId?: string;
 };
 
 /**
@@ -44,6 +45,7 @@ export function AttachmentLink({
   className,
   fieldsUrl,
   saveAction,
+  activeSignatureSlotId,
 }: AttachmentLinkProps) {
   const [open, setOpen] = useState(false);
   const viewable = mime === "application/pdf" || mime.startsWith("image/");
@@ -79,6 +81,7 @@ export function AttachmentLink({
         hasCert={hasCert}
         fieldsUrl={fieldsUrl}
         saveAction={saveAction}
+        activeSignatureSlotId={activeSignatureSlotId}
       />
     </>
   );

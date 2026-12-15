@@ -14,12 +14,21 @@ import { db } from "@/lib/db";
 import { accounts, financeBoards } from "@/lib/db/schema";
 import { isForeignKeyViolation } from "@/lib/db-errors";
 import { requireAdmin } from "@/lib/auth";
+import { validIban } from "@/lib/cashbook/validation";
 
 export type State = { error?: string; success?: string };
 
 const nameSchema = z.object({
-  name: z.string().min(1, "Bezeichnung erforderlich.").max(120),
+  name: z.string().trim().min(1, "Bezeichnung erforderlich.").max(120),
 });
+
+function parseIban(raw: FormDataEntryValue | null): { iban: string } | { error: string } {
+  const normalized = typeof raw === "string" ? raw.replace(/\s+/g, "").toUpperCase() : "";
+  if (!normalized || !validIban(normalized)) {
+    return { error: "Bitte eine gültige IBAN eingeben." };
+  }
+  return { iban: normalized };
+}
 
 export async function createAccountAction(
   _prev: State,
@@ -30,6 +39,9 @@ export async function createAccountAction(
   if (!parsed.success) {
     return { error: parsed.error.issues[0]?.message ?? "Ungültig." };
   }
+  const iban = parseIban(formData.get("iban"));
+  if ("error" in iban) return iban;
+
   const exists = await db
     .select({ id: accounts.id })
     .from(accounts)
@@ -42,9 +54,29 @@ export async function createAccountAction(
   const [row] = await db.select({ m: max(accounts.position) }).from(accounts).where(activeRows.accounts);
   await db
     .insert(accounts)
-    .values({ name: parsed.data.name, financeBoardId: source.id, position: (row?.m ?? -1) + 1 });
+    .values({ name: parsed.data.name, iban: iban.iban, financeBoardId: source.id, position: (row?.m ?? -1) + 1 });
   revalidatePath("/admin/accounts");
+  revalidatePath("/intern/kassenbuch", "layout");
   return { success: `Konto „${parsed.data.name}" angelegt.` };
+}
+
+export async function updateAccountIbanAction(
+  accountId: number,
+  _prev: State,
+  formData: FormData,
+): Promise<State> {
+  await requireAdmin();
+  const iban = parseIban(formData.get("iban"));
+  if ("error" in iban) return iban;
+  const rows = await db
+    .update(accounts)
+    .set({ iban: iban.iban })
+    .where(eq(accounts.id, accountId))
+    .returning({ id: accounts.id });
+  if (!rows.length) return { error: "Konto nicht gefunden." };
+  revalidatePath("/admin/accounts");
+  revalidatePath("/intern/kassenbuch", "layout");
+  return { success: "IBAN gespeichert." };
 }
 
 export async function renameAccountAction(

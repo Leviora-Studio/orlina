@@ -470,14 +470,14 @@ export const cards = pgTable(
 export const cardBudgetPlans = pgTable("card_budget_plans", {
   cardId: integer("card_id").primaryKey().references(() => cards.id, { onDelete: "cascade" }),
   revision: integer("revision").notNull().default(0),
-  // itemId: Antragsposition (application_items.id) bei Portal-Anträgen, Migration 0131.
-  allocations: jsonb("allocations").$type<{ amount: number; budgetTitle: string; accountId?:number|null; itemId?:number }[]>().notNull().default([]),
+  // itemId: Antragsposition (application_items.id) bei Portal-Anträgen, Migration 0131; davonId: optionale davon-Position.
+  allocations: jsonb("allocations").$type<{ amount: number; budgetTitle: string; accountId?:number|null; itemId?:number; davonId?:number }[]>().notNull().default([]),
 }, (t) => ({ array: check("card_budget_plans_array", sql`jsonb_typeof(${t.allocations}) = 'array'`) }));
 
 export const cardBudgetPlanCorrections = pgTable("card_budget_plan_corrections", {
   id:serial("id").primaryKey(), cardId:integer("card_id").notNull().references(()=>cards.id,{onDelete:"restrict"}),
-  revision:integer("revision").notNull(), beforeAllocations:jsonb("before_allocations").$type<{amount:number;budgetTitle:string;accountId?:number|null;itemId?:number}[]>().notNull(),
-  afterAllocations:jsonb("after_allocations").$type<{amount:number;budgetTitle:string;accountId?:number|null;itemId?:number}[]>().notNull(),
+  revision:integer("revision").notNull(), beforeAllocations:jsonb("before_allocations").$type<{amount:number;budgetTitle:string;accountId?:number|null;itemId?:number;davonId?:number}[]>().notNull(),
+  afterAllocations:jsonb("after_allocations").$type<{amount:number;budgetTitle:string;accountId?:number|null;itemId?:number;davonId?:number}[]>().notNull(),
   reason:text("reason").notNull(),userId:integer("user_id").notNull().references(()=>users.id,{onDelete:"restrict"}),createdAt:createdAt(),
   transactionId:bigint("transaction_id",{mode:"number"}).notNull().default(sql`txid_current()`),
 },t=>({revisionUnique:uniqueIndex("card_budget_plan_corrections_revision_unique").on(t.cardId,t.revision)}));
@@ -722,6 +722,7 @@ export const accounts = pgTable("accounts", {
   financeBoardId: integer("finance_board_id").references((): AnyPgColumn => financeBoards.id, { onDelete: "set null" }),
   id: serial("id").primaryKey(),
   name: text("name").notNull().unique(),
+  iban: text("iban"),
   position: integer("position").notNull().default(0),
   createdAt: createdAt(),
 }, t => ({financeBoardIdx:index("accounts_finance_board_idx").on(t.financeBoardId)}));

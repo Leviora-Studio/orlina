@@ -52,6 +52,10 @@ writeFileSync(join(output,'index.html'),'<!doctype html><html><body><div id="roo
   await rename.getByRole('button',{name:'Umbenennen',exact:true}).click();await page.getByRole('dialog').getByRole('button',{name:'Umbenennen',exact:true}).click();await page.getByText('Name gespeichert',{exact:true}).waitFor();await changed();await quiet();assert.ok(await count()>before);
   // Collapsing a section does not discard the draft protection.
   await load();await page.getByText('Thema',{exact:true}).click();await page.getByLabel('Eingeklappter Entwurf').fill('Nicht verlieren');await page.getByText('Thema',{exact:true}).click();before=await count();await changed();await page.getByText('Neue Änderungen verfügbar',{exact:true}).waitFor();assert.equal(await count(),before);
-  assert.deepEqual(errors,[]);console.log('PASS live refresh: clean focus/dialog, quiet catchup, draft preservation, React action reset, disabled fields, filters, controlled save, collapsed drafts');
+  // A change arriving while only focused (without draft) must not retroactively trigger the popup when typing later.
+  await load();await page.getByLabel('Titel',{exact:true}).focus();await changed();await page.waitForTimeout(500);await page.getByLabel('Titel',{exact:true}).fill('Später getippt');await quiet();
+  // Own mutating requests (e.g. autosave/Server Action in the same tab) must not trigger the popup via their own app_change echo.
+  await load();await page.getByLabel('Titel',{exact:true}).fill('Eigener Entwurf');await page.evaluate(()=>fetch('/noop',{method:'POST'}).catch(()=>{}));await changed();await quiet();
+  assert.deepEqual(errors,[]);console.log('PASS live refresh: clean focus/dialog, quiet catchup, draft preservation, React action reset, disabled fields, filters, controlled save, collapsed drafts, self-mutation echo suppression');
  }finally{await browser?.close();await new Promise(resolve=>server.close(resolve));rmSync(output,{recursive:true,force:true});}
 })().catch(error=>{console.error(error);process.exitCode=1;});

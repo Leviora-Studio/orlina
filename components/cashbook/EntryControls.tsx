@@ -16,7 +16,7 @@ import { AttachmentLink } from "@/components/pdf/AttachmentLink";
 import { useCashbookDraft } from "./DraftContext";
 import type { BudgetTitleOption } from "@/lib/budget-title-catalog";
 import { PaymentFields } from "./PaymentEditor";
-import { paymentFields, type CashbookPayment } from "@/lib/cashbook-types";
+import { paymentFields, type CashbookPayment, type CashbookRole } from "@/lib/cashbook-types";
 import { formatCents } from "@/lib/money";
 import { cashbookDateBounds, currentCashbookYear, defaultCashbookDate } from "@/lib/cashbook/calendar-year";
 import { todayInBerlin } from "@/lib/dates";
@@ -54,6 +54,8 @@ export type EntryControlsProps = {
     /** Display only: name of the person the entry is currently assigned to for the second signature. */
     secondSignerName?: string | null;
     isCorrection?: boolean;
+    /** Rolle der zuerst unterschreibenden Person (bestimmt das aktive Signaturfeld). */
+    creatorRole?: CashbookRole;
 };
 
 type EntryContext = EntryControlsProps & {
@@ -89,7 +91,10 @@ export function useEntryControls() { return useEntry(); }
  * page places them; every dialog is rendered once here.
  */
 export function EntryControls({ children, ...props }: EntryControlsProps & { children: ReactNode }) {
-    const { id, revision, data, officeDone, writers, defaultSecond, bookingNumber, secondPreparation, canDraft, canSecond, firstSigned, secondSigned, hasCert, budgetTitles = [] } = props;
+    const { id, revision, data, officeDone, writers, defaultSecond, bookingNumber, secondPreparation, canDraft, canSecond, firstSigned, secondSigned, hasCert, budgetTitles = [], creatorRole } = props;
+    const activeSignatureSlotId: CashbookRole | undefined = creatorRole
+        ? (canDraft ? creatorRole : canSecond ? (creatorRole === "speaker" ? "finance" : "speaker") : undefined)
+        : undefined;
     const bookingYear = props.bookingYear ?? currentCashbookYear();
     const { dirty } = useCashbookDraft();
     const router = useRouter();
@@ -123,12 +128,12 @@ export function EntryControls({ children, ...props }: EntryControlsProps & { chi
     finally {
         setPending(false);
     } }
-    const changed = paymentFields.filter(f => corrected[f.key] !== data[f.key]);
+    const changed = paymentFields.filter(f => (corrected[f.key] ?? "") !== (data[f.key] ?? ""));
     const value: EntryContext = { ...props, bookingYear, dirty, pending, error, setDialog, openFlag: () => { setFlagConfirmation(""); setDialog("flag"); }, action, secondPlace, setSecondPlace, secondDate, setSecondDate, prepareSignature, uploadAction, uploadState, uploadPending };
-    const shown = (key: typeof paymentFields[number]["key"], payment: CashbookPayment) => key === "amount" ? formatCents(payment.amount) : String(payment[key]) || "—";
+    const shown = (key: typeof paymentFields[number]["key"], payment: CashbookPayment) => key === "amount" ? formatCents(payment.amount) : String(payment[key] ?? "") || "—";
     return <Context.Provider value={value}>
     <div data-live-refresh-managed data-live-refresh-dirty={signatureDirty} data-live-refresh-block={pending || !!signaturePreview || signatureDirty || correcting || dialog === "date" || dialog === "confirmDate"}>{children}</div>
-    {signaturePreview && <PdfViewerModal open onClose={() => {setSignaturePreview(null);router.refresh();}} src={`/api/cashbook/${id}/file?file=${signaturePreview.fileId}`} filename="Anweisungsformular.pdf" mime="application/pdf" attachmentId={id} editable signOnly hasCert={hasCert} sourceVersion={String(signaturePreview.revision)} saveAction={input => signCashbookAction(id,signaturePreview.revision,input)}/>}
+    {signaturePreview && <PdfViewerModal open onClose={() => {setSignaturePreview(null);router.refresh();}} src={`/api/cashbook/${id}/file?file=${signaturePreview.fileId}`} filename="Anweisungsformular.pdf" mime="application/pdf" attachmentId={id} editable signOnly hasCert={hasCert} activeSignatureSlotId={activeSignatureSlotId} sourceVersion={String(signaturePreview.revision)} saveAction={input => signCashbookAction(id,signaturePreview.revision,input)}/>}
  <Modal portal manageFocus open={dialog === "submit"} onClose={() => setDialog(null)} title="Zur Unterschrift vorlegen"><div className="space-y-4">{error && <p role="alert" className="text-red-700">{error}</p>}<p className="text-sm">Mit der Übergabe werden alle Angaben und Unterlagen eingefroren. Die zweite Person ergänzt ihren eigenen Ort und ihr Datum, kann unterschreiben oder den Vorgang mit Begründung zurückgeben.</p><div className="flex flex-col gap-2 sm:flex-row sm:items-center"><div className="min-w-0 flex-1"><Select ariaLabel="Zweite unterschreibende Person" searchable portal disabled={!!defaultSecond && !chooseSecond} value={second} onChange={setSecond} options={[{ value: "", label: "Zweite unterschreibende Person auswählen" }, ...writers.map(u => ({ value: String(u.id), label: u.name }))]}/></div>{!!defaultSecond && !chooseSecond && <button type="button" className="btn-secondary shrink-0" onClick={() => { setChooseSecond(true); setSecond(""); }}>Anderer Person zuweisen</button>}</div><ConfirmFooter><button disabled={pending || !second} className="btn-primary" onClick={() => void action("submit")}>Verbindlich vorlegen</button></ConfirmFooter></div></Modal>
  <Modal portal manageFocus open={dialog === "return"} onClose={() => setDialog(null)} title="Zur Überarbeitung zurückgeben">{error && <p role="alert" className="text-red-700">{error}</p>}<label className="block text-sm">Begründung (Pflichtfeld)<textarea className="input mt-1" rows={4} value={comment} onChange={e => setComment(e.target.value)} maxLength={4000}/></label><ConfirmFooter><button disabled={pending || !comment.trim()} className="btn-primary" onClick={() => void action("return")}>Begründet zurückgeben</button></ConfirmFooter></Modal>
  <Modal portal manageFocus open={dialog === "date"} onClose={() => setDialog(null)} title="Buchungstag auswählen"><p className="mb-4 text-sm">Wähle einen Buchungstag aus dem Kalenderjahr {bookingYear}. Vor dem verbindlichen Speichern bestätigst du das Datum noch einmal.</p><DatePicker {...cashbookDateBounds(bookingYear)} portal ariaLabel="Buchungstag" value={date} onChange={setDate}/><ConfirmFooter><button disabled={pending || !date} className="btn-primary" onClick={() => { setError(""); setDialog("confirmDate"); }}>Weiter zur Bestätigung</button></ConfirmFooter></Modal>
@@ -195,7 +200,7 @@ export function EntryTaskBox({ className }: { className?: string }) {
             {text && <p className="text-sm text-secondary">{text}</p>}
         </div>
         <div className="space-y-4 border-t border-subtle px-5 py-4">
-            {signing && <div className="space-y-3"><h3 className="text-sm font-semibold text-primary">Ort und Datum der Unterschrift</h3><p className="text-small text-muted">Mit „Signieren“ öffnet sich das ausgefüllte Formular. Dort wählst du den Signaturbereich und unterschreibst.</p><label className="block text-sm">Ort der Unterschrift<input className="input mt-1" value={c.secondPlace} maxLength={200} onChange={e => c.setSecondPlace(e.target.value)}/></label><div><p className="mb-1 text-sm">Datum der Unterschrift</p><DatePicker ariaLabel="Datum der Unterschrift" portal value={c.secondDate} onChange={c.setSecondDate}/></div><button className="btn-primary w-full" disabled={pending || dirty || !hasForm || !c.secondPlace.trim() || !c.secondDate} onClick={() => void c.prepareSignature()}>Signieren</button></div>}
+            {signing && <div className="space-y-3"><h3 className="text-sm font-semibold text-primary">Ort und Datum der Unterschrift</h3><p className="text-small text-muted">Mit „Signieren“ öffnet sich die Anweisungsanordnung. Klicke dort einfach auf dein Unterschriftsfeld (oder ziehe bei Bedarf über „Signieren“ einen eigenen Bereich auf).</p><label className="block text-sm">Ort der Unterschrift<input className="input mt-1" value={c.secondPlace} maxLength={200} onChange={e => c.setSecondPlace(e.target.value)}/></label><div><p className="mb-1 text-sm">Datum der Unterschrift</p><DatePicker ariaLabel="Datum der Unterschrift" portal value={c.secondDate} onChange={c.setSecondDate}/></div><button className="btn-primary w-full" disabled={pending || dirty || !hasForm || !c.secondPlace.trim() || !c.secondDate} onClick={() => void c.prepareSignature()}>Signieren</button></div>}
             {main && <button className={clsx(signing ? "btn-secondary" : "btn-primary", "btn-wrap w-full")} disabled={main.disabled} onClick={main.onClick}>{main.label}</button>}
             {(hasForm && !dirty || buttons.length > 0) && <div className="flex flex-col gap-2">
                 {hasForm && !dirty && <AttachmentLink id={c.id} filename="Anweisungsformular.pdf" mime="application/pdf" src={`/api/cashbook/${c.id}/file?revision=${c.revision}`} editable={false} label="Formular ansehen" className="btn-secondary btn-wrap w-full"/>}
