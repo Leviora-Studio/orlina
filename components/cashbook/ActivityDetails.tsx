@@ -23,6 +23,8 @@ export function ActivityDetails({ detail, people, files = [] }: {
         {detail.reason != null && <p className="whitespace-pre-wrap text-primary">Begründung: {String(detail.reason)}</p>}
         {detail.role != null && <p>Unterschreibende Rolle: {display("role", detail.role)}</p>}
         {detail.filename != null && <p className="break-all">Datei: {String(detail.filename)}</p>}
+        {detail.label != null && <p className="break-all">Bezeichnung: {String(detail.label)}</p>}
+        {detail.url != null && <p className="break-all">Link: {String(detail.url)}</p>}
         {fileNames.map((name, index) => <p key={index} className="break-all">Datei erstellt: {name}</p>)}
     </>;
     // Vorher/Nachher-Tabellen sind aufklappbar, damit der Verlauf als Zeitleiste lesbar bleibt.

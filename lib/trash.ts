@@ -179,7 +179,7 @@ async function purgeSnapshot(client:PoolClient,entry:TrashRow){
   const rows=(await client.query("select id,files from cashbook_entries where cashbook_id=$1 order by id for update",[entry.entity_id])).rows;scope.cashbook_entries=rows.map(row=>row.id);
   for(const row of rows)for(const file of row.files)if(typeof file.path==="string")paths.push(file.path);
   const supplements=(await client.query("select s.files from cashbook_supplements s join cashbook_entries e on e.id=s.entry_id where e.cashbook_id=$1",[entry.entity_id])).rows;for(const row of supplements)for(const file of row.files)if(typeof file.path==="string")paths.push(file.path);
-  paths.push(...(await client.query("select w.path from cashbook_working_files w join cashbook_entries e on e.id=w.entry_id where e.cashbook_id=$1",[entry.entity_id])).rows.map(row=>row.path));
+  paths.push(...(await client.query("select w.path from cashbook_working_files w join cashbook_entries e on e.id=w.entry_id where e.cashbook_id=$1 and w.path is not null",[entry.entity_id])).rows.map(row=>row.path));
   paths.push(...(await client.query("select detail->'before'->>'templatePath' as path from cashbook_activity where cashbook_id=$1 union all select detail->'after'->>'templatePath' as path from cashbook_activity where cashbook_id=$1",[entry.entity_id])).rows.flatMap(row=>typeof row.path==="string"?[row.path]:[]));
   const book=(await client.query("select config from cashbooks where id=$1",[entry.entity_id])).rows[0];if(book?.config.templatePath)paths.push(book.config.templatePath);
  }

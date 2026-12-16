@@ -18,7 +18,7 @@ export async function GET(_request: Request, { params }: { params: Promise<{ id:
     const [file] = Number.isSafeInteger(numericFileId) && numericFileId > 0 && numericFileId <= 2147483647
       ? await db.select().from(cashbookWorkingFiles).where(and(eq(cashbookWorkingFiles.id, numericFileId), eq(cashbookWorkingFiles.entryId, entry.id)))
       : [];
-    if (!file) return new Response("Datei nicht verfügbar.", { status: 404 });
+    if (!file?.path || !file.mime) return new Response("Datei nicht verfügbar.", { status: 404 });
     const bytes = await readFile(absPath(file.path));
     return new Response(new Uint8Array(bytes), { headers: { "Content-Type": file.mime, "Content-Disposition": contentDisposition(file.filename, "attachment"), "Cache-Control": "private, no-store", "Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff" } });
   } catch {

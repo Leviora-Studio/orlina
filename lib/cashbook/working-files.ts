@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Leviora Studio
 /**
- * Bearbeitungshilfen: frei hochgeladene Arbeitsdateien eines Kassenbuchvorgangs
- * (z. B. eine Berechnung als Excel), damit zweite Unterschrift und Bürokraft den
+ * Bearbeitungshilfen: frei hochgeladene Arbeitsdateien oder Links (z. B. ein
+ * interner Nextcloud-Dateilink) eines Kassenbuchvorgangs, damit zweite Unterschrift und Bürokraft den
  * Vorgang besser nachvollziehen können. Ausdrücklich KEINE offiziellen
  * Unterlagen: Sie liegen getrennt von `cashbook_entries.files` und tauchen weder
  * im ZIP, in Reports, im Buchungsbeleg noch in der Nextcloud-Archivierung auf.
@@ -13,6 +13,7 @@ import { cashbookEntries, cashbookWorkingFiles, type User } from "@/lib/db/schem
 import { MAX_UPLOAD_BYTES } from "@/lib/constants";
 import { deleteStoredFile, displayFileName, saveNamedBuffer } from "@/lib/attachments";
 import { deleteConfirmationError } from "@/lib/confirmation";
+import { sanitizeSingleLine } from "@/lib/text";
 import { requireCashbookEntry } from "./access";
 import { activity } from "./service";
 import { MAX_WORKING_FILES, WORKING_FILE_ACCEPT, WORKING_FILE_TYPES } from "./working-file-types";
@@ -67,6 +68,51 @@ export async function addWorkingFile(user: User, entryId: number, file: File) {
   }
 }
 
+export const MAX_WORKING_LINK_LENGTH = 2000;
+
+/** Nur http(s)-Links ohne Zugangsdaten; gibt die normalisierte Adresse zurück. */
+export function parseWorkingLink(raw: unknown): string {
+  const value = typeof raw === "string" ? raw.trim() : "";
+  if (!value) throw new Error("Bitte einen Link angeben.");
+  if (value.length > MAX_WORKING_LINK_LENGTH) throw new Error(`Link zu lang (max. ${MAX_WORKING_LINK_LENGTH} Zeichen).`);
+  let url: URL;
+  try { url = new URL(value); } catch { throw new Error("Bitte einen vollständigen Link angeben, z. B. https://cloud.example.org/f/123."); }
+  if (url.protocol !== "https:" && url.protocol !== "http:") throw new Error("Nur Links mit http:// oder https:// sind erlaubt.");
+  if (url.username || url.password) throw new Error("Der Link darf keine Zugangsdaten enthalten.");
+  if (!url.hostname) throw new Error("Bitte einen vollständigen Link angeben.");
+  const href = url.href;
+  if (href.length > MAX_WORKING_LINK_LENGTH) throw new Error(`Link zu lang (max. ${MAX_WORKING_LINK_LENGTH} Zeichen).`);
+  return href;
+}
+
+/** Bezeichnung eines Links: eingegeben oder aus Dateiname bzw. Host abgeleitet. */
+function linkLabel(raw: unknown, href: string) {
+  const given = sanitizeSingleLine(raw).slice(0, 255);
+  if (given) return given;
+  const url = new URL(href);
+  const last = url.pathname.split("/").filter(Boolean).pop();
+  let name = "";
+  try { name = last ? decodeURIComponent(last) : ""; } catch { name = last ?? ""; }
+  return sanitizeSingleLine(name.includes(".") ? name : url.hostname).slice(0, 255) || url.hostname;
+}
+
+export async function addWorkingLink(user: User, entryId: number, rawUrl: unknown, rawLabel: unknown) {
+  const { entry, book, permission } = await requireCashbookEntry(user, entryId);
+  if (!canAddWorkingFiles(permission, !!book.closedAt)) throw new Error("Du darfst hier keine Bearbeitungshilfen hinzufügen.");
+  const url = parseWorkingLink(rawUrl);
+  const filename = linkLabel(rawLabel, url);
+  await db.transaction(async (tx) => {
+    const [locked] = await tx.select({ id: cashbookEntries.id }).from(cashbookEntries).where(eq(cashbookEntries.id, entry.id)).for("update");
+    if (!locked) throw new Error("Vorgang nicht verfügbar.");
+    const live = await requireCashbookEntry(user, entry.id);
+    if (!canAddWorkingFiles(live.permission, !!live.book.closedAt)) throw new Error("Du darfst hier keine Bearbeitungshilfen hinzufügen.");
+    const [{ total }] = await tx.select({ total: count() }).from(cashbookWorkingFiles).where(eq(cashbookWorkingFiles.entryId, entry.id));
+    if (total >= MAX_WORKING_FILES) throw new Error(`Höchstens ${MAX_WORKING_FILES} Bearbeitungshilfen je Vorgang.`);
+    await tx.insert(cashbookWorkingFiles).values({ entryId: entry.id, filename, url, uploadedBy: user.id });
+    await activity(tx, user, live.book.id, entry.id, "working_link_added", { label: filename, url });
+  });
+}
+
 export async function removeWorkingFile(user: User, entryId: number, fileId: number, confirmation: unknown) {
   const invalid = deleteConfirmationError(confirmation);
   if (invalid) throw new Error(invalid.error);
@@ -76,8 +122,9 @@ export async function removeWorkingFile(user: User, entryId: number, fileId: num
     const { book, permission } = await requireCashbookEntry(user, entryId);
     if (!canRemoveWorkingFile(permission, !!book.closedAt, user.id, row.uploadedBy)) throw new Error("Du darfst diese Bearbeitungshilfe nicht löschen.");
     await tx.delete(cashbookWorkingFiles).where(eq(cashbookWorkingFiles.id, row.id));
-    await activity(tx, user, book.id, entryId, "working_file_removed", { filename: row.filename, sha256: row.sha256 });
+    if (row.url) await activity(tx, user, book.id, entryId, "working_link_removed", { label: row.filename, url: row.url });
+    else await activity(tx, user, book.id, entryId, "working_file_removed", { filename: row.filename, sha256: row.sha256 });
     return row.path;
   });
-  await deleteStoredFile(path);
+  if (path) await deleteStoredFile(path);
 }

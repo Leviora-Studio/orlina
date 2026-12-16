@@ -1835,7 +1835,8 @@ export const cashbookSupplements = pgTable("cashbook_supplements", {
 export const cashbookWorkingFiles = pgTable("cashbook_working_files", {
  id:serial("id").primaryKey(),
  entryId:integer("entry_id").notNull().references(()=>cashbookEntries.id,{onDelete:"cascade"}),
- filename:text("filename").notNull(),path:text("path").notNull(),mime:text("mime").notNull(),size:integer("size").notNull(),sha256:text("sha256").notNull(),
+ // Datei (path/mime/size/sha256) oder Link (url); filename ist dann die Bezeichnung.
+ filename:text("filename").notNull(),path:text("path"),mime:text("mime"),size:integer("size"),sha256:text("sha256"),url:text("url"),
  uploadedBy:integer("uploaded_by").references(()=>users.id,{onDelete:"set null"}),
  uploadedAt:timestamp("uploaded_at",{withTimezone:true}).notNull().defaultNow(),
 });
