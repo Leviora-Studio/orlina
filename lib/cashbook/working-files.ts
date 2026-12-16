@@ -1,0 +1,83 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 Leviora Studio
+/**
+ * Bearbeitungshilfen: frei hochgeladene Arbeitsdateien eines Kassenbuchvorgangs
+ * (z. B. eine Berechnung als Excel), damit zweite Unterschrift und Bürokraft den
+ * Vorgang besser nachvollziehen können. Ausdrücklich KEINE offiziellen
+ * Unterlagen: Sie liegen getrennt von `cashbook_entries.files` und tauchen weder
+ * im ZIP, in Reports, im Buchungsbeleg noch in der Nextcloud-Archivierung auf.
+ */
+import { and, asc, count, eq } from "drizzle-orm";
+import { db } from "@/lib/db";
+import { cashbookEntries, cashbookWorkingFiles, type User } from "@/lib/db/schema";
+import { MAX_UPLOAD_BYTES } from "@/lib/constants";
+import { deleteStoredFile, displayFileName, saveNamedBuffer } from "@/lib/attachments";
+import { deleteConfirmationError } from "@/lib/confirmation";
+import { requireCashbookEntry } from "./access";
+import { activity } from "./service";
+import { MAX_WORKING_FILES, WORKING_FILE_ACCEPT, WORKING_FILE_TYPES } from "./working-file-types";
+
+export { WORKING_FILE_TYPES, WORKING_FILE_ACCEPT, MAX_WORKING_FILES };
+
+type Permission = Awaited<ReturnType<typeof requireCashbookEntry>>["permission"];
+const writer = (permission: Permission) => permission === "manage" || permission === "write";
+
+/** Hochladen dürfen Schreibberechtigte und die Bürokraft (bei gebuchten Vorgängen), nicht in gesperrten Kassenbüchern. */
+export function canAddWorkingFiles(permission: Permission, closed: boolean) {
+  return !closed && (writer(permission) || permission === "office");
+}
+/** Löschen dürfen Schreibberechtigte sowie die hochladende Person selbst. */
+export function canRemoveWorkingFile(permission: Permission, closed: boolean, userId: number, uploadedBy: number | null) {
+  return canAddWorkingFiles(permission, closed) && (writer(permission) || uploadedBy === userId);
+}
+
+export async function listWorkingFiles(entryId: number) {
+  return db.select().from(cashbookWorkingFiles).where(eq(cashbookWorkingFiles.entryId, entryId)).orderBy(asc(cashbookWorkingFiles.id));
+}
+
+function typeOf(name: string) {
+  const dot = name.lastIndexOf(".");
+  return dot < 0 ? undefined : WORKING_FILE_TYPES[name.slice(dot).toLowerCase()];
+}
+
+export async function addWorkingFile(user: User, entryId: number, file: File) {
+  const { entry, book, permission } = await requireCashbookEntry(user, entryId);
+  if (!canAddWorkingFiles(permission, !!book.closedAt)) throw new Error("Du darfst hier keine Bearbeitungshilfen hochladen.");
+  if (!file || file.size === 0) throw new Error("Bitte eine Datei auswählen.");
+  if (file.size > MAX_UPLOAD_BYTES) throw new Error(`Datei zu groß (max. ${Math.round(MAX_UPLOAD_BYTES / 1024 / 1024)} MB).`);
+  const filename = displayFileName(file.name);
+  const mime = typeOf(filename);
+  if (!mime) throw new Error("Dateityp nicht erlaubt. Erlaubt sind Tabellen, Textdokumente, PDF und Bilder.");
+  // Dateioperation außerhalb der Datenbanksperren.
+  const saved = await saveNamedBuffer(`cashbooks/${book.id}/${entry.id}/working`, filename, Buffer.from(await file.arrayBuffer()), mime);
+  try {
+    await db.transaction(async (tx) => {
+      const [locked] = await tx.select({ id: cashbookEntries.id }).from(cashbookEntries).where(eq(cashbookEntries.id, entry.id)).for("update");
+      if (!locked) throw new Error("Vorgang nicht verfügbar.");
+      const live = await requireCashbookEntry(user, entry.id);
+      if (!canAddWorkingFiles(live.permission, !!live.book.closedAt)) throw new Error("Du darfst hier keine Bearbeitungshilfen hochladen.");
+      const [{ total }] = await tx.select({ total: count() }).from(cashbookWorkingFiles).where(eq(cashbookWorkingFiles.entryId, entry.id));
+      if (total >= MAX_WORKING_FILES) throw new Error(`Höchstens ${MAX_WORKING_FILES} Bearbeitungshilfen je Vorgang.`);
+      await tx.insert(cashbookWorkingFiles).values({ entryId: entry.id, filename, path: saved.relPath, mime, size: saved.size, sha256: saved.sha256, uploadedBy: user.id });
+      await activity(tx, user, live.book.id, entry.id, "working_file_added", { filename, sha256: saved.sha256 });
+    });
+  } catch (error) {
+    await deleteStoredFile(saved.relPath);
+    throw error;
+  }
+}
+
+export async function removeWorkingFile(user: User, entryId: number, fileId: number, confirmation: unknown) {
+  const invalid = deleteConfirmationError(confirmation);
+  if (invalid) throw new Error(invalid.error);
+  const path = await db.transaction(async (tx) => {
+    const [row] = await tx.select().from(cashbookWorkingFiles).where(and(eq(cashbookWorkingFiles.id, fileId), eq(cashbookWorkingFiles.entryId, entryId))).for("update");
+    if (!row) throw new Error("Datei nicht mehr vorhanden.");
+    const { book, permission } = await requireCashbookEntry(user, entryId);
+    if (!canRemoveWorkingFile(permission, !!book.closedAt, user.id, row.uploadedBy)) throw new Error("Du darfst diese Bearbeitungshilfe nicht löschen.");
+    await tx.delete(cashbookWorkingFiles).where(eq(cashbookWorkingFiles.id, row.id));
+    await activity(tx, user, book.id, entryId, "working_file_removed", { filename: row.filename, sha256: row.sha256 });
+    return row.path;
+  });
+  await deleteStoredFile(path);
+}

@@ -29,9 +29,11 @@ import { ActivityDetails } from "@/components/cashbook/ActivityDetails";
 import { CashbookArchiveStatus } from "@/components/cashbook/CashbookArchiveStatus";
 import { EntryControls, EntryDangerZone, EntryTaskBox } from "@/components/cashbook/EntryControls";
 import { EntryDocuments } from "@/components/cashbook/EntryDocuments";
+import { WorkingFiles } from "@/components/cashbook/WorkingFiles";
+import { canAddWorkingFiles, canRemoveWorkingFile, listWorkingFiles } from "@/lib/cashbook/working-files";
 import { CopyValue } from "@/components/cashbook/CopyValue";
 
-const labels: Record<string, string> = { nextcloud_archived:"Nach Nextcloud archiviert",nextcloud_archive_failed:"Nextcloud-Archivierung fehlgeschlagen", created: "Vorgang angelegt", edited: "Angaben bearbeitet", generated: "Anweisungsformular erstellt", signed: "Unterschrift gespeichert", signature_prepared: "Ort und Datum für die Unterschrift eingetragen", emergency_flag: "Anweisung im Notfall als falsch markiert", resolveFlag: "Rücksprache geklärt", submit: "Zur Unterschrift vorgelegt", return: "Zur Überarbeitung zurückgegeben", authorize: "Anweisung erteilt", office: "Bürostatus geändert", bookingDate: "Buchungstag eingetragen", correction: "Korrekturbuchung angelegt", receipt_uploaded: "Quittung hochgeladen",receipt_removed:"Quittung aus Entwurf entfernt", documents_added:"Buchungsunterlagen ergänzt",meeting_link:"Sitzung zugeordnet", year_move:"In ein anderes Kassenbuch übernommen" };
+const labels: Record<string, string> = { nextcloud_archived:"Nach Nextcloud archiviert",nextcloud_archive_failed:"Nextcloud-Archivierung fehlgeschlagen", created: "Vorgang angelegt", edited: "Angaben bearbeitet", generated: "Anweisungsformular erstellt", signed: "Unterschrift gespeichert", signature_prepared: "Ort und Datum für die Unterschrift eingetragen", emergency_flag: "Anweisung im Notfall als falsch markiert", resolveFlag: "Rücksprache geklärt", submit: "Zur Unterschrift vorgelegt", return: "Zur Überarbeitung zurückgegeben", authorize: "Anweisung erteilt", office: "Bürostatus geändert", bookingDate: "Buchungstag eingetragen", correction: "Korrekturbuchung angelegt", receipt_uploaded: "Quittung hochgeladen", working_file_added: "Bearbeitungshilfe hochgeladen", working_file_removed: "Bearbeitungshilfe gelöscht",receipt_removed:"Quittung aus Entwurf entfernt", documents_added:"Buchungsunterlagen ergänzt",meeting_link:"Sitzung zugeordnet", year_move:"In ein anderes Kassenbuch übernommen" };
 /** Ereignisse, die im Verlauf als Meilensteine hervorgehoben werden. */
 const milestones = new Set(["created", "submit", "authorize", "bookingDate", "correction"]);
 const dateDe = (value: string) => value.split("-").reverse().join(".");
@@ -62,6 +64,7 @@ export default async function CashbookEntryPage({ params }: {
     const people = Object.fromEntries((await db.select({ id: users.id, name: users.name, username: users.username }).from(users)).map(u => [String(u.id), u.name || u.username]));
     const activities = await db.select({ event: cashbookActivity, name: users.name, username: users.username }).from(cashbookActivity).innerJoin(users, eq(users.id, cashbookActivity.userId)).where(trashAnd(activeRows.cashbookActivity, eq(cashbookActivity.entryId, entry.id))).orderBy(desc(cashbookActivity.createdAt), desc(cashbookActivity.id));
     const budgetTitles = await getCashbookBudgetTitles(book);
+    const workingFiles = await listWorkingFiles(entry.id);
     const writers = writable ? await cashbookWriters(book) : [];
     const hasForm = entry.files.some(f => ["form", "prepared", "signed"].includes(f.kind) && !f.obsolete);
     const isCorrection = entry.correctsId != null;
@@ -79,7 +82,7 @@ export default async function CashbookEntryPage({ params }: {
     const officeName = book.config.officeId ? people[String(book.config.officeId)] ?? null : null;
     const submitted = entry.state === "submitted" || entry.state === "posted";
     const impliedStep = entry.state === "posted" ? 4 : entry.state === "submitted" ? 2 : 0;
-    const stepDone = isCorrection ? [true, !!entry.bookingDate] : [true, !!entry.firstSignedAt, submitted, !!entry.secondSignedAt, entry.state === "posted", !!entry.bookingDate, !!entry.officeDone].map((done, index) => done || index <= impliedStep);
+    const stepDone = isCorrection ? [true, !!entry.bookingDate] : [true, !!entry.firstSignedAt, submitted, !!entry.secondSignedAt, entry.state === "posted", !!entry.officeDone, !!entry.bookingDate].map((done, index) => done || index <= impliedStep);
     const steps = isCorrection
         ? [{ label: "Gebucht", detail: detail(creatorName, when(entry.createdAt)) }, { label: "Buchungstag", detail: detail(entry.bookingDate ? dateDe(entry.bookingDate) : null) }]
         : [
@@ -88,8 +91,8 @@ export default async function CashbookEntryPage({ params }: {
             { label: "Vorgelegt", detail: submitted ? detail(secondSignerName ? `an ${secondSignerName}` : null, when(latest("submit")?.event.createdAt)) : undefined },
             { label: "Zweite Unterschrift", detail: entry.secondSignedAt ? detail(secondSignerName, when(entry.secondSignedAt)) : undefined },
             { label: "Angewiesen", detail: entry.authorizedAt ? detail(actor(latest("authorize")) ?? secondSignerName, when(entry.authorizedAt)) : undefined },
-            { label: "Buchungstag", detail: detail(entry.bookingDate ? dateDe(entry.bookingDate) : null) },
-            { label: "Erledigt", detail: entry.officeDone ? detail(actor(latest("office")) ?? officeName, when(latest("office")?.event.createdAt)) : undefined },
+            { label: "Überweisung ausgeführt", detail: entry.officeDone ? detail(actor(latest("office")) ?? officeName, when(latest("office")?.event.createdAt)) : undefined, done: !!entry.officeDone },
+            { label: "Buchungstag", detail: detail(entry.bookingDate ? dateDe(entry.bookingDate) : null), done: !!entry.bookingDate },
         ];
     const currentStep = stepDone.findIndex(done => !done) === -1 ? stepDone.length : stepDone.findIndex(done => !done);
 
@@ -151,6 +154,7 @@ export default async function CashbookEntryPage({ params }: {
                                 </div>
                             </section>
                             <EntryDocuments files={entry.files.map(f => ({ id: f.id, filename: f.filename, mime: f.mime, obsolete: f.obsolete, kind: f.kind }))} notice={entry.documentState.error ? <p role="alert" className="rounded-lg border border-warning-200 bg-warning-50 px-4 py-3 text-sm text-warning-800">Unterlagen werden erneut vorbereitet: {entry.documentState.error}</p> : null}/>
+                            <WorkingFiles entryId={entry.id} canAdd={canAddWorkingFiles(permission, !!book.closedAt)} files={workingFiles.map(f => ({ id: f.id, filename: f.filename, size: f.size, uploadedAt: f.uploadedAt.toISOString(), uploader: f.uploadedBy != null ? people[String(f.uploadedBy)] ?? null : null, canRemove: canRemoveWorkingFile(permission, !!book.closedAt, user.id, f.uploadedBy) }))} />
                             <section className="card p-5">
                                 <h2 className="mb-4 text-base font-semibold text-primary">Aktivitätsverlauf</h2>
                                 <ol className="relative space-y-5 border-l border-subtle pl-5">{activities.map(({ event, name, username }) => <li key={event.id} className="relative">

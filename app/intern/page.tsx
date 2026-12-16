@@ -30,6 +30,11 @@ import { Callout } from "@/components/ui/Callout";
 import { todayInBerlin } from "@/lib/dates";
 import { reorderFinanceBoardsAction } from "../finanzen/actions";
 import { reorderInventoryBoardsAction } from "./inventar/actions";
+import { accessibleAreas, accessibleMeetings } from "@/lib/meetings/access";
+import { sortByPersonalOrder } from "@/lib/board-order";
+import { MeetingAreaGrid } from "@/components/meetings/AreaGrid";
+import { RegisterGrid, loadRegisterTiles } from "@/components/resolutions/RegisterGrid";
+import { CashbookGrid, loadCashbookTiles } from "@/components/cashbook/CashbookGrid";
 import type { TaskPrefs } from "./aufgaben/actions";
 
 export default async function InternHome() {
@@ -176,6 +181,41 @@ export default async function InternHome() {
     </div>
   );
 
+  // --- Sitzungsbereiche, Beschlussregister, Kassenbücher ---
+  // Nur mit mindestens einem zugänglichen Eintrag verfügbar (sonst weder Abschnitt noch Auswahl).
+  const sectionHeader = (title: string, links: { href: string; label: string }[]) => (
+    <div className="flex flex-wrap items-end justify-between gap-2">
+      <h2 className="text-xl font-bold text-primary">{title}</h2>
+      <div className="flex items-center gap-2">
+        {links.map((link) => <Link key={link.href} href={link.href} className="px-2 text-sm font-medium text-link hover:text-link-hover hover:underline">{link.label}</Link>)}
+      </div>
+    </div>
+  );
+  const [meetingAreas, meetingRows, registerTiles, cashbookTiles] = await Promise.all([
+    accessibleAreas(user).then((rows) => sortByPersonalOrder("meeting_area", user.id, rows)),
+    accessibleMeetings(user),
+    loadRegisterTiles(user),
+    loadCashbookTiles(user),
+  ]);
+  const meetingsNode = meetingAreas.length > 0 && (
+    <div className="space-y-3">
+      {sectionHeader("Deine Sitzungsbereiche", [{ href: "/intern/sitzungen", label: "Alle anzeigen" }])}
+      <MeetingAreaGrid areas={meetingAreas} meetings={meetingRows} />
+    </div>
+  );
+  const resolutionsNode = registerTiles.registers.length > 0 && (
+    <div className="space-y-3">
+      {sectionHeader("Beschlussregister", [{ href: "/intern/beschlussregister/gesamt", label: "Gesamtregister" }, { href: "/intern/beschlussregister", label: "Alle anzeigen" }])}
+      <RegisterGrid registers={registerTiles.registers} counts={registerTiles.counts} />
+    </div>
+  );
+  const cashbooksNode = cashbookTiles.length > 0 && (
+    <div className="space-y-3">
+      {sectionHeader("Deine Kassenbücher", [{ href: "/intern/kassenbuch", label: "Alle anzeigen" }])}
+      <CashbookGrid books={cashbookTiles} />
+    </div>
+  );
+
   // „Heute“: handlungsrelevante Zeilen aus bereits geladenen Aufgaben.
   const today = todayInBerlin();
   const weekAhead = new Date(`${today}T12:00:00Z`);
@@ -276,10 +316,15 @@ export default async function InternHome() {
           </section>
         )}
         home={home}
-        tasks={tasksNode}
-        boards={boardsNode}
-        finances={financesNode}
-        inventories={inventoriesNode}
+        sections={{
+          tasks: tasksNode,
+          boards: boardsNode,
+          finances: financesNode,
+          inventories: inventoriesNode,
+          ...(meetingsNode ? { meetings: meetingsNode } : {}),
+          ...(resolutionsNode ? { resolutions: resolutionsNode } : {}),
+          ...(cashbooksNode ? { cashbooks: cashbooksNode } : {}),
+        }}
       />
     </div>
   );

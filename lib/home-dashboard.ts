@@ -6,6 +6,9 @@ export const HOME_SECTIONS = [
   { key: "boards", label: "Boards" },
   { key: "finances", label: "Finanzübersichten" },
   { key: "inventories", label: "Inventare" },
+  { key: "meetings", label: "Sitzungsbereiche" },
+  { key: "resolutions", label: "Beschlussregister" },
+  { key: "cashbooks", label: "Kassenbücher" },
 ] as const;
 
 export type HomeSectionKey = typeof HOME_SECTIONS[number]["key"];
@@ -19,11 +22,6 @@ export function normalizeHomePref(input: unknown): HomePref {
   const requested = Array.isArray(source.order) ? source.order : [];
   const order = requested.filter((key, index): key is HomeSectionKey => typeof key === "string" && keys.includes(key as HomeSectionKey) && requested.indexOf(key) === index);
   for (const key of keys) if (!order.includes(key)) order.push(key);
-  return {
-    tasks: source.tasks !== false,
-    boards: source.boards !== false,
-    finances: source.finances !== false,
-    inventories: source.inventories !== false,
-    order,
-  };
+  const visible = Object.fromEntries(keys.map(key => [key, source[key] !== false])) as Record<HomeSectionKey, boolean>;
+  return { ...visible, order };
 }

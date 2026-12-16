@@ -1831,6 +1831,14 @@ export const cashbookSupplements = pgTable("cashbook_supplements", {
  meetingOverrideId:integer("meeting_override_id").references(()=>meetings.id,{onDelete:"set null"}),
  meeting:jsonb("meeting").$type<CashbookMeetingSnapshot|null>(),files:jsonb("files").$type<CashbookFile[]>().notNull().default([]),revision:integer("revision").notNull().default(0),
 });
+/** Bearbeitungshilfen: inoffizielle Arbeitsdateien eines Vorgangs (nicht Teil der Unterlagen). */
+export const cashbookWorkingFiles = pgTable("cashbook_working_files", {
+ id:serial("id").primaryKey(),
+ entryId:integer("entry_id").notNull().references(()=>cashbookEntries.id,{onDelete:"cascade"}),
+ filename:text("filename").notNull(),path:text("path").notNull(),mime:text("mime").notNull(),size:integer("size").notNull(),sha256:text("sha256").notNull(),
+ uploadedBy:integer("uploaded_by").references(()=>users.id,{onDelete:"set null"}),
+ uploadedAt:timestamp("uploaded_at",{withTimezone:true}).notNull().defaultNow(),
+});
 export const cashbookDocumentJobs = pgTable("cashbook_document_jobs", {
  entryId:integer("entry_id").primaryKey().references(()=>cashbookEntries.id,{onDelete:"cascade"}),
  revision:integer("revision").notNull().default(1),completedRevision:integer("completed_revision").notNull().default(0),lastError:text("last_error"),

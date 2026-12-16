@@ -20,6 +20,7 @@ import { currentVersion, versionPayload } from "@/lib/application-portal/version
 import { saveCashbookConfig, saveCashbookDraft, saveCashbookGrant, transitionCashbook, correctCashbookEntry, markCashbookInstructionIncorrect, activity } from "@/lib/cashbook/service";
 import { replaceInstructionFiles, removeReplacedInstructions } from "@/lib/cashbook/instruction-files";
 import { generateCashbookPdf, signCashbookPdf, prepareSecondCashbookSignature, storeCashbookFile } from "@/lib/cashbook/files";
+import { addWorkingFile, removeWorkingFile } from "@/lib/cashbook/working-files";
 import type { SavePdfInput, SavePdfResult } from "@/app/intern/card/[id]/pdf-actions";
 export type CashbookActionState = {
     error?: string;
@@ -123,4 +124,15 @@ export async function annexBPayeeAction(bookId: number, cardId: number): Promise
   const payee = version ? versionPayload(version).payee : null;
   if (!payee) return { error: "Dieser Antrag hat keine Überweisungsdaten aus Anlage B." };
   return { holder: payee.holder, iban: payee.iban, bank: payee.bank };
+}
+export async function addWorkingFileAction(entryId: number, _previous: CashbookActionState, data: FormData): Promise<CashbookActionState> {
+    const user = await requireUser();
+    const file = data.get("file");
+    if (!(file instanceof File)) return { error: "Bitte eine Datei auswählen." };
+    const result = await run(() => addWorkingFile(user, entryId, file));
+    return result.error ? result : { success: "Bearbeitungshilfe hochgeladen." };
+}
+export async function removeWorkingFileAction(entryId: number, fileId: number, confirmation?: string): Promise<CashbookActionState> {
+    const user = await requireUser();
+    return run(() => removeWorkingFile(user, entryId, fileId, confirmation));
 }

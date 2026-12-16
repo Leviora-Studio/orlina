@@ -12,9 +12,13 @@ Object.assign(window, { savedHomePrefs: [] });
 createRoot(document.getElementById("root")!).render(
   <HomeDashboard
     home={normalizeHomePref({ protocols: true, order: ["tasks", "boards", "protocols", "finances", "inventories"] })}
-    tasks={section("Meine Aufgaben")}
-    boards={section("Deine Boards")}
-    finances={section("Finanzübersichten")}
-    inventories={section("Deine Inventare")}
+    sections={{
+      tasks: section("Meine Aufgaben"),
+      boards: section("Deine Boards"),
+      finances: section("Finanzübersichten"),
+      inventories: section("Deine Inventare"),
+      // Sitzungsbereiche und Beschlussregister fehlen: für diese Person nicht verfügbar.
+      cashbooks: section("Deine Kassenbücher"),
+    }}
   />,
 );

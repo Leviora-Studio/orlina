@@ -448,9 +448,13 @@ Nach dem Login landet jeder Nutzer auf der **Startseite** (`/intern`): Dashboard
 - **Logout**
 
 Die Startseite zeigt standardmäßig **Meine Aufgaben**, **Boards**,
-**Finanzübersichten** und **Inventare**. Über „Startseite
-anpassen“ kann jeder Nutzer diese vier Abschnitte unabhängig ein- oder ausblenden
-und ihre Reihenfolge per Drag-and-drop am Ziehgriff festlegen. Die Einstellung
+**Finanzübersichten**, **Inventare**, **Sitzungsbereiche**, **Beschlussregister**
+und **Kassenbücher**. Die letzten drei sind nur verfügbar (Abschnitt und Auswahl),
+wenn die Person mindestens einen Sitzungsbereich, ein Unterregister bzw. ein
+Kassenbuch sehen darf; ihre Kacheln sind dieselben wie auf den Übersichtsseiten
+(`MeetingAreaGrid`, `RegisterGrid`, `CashbookGrid`) und nutzen deren persönliche
+Reihenfolge. Über „Startseite anpassen“ kann jeder Nutzer die Abschnitte unabhängig
+ein- oder ausblenden und ihre Reihenfolge per Drag-and-drop am Ziehgriff festlegen. Die Einstellung
 liegt im vorhandenen `user_task_prefs.config`-JSONB; bei älteren Einstellungen
 werden fehlende Abschnitte ergänzt und entfernte Abschnitte ignoriert, ohne
 zuvor ausgeblendete Abschnitte wieder einzuschalten.
@@ -1368,6 +1372,10 @@ Prüfungen: `tests/cashbook-validation.test.ts`, `tests/cashbook-signatures.test
 `tests/browser/cashbook-production.cjs` mit separatem Build, isolierter Datenbank,
 synthetischem SSO und temporären Dateien. App-Live-Updates übertragen keine
 Kassenbuchdaten, IDs oder Kontoinformationen und schützen offene Eingabeentwürfe.
+
+## Bearbeitungshilfen an Kassenbuchvorgängen (Migration 0136)
+
+Unter den Unterlagen eines Vorgangs gibt es den getrennten Bereich **Bearbeitungshilfen** („Keine offiziellen Unterlagen“) für frei hochgeladene Arbeitsdateien, z. B. eine Berechnung als Excel, damit zweite Unterschrift und Bürokraft den Vorgang nachvollziehen können. `cashbook_working_files` (`lib/cashbook/working-files.ts`) liegt bewusst außerhalb von `cashbook_entries.files`: keine Rechtsgültigkeit, keine neue Vorgangsrevision, keine Prüfsummenprüfung der Unterlagen, nicht im ZIP, in Reports, im Buchungsbeleg oder in der Nextcloud-Archivierung. Erlaubt sind Tabellen, Textdokumente, PDF und Bilder (`.xlsx .xls .ods .csv .pdf .docx .doc .odt .txt .png .jpg`), bis 25 MB und höchstens 20 je Vorgang; die MIME folgt der Endung, ausgeliefert wird immer als Download (`/api/cashbook/[id]/working-file/[fileId]`, `nosniff`, `no-store`). Hochladen dürfen Schreibberechtigte in jedem Vorgangsstand, auch nach der Buchung, sowie die Bürokraft bei gebuchten Vorgängen; Lesende sehen und laden herunter. Löschen (Eingabe `LÖSCHEN`, sofort endgültig) dürfen Schreibberechtigte und die hochladende Person. Hochladen und Löschen stehen im Aktivitätsverlauf. Gesperrte Kassenbücher weisen Änderungen per Trigger ab; die endgültige Löschung des Kassenbuchs entfernt auch diese Dateien. Keine REST-/MCP-Funktion. Prüfung: `tests/cashbook-working-files-db.test.ts`.
 
 ## Eindeutige Kassenbuch-Buchungsnummern
 

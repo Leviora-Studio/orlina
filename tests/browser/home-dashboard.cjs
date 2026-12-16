@@ -38,9 +38,10 @@ writeFileSync(join(output, "index.html"), '<!doctype html><html lang="de"><meta 
       const page = await browser.newPage({ viewport: { width, height: 900 } });
       await page.goto(url);
       const order = () => page.locator("[data-home-section]").evaluateAll(nodes => nodes.map(node => node.dataset.homeSection));
-      assert.deepEqual(await order(), ["tasks", "boards", "finances", "inventories"]);
+      assert.deepEqual(await order(), ["tasks", "boards", "finances", "inventories", "cashbooks"]);
       await page.getByRole("button", { name: /Startseite anpassen/ }).click();
-      for (const label of ["Meine Aufgaben", "Boards", "Finanzübersichten", "Inventare"]) {
+      for (const label of ["Sitzungsbereiche", "Beschlussregister"]) assert.equal(await page.getByRole("checkbox", { name: label, exact: true }).count(), 0, `${label} is unavailable`);
+      for (const label of ["Meine Aufgaben", "Boards", "Finanzübersichten", "Inventare", "Kassenbücher"]) {
         assert.equal(await page.getByRole("checkbox", { name: label, exact: true }).isChecked(), true);
         assert.equal(await page.getByRole("button", { name: `${label} verschieben`, exact: true }).count(), 1);
       }
@@ -53,20 +54,20 @@ writeFileSync(join(output, "index.html"), '<!doctype html><html lang="de"><meta 
       await page.mouse.move(source.x + source.width / 2, source.y + source.height / 2 - 10, { steps: 2 });
       await page.mouse.move(target.x + target.width / 2, target.y + target.height / 2, { steps: 10 });
       await page.mouse.up();
-      assert.deepEqual(await order(), ["finances", "tasks", "boards", "inventories"]);
+      assert.deepEqual(await order(), ["finances", "tasks", "boards", "inventories", "cashbooks"]);
       await page.waitForTimeout(100);
       await page.getByRole("checkbox", { name: "Inventare", exact: true }).uncheck();
       await page.waitForFunction(() => !document.querySelector('[data-home-section="inventories"]'));
-      assert.deepEqual(await order(), ["finances", "tasks", "boards"]);
+      assert.deepEqual(await order(), ["finances", "tasks", "boards", "cashbooks"]);
       await page.waitForFunction(() => window.savedHomePrefs.at(-1)?.home?.inventories === false);
       const saved = await page.evaluate(() => window.savedHomePrefs.at(-1).home);
-      assert.deepEqual(saved.order, ["finances", "tasks", "boards", "inventories"]);
+      assert.deepEqual(saved.order, ["finances", "tasks", "boards", "inventories", "meetings", "resolutions", "cashbooks"]);
       assert.equal(saved.inventories, false);
       await page.screenshot({ path: join(output, `home-${width}.png`), fullPage: true });
       if (width === 1200) {
         await page.addStyleTag({ content: 'html { font-size: 200%; }' });
         assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'home settings must remain usable at 200% text');
-        assert.equal(await page.getByRole('checkbox').count(), 4);
+        assert.equal(await page.getByRole('checkbox').count(), 5);
         await page.screenshot({ path: join(output, 'home-text200.png'), fullPage: true });
       }
       await page.close();

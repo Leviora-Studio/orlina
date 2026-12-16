@@ -11,21 +11,27 @@ test("new and existing users see all home sections by default", () => {
     boards: true,
     finances: true,
     inventories: true,
-    order: ["tasks", "boards", "finances", "inventories"],
+    meetings: true,
+    resolutions: true,
+    cashbooks: true,
+    order: ["tasks", "boards", "finances", "inventories", "meetings", "resolutions", "cashbooks"],
   });
   assert.deepEqual(normalizeHomePref({ tasks: false, finances: false }), {
     tasks: false,
     boards: true,
     finances: false,
     inventories: true,
-    order: ["tasks", "boards", "finances", "inventories"],
+    meetings: true,
+    resolutions: true,
+    cashbooks: true,
+    order: ["tasks", "boards", "finances", "inventories", "meetings", "resolutions", "cashbooks"],
   });
 });
 
 test("saved home order is validated, deduplicated and completed", () => {
   assert.deepEqual(
     normalizeHomePref({ order: ["protocols", "tasks", "protocols", "invalid", "boards"] }).order,
-    ["tasks", "boards", "finances", "inventories"],
+    ["tasks", "boards", "finances", "inventories", "meetings", "resolutions", "cashbooks"],
   );
 });
 
@@ -38,6 +44,13 @@ test("retired home sections are ignored without changing remaining preferences",
     order: ["protocols", "inventories", "boards", "tasks", "finances"],
   }), {
     tasks: false, boards: false, finances: true, inventories: false,
-    order: ["inventories", "boards", "tasks", "finances"],
+    meetings: true, resolutions: true, cashbooks: true,
+    order: ["inventories", "boards", "tasks", "finances", "meetings", "resolutions", "cashbooks"],
   });
+});
+
+test("sections added later are appended to a saved order and stay hidden only when switched off", () => {
+  assert.deepEqual(normalizeHomePref({ cashbooks: false, order: ["cashbooks", "boards"] }).order,
+    ["cashbooks", "boards", "tasks", "finances", "inventories", "meetings", "resolutions"]);
+  assert.equal(normalizeHomePref({ cashbooks: false }).cashbooks, false);
 });

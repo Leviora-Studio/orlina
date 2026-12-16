@@ -32,18 +32,17 @@ function SortableHomeSection({ sectionKey, label, checked, onToggle }: {
 export function HomeDashboard({
   home: initial,
   today,
-  tasks,
-  boards,
-  finances,
-  inventories,
+  sections,
 }: {
   home: HomePref;
   /** „Heute“-Panel direkt unter der Seitenüberschrift. */
   today?: ReactNode;
-  tasks: ReactNode;
-  boards: ReactNode;
-  finances: ReactNode;
-  inventories: ReactNode;
+  /**
+   * Inhalte je Abschnitt. Fehlende Abschnitte sind für diese Person nicht
+   * verfügbar (z. B. kein Kassenbuch freigegeben) und erscheinen weder auf der
+   * Startseite noch unter „Startseite anpassen“; die gespeicherte Auswahl bleibt.
+   */
+  sections: Partial<Record<HomeSectionKey, ReactNode>>;
 }) {
   const [home, setHome] = useState<HomePref>(initial);
   const [showSettings, setShowSettings] = useState(false);
@@ -61,8 +60,8 @@ export function HomeDashboard({
     return () => clearTimeout(t);
   }, [home]);
 
-  const noneVisible = HOME_SECTIONS.every(section => !home[section.key]);
-  const nodes: Record<HomeSectionKey, ReactNode> = { tasks, boards, finances, inventories };
+  const available = home.order.filter(key => key in sections);
+  const noneVisible = available.every(key => !home[key]);
   function dragEnd(event: DragEndEvent) {
     if (!event.over || event.active.id === event.over.id) return;
     setHome(current => {
@@ -76,7 +75,7 @@ export function HomeDashboard({
       <div className="flex flex-wrap items-start justify-between gap-3 border-b border-subtle pb-5">
         <div>
           <h1 className="text-2xl font-bold tracking-tight text-primary">Startseite</h1>
-          <p className="mt-1 text-sm text-secondary">Deine Aufgaben, Boards, Finanzübersichten und Inventare im Überblick.</p>
+          <p className="mt-1 text-sm text-secondary">Deine Aufgaben und Arbeitsbereiche im Überblick.</p>
         </div>
         <button
           type="button"
@@ -97,9 +96,9 @@ export function HomeDashboard({
             Wähle die sichtbaren Bereiche und lege ihre Reihenfolge fest.
           </p>
           <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={dragEnd}>
-            <SortableContext items={home.order} strategy={verticalListSortingStrategy}>
+            <SortableContext items={available} strategy={verticalListSortingStrategy}>
               <div className="space-y-2">
-                {home.order.map(key => {
+                {available.map(key => {
                   const section = HOME_SECTIONS.find(item => item.key === key)!;
                   return <SortableHomeSection key={key} sectionKey={key} label={section.label} checked={home[key]} onToggle={checked => setHome(current => ({ ...current, [key]: checked }))} />;
                 })}
@@ -109,7 +108,7 @@ export function HomeDashboard({
         </div>
       )}
 
-      {home.order.map(key => home[key] && <section key={key} data-home-section={key}>{nodes[key]}</section>)}
+      {available.map(key => home[key] && <section key={key} data-home-section={key}>{sections[key]}</section>)}
 
       {noneVisible && (
         <div className="card">
