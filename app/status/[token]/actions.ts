@@ -9,6 +9,7 @@ import { applyStatusTriggerAssignments, applyTriggerAssignments } from "@/lib/tr
 import { allowFormRequest } from "@/lib/rate-limit";
 import { resolveApplicationCardId } from "@/lib/public-status";
 import { storePublicAttachment, submitPublicWorkflow, PublicWorkflowError } from "@/lib/public-workflow";
+import { parseItemIds, ReceiptItemError } from "@/lib/application-portal/receipt-items";
 
 export type PublicUploadState = { error?: string; success?: string };
 
@@ -22,8 +23,11 @@ export async function addPublicFileAction(token: string, _prev: PublicUploadStat
   if (!(file instanceof File) || !file.size) return { error: "Bitte eine PDF-Datei auswählen." };
   const error = validateUpload(file, PDF_MIME);
   if (error) return { error };
+  let itemIds: number[] = [];
+  try { itemIds = purpose === "receipt" ? parseItemIds(formData.getAll("itemId")) : []; }
+  catch (e) { return { error: e instanceof ReceiptItemError ? e.message : "Ungültige Auswahl." }; }
   let filename: string;
-  try { filename = await storePublicAttachment(cardId, purpose, file); }
+  try { filename = await storePublicAttachment(cardId, purpose, file, itemIds); }
   catch (e) {
     return { error: e instanceof PublicWorkflowError ? e.message : "Datei konnte nicht zugeordnet werden. Bitte erneut versuchen." };
   }

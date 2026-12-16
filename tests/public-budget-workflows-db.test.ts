@@ -160,9 +160,9 @@ test("failed database association cleans only the new stored file; success never
   const saved = { relPath: "test/new-only.pdf", filename: "New.pdf", mime: "application/pdf", size: 5 };
   const file = new File(["%PDF-"], "New.pdf", { type: "application/pdf" });
   const dependencies = { save: async () => saved, insert: async () => { throw new Error("injected database failure"); }, remove: async (path: string) => { removed.push(path); } };
-  await assert.rejects(storePublicAttachment(1, "general", file, dependencies), /injected/);
+  await assert.rejects(storePublicAttachment(1, "general", file, [], dependencies), /injected/);
   assert.deepEqual(removed, [saved.relPath]);
-  assert.equal(await storePublicAttachment(1, "general", file, { ...dependencies, insert: async () => "New.pdf" }), "New.pdf");
+  assert.equal(await storePublicAttachment(1, "general", file, [], { ...dependencies, insert: async () => "New.pdf" }), "New.pdf");
   assert.deepEqual(removed, [saved.relPath]);
 });
 

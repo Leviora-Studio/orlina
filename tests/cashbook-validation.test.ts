@@ -22,3 +22,11 @@ test("booking numbers support umlauts, minimum widths and safe previews",()=>{
 });
 
 test("place and date belong to signatures and are optional payment data",()=>{const {place,date,...data}=payment;const result=validatePayment(data);assert.equal(result.place,"");assert.equal(result.date,"");});
+
+test("default purpose template separates the budget title with a slash and drops dangling separators", () => {
+  const template = defaultCashbookConfig.purposeTemplate;
+  assert.equal(template, "{{purpose}} {{number}} / HT{{budgetTitle}}");
+  assert.equal(renderPurpose(template, { ...payment, purpose: "Materials" }, []), "Materials G001 / HT1200");
+  assert.equal(renderPurpose(template, { ...payment, purpose: "", number: "" }, []), "HT1200");
+  assert.equal(renderPurpose("{{purpose}} / / HT{{budgetTitle}}", { ...payment, purpose: "Materials" }, []), "Materials / HT1200");
+});

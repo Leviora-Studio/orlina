@@ -64,6 +64,7 @@ import { instructionTemplateVersion } from "@/lib/instruction-form";
 import { loadReview } from "@/lib/application-portal/review";
 import { ApplicationReviewPanel, ApplicationVersions } from "@/components/portal/ApplicationReviewPanel";
 import { itemPlanTitles, resolveDavonLabels } from "@/lib/application-portal/item-plan-db";
+import { receiptItemMap } from "@/lib/application-portal/receipt-items";
 import { History, Undo2 } from "lucide-react";
 
 function fmt(d: Date) {
@@ -243,6 +244,8 @@ export default async function AntragDetailPage({
   const hasReceipts = board.attachmentFields == null || board.attachmentFields.includes("receipts");
   // Portal-Anträge planen Haushaltstitel je Position; Kataloge nur bei Schreibzugriff.
   const budgetCatalogs = board.isApplicationBoard && canMove ? await getAccountBudgetCatalogs(planYear) : {};
+  const receiptLinks = review ? await receiptItemMap(card.id) : new Map<number, number[]>();
+  const receiptItemOptions = review ? review.items.map((item, index) => ({ id: item.id, number: index + 1, annex: item.annex, label: item.label, productName: item.productName })) : [];
   const itemTitleLabels = review ? Object.fromEntries([...(await itemPlanTitles(card.id))].map(([itemId, title]) => [itemId, title.label])) : {};
   const davonLabels = board.isApplicationBoard ? await resolveDavonLabels((budgetPlan?.allocations ?? []).map((row) => row.davonId)) : {};
   const editorProps = {
@@ -470,7 +473,7 @@ export default async function AntragDetailPage({
         )}
       </section>
 
-      {hasReceipts && <ReceiptSection cardId={card.id} canEdit={canEdit} canUpload={canMove} items={visibleAtts.filter(a => a.uploadPurpose === "receipt").map(a => ({id:a.id,filename:a.filename,mime:a.mime}))} />}
+      {hasReceipts && <ReceiptSection cardId={card.id} canEdit={canEdit} canUpload={canMove} canAssign={canMove && !board.closedAt} itemOptions={receiptItemOptions} items={visibleAtts.filter(a => a.uploadPurpose === "receipt").map(a => ({id:a.id,filename:a.filename,mime:a.mime,itemIds:receiptLinks.get(a.id) ?? []}))} />}
 
       {/* Kommentare */}
       <section className="card space-y-4 p-5">

@@ -19,6 +19,7 @@ import { PublicGate } from "@/components/PublicGate";
 import { portalPublicView } from "@/lib/application-portal/public-view";
 import { PortalStatusSection } from "@/components/portal/PortalStatusSection";
 import { RECEIPT_TITLE_NOTICE } from "@/lib/application-portal/item-plan";
+import { receiptCandidates } from "@/lib/application-portal/receipt-items";
 
 export const dynamic = "force-dynamic";
 export const metadata = {
@@ -51,6 +52,8 @@ export default async function StatusPage({
   const portal = await portalPublicView(token);
   // Portal-Anträge zeigen ihre Antrags-PDFs im eigenen Bereich (mit Fassungen); hier nur übrige Dateien.
   const documents = portal ? antrag.documents.filter((d) => d.kind !== "finance_request") : antrag.documents;
+  // Quittungen werden einem oder mehreren Antragsgegenständen zugeordnet (Vorsortierung fürs Gremium).
+  const receiptItems = portal ? receiptCandidates(portal.items.map((item, index) => ({ ...item, number: index + 1 }))).map((item) => ({ id: item.id, number: item.number, label: item.label, productName: item.productName, budgetTitle: item.budgetTitle })) : [];
 
   return (
     // Etwas breiter als die übrigen öffentlichen Seiten: Der Status-Link oben
@@ -210,6 +213,9 @@ export default async function StatusPage({
                   hoch — bitte nicht mehrere Quittungen in einem Dokument
                   zusammenfassen.
                 </li>
+                {receiptItems.length > 0 && <li>
+                  Wähle vor dem Hochladen aus, <strong>zu welchem Antragsgegenstand</strong> die Quittung gehört.
+                </li>}
                 <li>
                   Die Quittungen werden{" "}
                   <strong>automatisch fortlaufend benannt</strong> (Q1, Q2 …) —
@@ -218,7 +224,7 @@ export default async function StatusPage({
               </ul>
             </div>
           )}
-          <PublicUploadForm token={token} purpose="receipt" />
+          <PublicUploadForm token={token} purpose="receipt" items={receiptItems} />
           <div className="border-t border-slate-100 pt-3">
             <PublicSubmitForm token={token} purpose="receipt" label="Quittung einreichen" />
           </div>

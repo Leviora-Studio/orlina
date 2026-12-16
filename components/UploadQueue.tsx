@@ -9,8 +9,10 @@ type Entry = { id: number; file: File; state: "queued" | "uploading" | "success"
 
 /** Sequential requests preserve per-file limits and avoid burst rate limits.
  * Successful entries are never retried; failed entries keep their original File. */
-export function UploadQueue({ upload, label = "Dateien hochladen", onBusy, disabled = false }: {
+export function UploadQueue({ upload, label = "Dateien hochladen", onBusy, disabled = false, beforeQueue }: {
   upload: (file: File) => Promise<{ error?: string; success?: string }>;
+  /** Wird beim Auswählen aufgerufen, z. B. um je Datei die aktuelle Zusatzauswahl festzuhalten. */
+  beforeQueue?: (files: File[]) => void;
   label?: string;
   onBusy?: (busy: boolean) => void;
   disabled?: boolean;
@@ -43,7 +45,7 @@ export function UploadQueue({ upload, label = "Dateien hochladen", onBusy, disab
   }
   return <div className="space-y-3">
     <FileInput multiple hideStatus label={label} accept="application/pdf,.pdf" disabled={disabled}
-      onFiles={(files) => { list.current.push(...files.map((file): Entry => ({ id: nextId.current++, file, state: "queued" }))); publish(); void run(); }} />
+      onFiles={(files) => { beforeQueue?.(files); list.current.push(...files.map((file): Entry => ({ id: nextId.current++, file, state: "queued" }))); publish(); void run(); }} />
     {entries.length > 0 && <ul className="divide-y divide-subtle overflow-hidden rounded-lg border border-subtle bg-surface text-sm" aria-live="polite">
       {entries.map((entry) => <li key={entry.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2.5">
         <Icon icon={FileText} className="text-muted" />

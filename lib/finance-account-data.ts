@@ -26,6 +26,8 @@ export type AccountFinanceProjection = {
   live: Map<string, number>;
   actual: Map<string, number>;
   cardRows: AntragRow[];
+  /** Effektive Buchungen je Karte und Haushaltstitel über alle lesbaren Kassenbücher des Kontos. */
+  paidByCard: Map<number, Map<string, number>>;
 };
 
 type Row = { amount: number; budgetTitle: string; accountId?: number | null };
@@ -115,6 +117,6 @@ export async function accountFinanceProjection(fb: FinanceBoard): Promise<Accoun
     accountName: account?.name ?? "—",
     cashbook: readableYearBook ? { id: readableYearBook.id, name: readableYearBook.name } : null,
     cashbookUnreadable: !!yearBook && !readableYearBook,
-    live, actual, cardRows,
+    live, actual, cardRows, paidByCard: paidAll,
   };
 }

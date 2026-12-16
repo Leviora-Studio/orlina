@@ -30,6 +30,7 @@ import { getReceiptBranding } from "@/lib/receipt-branding";
 import { publicBaseUrl } from "@/lib/public-api";
 import { currentVersion, versionItems } from "@/lib/application-portal/versions";
 import { carryOverAllocations } from "@/lib/application-portal/item-plan";
+import { carryOverReceiptItemsTx } from "@/lib/application-portal/receipt-items";
 import { withdrawCardTx } from "@/lib/application-portal/withdrawal";
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
@@ -254,7 +255,9 @@ async function submitAmendment(draft: ApplicationDraft, data: DraftData, locatio
       }
       const oldItems = await versionItems(current.id, tx);
       const versionId = await insertVersionTx(tx, cardId, current.version + 1, data, location, draft, settings, hash);
-      await carryOverItemPlanTx(tx, cardId, oldItems, await versionItems(versionId, tx));
+      const newItems = await versionItems(versionId, tx);
+      await carryOverItemPlanTx(tx, cardId, oldItems, newItems);
+      await carryOverReceiptItemsTx(tx, cardId, oldItems, newItems);
       const inResubmit = board.resubmitStatusId === card.statusId;
       await tx.update(cards).set({ locationId: location.id, title: data.event.title.trim(), applicant: data.applicant.name.trim(), submitterEmail: data.applicant.email.trim(), requestedAmount: totals(data).total, eventDate: data.event.date, amendedAt: now, amendmentSeenAt: null, updatedAt: now, ...(inResubmit ? { resubmittedAt: now } : {}) }).where(eq(cards.id, cardId));
       if (prepared.studentCard) {

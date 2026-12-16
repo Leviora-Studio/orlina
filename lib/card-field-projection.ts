@@ -38,6 +38,7 @@ export function visibleActivityDetail(event: { type: string; detail: string | nu
     attachment_purged: "Datei endgültig aus dem Papierkorb gelöscht",
     attachment_folder_created: "Ordner erstellt",
     attachment_organized: "Datei organisiert",
+    receipt_items: "Quittung Antragsgegenständen zugeordnet",
     archive: "Archivierung abgeschlossen",
     archive_failed: "Archivierung fehlgeschlagen",
   };

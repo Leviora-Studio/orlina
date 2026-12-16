@@ -1923,6 +1923,14 @@ export const applicationItems = pgTable("application_items", {
   approvedCents: integer("approved_cents"),
 });
 
+/** Quittung ↔ Antragsgegenstand (Migration 0135); Vorsortierung, intern änderbar. */
+export const attachmentItems = pgTable("attachment_items", {
+  attachmentId: integer("attachment_id").notNull().references(() => attachments.id, { onDelete: "cascade" }),
+  itemId: integer("item_id").notNull().references(() => applicationItems.id, { onDelete: "cascade" }),
+  cardId: integer("card_id").notNull().references(() => cards.id, { onDelete: "cascade" }),
+  createdAt: createdAt(),
+}, (t) => ({ pk: primaryKey({ columns: [t.attachmentId, t.itemId] }) }));
+
 export const applicationPdfJobs = pgTable("application_pdf_jobs", {
   versionId: integer("version_id").primaryKey().references(() => applicationVersions.id, { onDelete: "cascade" }),
   cardId: integer("card_id").notNull().references(() => cards.id, { onDelete: "cascade" }),

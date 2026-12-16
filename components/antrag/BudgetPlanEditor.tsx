@@ -9,6 +9,7 @@ import { BudgetTitleSelect } from "@/components/BudgetTitleSelect";
 import type { AccountBudgetCatalogs } from "@/lib/budget-title-catalog";
 import { Select } from "@/components/Select";
 import { saveBudgetPlanAction } from "@/app/intern/card/[id]/budget-plan-actions";
+import { useBudgetPlanWarnings } from "@/components/antrag/BudgetPlanWarningDialog";
 import { MAX_BUDGET_POSITIONS } from "@/lib/card-budget";
 import { type BudgetPlanAllocation, type BudgetPlanDraft, parseBudgetPlan } from "@/lib/card-budget-plan";
 import { centsToInput, formatCents, parseEuroToCents } from "@/lib/money";
@@ -32,6 +33,7 @@ export function BudgetPlanEditor({ cardId, initial, revision, readOnly, locked, 
   const [startCorrection,setStartCorrection]=useState(false),[review,setReview]=useState(false),[reason,setReason]=useState(""),[confirmation,setConfirmation]=useState("");
   const [changes,setChanges]=useState<{label:string;before:string;after:string}[]>([]);
   const inFlight=useRef(false);
+  const warningGuard=useBudgetPlanWarnings(cardId);
   useEffect(()=>{if(!dirty&&!saving&&revision>=savedRevision){setRows(initial.map(row=>({amount:centsToInput(row.amount),budgetTitle:row.budgetTitle,accountId:row.accountId??defaultAccountId,davonId:row.davonId??null})));setRevision(revision);}},[initial,revision,dirty,saving,savedRevision,defaultAccountId]);
   useEffect(()=>{const handler=(event:BeforeUnloadEvent)=>{if(dirty){event.preventDefault();event.returnValue="";}};window.addEventListener("beforeunload",handler);return()=>window.removeEventListener("beforeunload",handler);},[dirty]);
   const accountName=(id:number|null|undefined)=>accounts.find(a=>a.id===id)?.name??"Nicht angegeben";
@@ -105,7 +107,7 @@ export function BudgetPlanEditor({ cardId, initial, revision, readOnly, locked, 
   </fieldset>;
   const actions = <div className="flex flex-wrap justify-end gap-3 border-t border-subtle pt-4">
     <button type="button" disabled={saving} className="btn-secondary" onClick={cancel}>Abbrechen</button>
-    <button type="button" disabled={saving||!dirty} className="btn-primary" onClick={()=>locked?preview():void save()}>{saving?"Wird gespeichert …":locked?"Korrektureintrag prüfen":"Einplanung speichern"}</button>
+    <button type="button" disabled={saving||!dirty||warningGuard.checking} className="btn-primary" onClick={()=>locked?preview():void warningGuard.guard(rows,false,()=>void save())}>{warningGuard.checking?"Wird geprüft …":saving?"Wird gespeichert …":locked?"Korrektureintrag prüfen":"Einplanung speichern"}</button>
   </div>;
   return <section className="card space-y-4 p-5" data-live-refresh-managed data-live-refresh-dirty={dirty} data-live-refresh-block={dirty||saving||open}>
     <div className="flex flex-wrap items-baseline justify-between gap-2">
@@ -144,8 +146,9 @@ export function BudgetPlanEditor({ cardId, initial, revision, readOnly, locked, 
         <div className="rounded-lg bg-sunken p-4"><h3 className="text-sm font-semibold">Begründung</h3><p className="mt-1 whitespace-pre-wrap break-words text-sm text-secondary">{reason}</p></div>
         <label className="block text-sm">Zur Bestätigung BESTÄTIGEN eingeben<input disabled={saving} autoComplete="off" className="input mt-2" value={confirmation} onChange={event=>setConfirmation(event.target.value)}/></label>
         {error&&message&&<p role="alert" className="text-sm text-red-700">{message}</p>}
-        <div className="flex flex-wrap justify-end gap-3 border-t border-subtle pt-4"><button type="button" className="btn-secondary" disabled={saving} onClick={()=>setReview(false)}>Zurück zur Bearbeitung</button><button className="btn-primary" disabled={saving||confirmation!=="BESTÄTIGEN"} onClick={()=>void save()}>{saving?"Wird gespeichert …":"Korrektureintrag anlegen"}</button></div>
+        <div className="flex flex-wrap justify-end gap-3 border-t border-subtle pt-4"><button type="button" className="btn-secondary" disabled={saving} onClick={()=>setReview(false)}>Zurück zur Bearbeitung</button><button className="btn-primary" disabled={saving||warningGuard.checking||confirmation!=="BESTÄTIGEN"} onClick={()=>void warningGuard.guard(rows,false,()=>void save())}>{saving?"Wird gespeichert …":"Korrektureintrag anlegen"}</button></div>
       </div>
     </Modal>
+    {warningGuard.dialog}
   </section>;
 }

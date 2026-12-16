@@ -8,7 +8,7 @@ const titles: Record<string, string> = {
   card_trashed: "Karte in den Papierkorb verschoben", card_restored: "Karte aus dem Papierkorb wiederhergestellt",
   attachment_trashed: "Datei in den Papierkorb verschoben", attachment_restored: "Datei aus dem Papierkorb wiederhergestellt",
   attachment_purged: "Datei endgültig aus dem Papierkorb gelöscht",
-  attachment_folder_created: "Ordner erstellt", attachment_organized: "Datei organisiert",
+  attachment_folder_created: "Ordner erstellt", attachment_organized: "Datei organisiert", receipt_items: "Quittung zugeordnet",
   archive: "Archivierung abgeschlossen", archive_failed: "Archivierung fehlgeschlagen",
   budget_plan: "Haushaltstitel eingeplant", budget_plan_correction: "Einplanung korrigiert",
 };

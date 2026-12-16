@@ -6,6 +6,14 @@ import { requireUser } from "@/lib/auth";
 import { CardFrozenError } from "@/lib/card-freeze";
 import { BudgetPlanError } from "@/lib/card-budget-plan";
 import { writeBudgetPlan, type BudgetPlanWriteOptions } from "@/lib/card-budget-plan-db";
+import { budgetPlanWarnings, type BudgetPlanWarning } from "@/lib/budget-plan-warnings";
+
+/** Reine Prüfung vor dem Speichern (Überplanung/Überbuchung); blockiert nie. */
+export async function checkBudgetPlanAction(cardId: number, input: unknown, options: { explicitItems?: boolean } = {}): Promise<{ warnings: BudgetPlanWarning[] }> {
+  const user = await requireUser();
+  try { return { warnings: await budgetPlanWarnings(user, cardId, input, options) }; }
+  catch { return { warnings: [] }; }
+}
 
 export async function saveBudgetPlanAction(cardId: number, revision: number, input: unknown, options:BudgetPlanWriteOptions = {}) {
   const user = await requireUser();

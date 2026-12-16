@@ -25,6 +25,7 @@ import type { AccountOption } from "@/lib/accounts";
 import type { AccountBudgetCatalogs } from "@/lib/budget-title-catalog";
 import { fillApprovedAmountsAction, generateDecisionAction, markAmendmentSeenAction, setApprovedAmountAction } from "@/app/intern/card/[id]/portal-actions";
 import { saveBudgetPlanAction } from "@/app/intern/card/[id]/budget-plan-actions";
+import { useBudgetPlanWarnings } from "@/components/antrag/BudgetPlanWarningDialog";
 import { moveCardAction } from "@/app/intern/board/actions";
 
 type Item = { id: number; annex: "A" | "B"; label: string; productName: string | null; productUrl: string | null; offers: { url: string; priceCents: number }[]; offerReason: string | null; requestedCents: number; approvedCents: number | null };
@@ -147,6 +148,7 @@ export function ApplicationReviewPanel(props: ReviewPanelProps) {
   const [startCorrection, setStartCorrection] = useState(false), [correcting, setCorrecting] = useState(false), [review, setReview] = useState(false);
   const [reason, setReason] = useState(""), [confirmation, setConfirmation] = useState(""), [changes, setChanges] = useState<Change[]>([]);
   const inFlight = useRef(false);
+  const warningGuard = useBudgetPlanWarnings(props.cardId);
   const flat = flatFrom(plan.allocations);
   useEffect(() => {
     if (dirty || saving || plan.revision < savedRevision) return;
@@ -308,7 +310,7 @@ export function ApplicationReviewPanel(props: ReviewPanelProps) {
 
       {planEditable && dirty && <div className="sticky bottom-3 z-10 flex flex-col gap-3 rounded-xl border border-brand-200 bg-surface p-3 shadow-md sm:flex-row sm:items-center sm:justify-between">
         <p className="text-sm text-secondary">Ungespeicherte Änderungen an der Einplanung.</p>
-        <div className="flex flex-wrap justify-end gap-2"><button type="button" className="btn-secondary" disabled={saving} onClick={discard}>Verwerfen</button><button type="button" className="btn-primary" disabled={saving} onClick={() => void save()}>{saving ? "Wird gespeichert …" : "Einplanung speichern"}</button></div>
+        <div className="flex flex-wrap justify-end gap-2"><button type="button" className="btn-secondary" disabled={saving} onClick={discard}>Verwerfen</button><button type="button" className="btn-primary" disabled={saving || warningGuard.checking} onClick={() => { if (items.some((item) => drafts[item.id]?.budgetTitle && !drafts[item.id]?.accountId)) { void save(); return; } void warningGuard.guard(payload(), true, () => void save()); }}>{warningGuard.checking ? "Wird geprüft …" : saving ? "Wird gespeichert …" : "Einplanung speichern"}</button></div>
       </div>}
       {plan.canPlan && props.locked && <div className="flex flex-wrap items-center justify-between gap-3">
         <p className="text-xs text-muted">Die Karte ist gesperrt. Konten und Titel lassen sich nur über einen begründeten Korrektureintrag ändern.</p>
@@ -354,7 +356,8 @@ export function ApplicationReviewPanel(props: ReviewPanelProps) {
       reason={reason} confirmation={confirmation} changes={changes} message={planMessage?.error ? planMessage.text : ""} accountName={accountName}
       onDraft={setDraft} onAccount={(itemId, accountId) => setDraft(itemId, { accountId, budgetTitle: "", davonId: null })} onToggleFlat={(index) => { setKeptFlat((list) => list.map((kept, i) => i === index ? !kept : kept)); setDirty(true); }}
       onReason={(value) => { setReason(value); setDirty(true); }} onConfirmation={setConfirmation}
-      onClose={closeCorrection} onPreview={previewCorrection} onBack={() => setReview(false)} onSave={() => void save({ reason, confirmation })} />}
+      onClose={closeCorrection} onPreview={previewCorrection} onBack={() => setReview(false)} onSave={() => void warningGuard.guard(payload(), true, () => void save({ reason, confirmation }))} />}
+    {warningGuard.dialog}
   </section>;
 }
 

@@ -16,6 +16,7 @@ export type ActivityType =
   | "attachment_purged"
   | "attachment_folder_created"
   | "attachment_organized"
+  | "receipt_items"
   | "archive"
   | "archive_failed";
 

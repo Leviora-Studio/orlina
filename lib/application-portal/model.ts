@@ -214,6 +214,9 @@ export function groupIban(iban: string): string {
   return iban.replace(/\s+/g, "").replace(/(.{4})/g, "$1 ").trim();
 }
 
+/** Fester Hinweis zu Resten: rot und fett vor dem verbindlichen Einreichen, im Antrags-PDF und in der Antragsannahme. */
+export const REMAINDER_NOTICE = "Übrig gebliebene Reste (z. B. nicht verbrauchte Waren oder Materialien) müssen dem StuRa zur Verfügung gestellt werden.";
+
 /** Platzhalter „[Anlage B]“ im Erklärungstext: Absatz erscheint nur mit Anlage-B-Positionen. */
 export function declarationParagraphs(text: string, hasReceipts: boolean): string[] {
   return text.split(/\n\s*\n/).map((paragraph) => paragraph.trim()).filter(Boolean)

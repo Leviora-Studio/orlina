@@ -18,7 +18,7 @@ export type CashbookConfig = {
     mapping: Record<string, string>;
     purposeTemplate: string;
 };
-export const defaultCashbookConfig: CashbookConfig = { speakerId: null, financeId: null, officeId: null, bookingNumbering:{prefix:"B",digits:4}, numbering: { prefix: "G", year: "", code: "", separator: "_", padding: 3 }, sourceBoardIds: [], templatePath: null, mapping: {}, purposeTemplate: "{{purpose}} {{number}} HT{{budgetTitle}}" };
+export const defaultCashbookConfig: CashbookConfig = { speakerId: null, financeId: null, officeId: null, bookingNumbering:{prefix:"B",digits:4}, numbering: { prefix: "G", year: "", code: "", separator: "_", padding: 3 }, sourceBoardIds: [], templatePath: null, mapping: {}, purposeTemplate: "{{purpose}} {{number}} / HT{{budgetTitle}}" };
 export type CashbookPayment = {
     cardId: number | null;
     business: boolean;

@@ -9,6 +9,7 @@ import { nextReceiptIndex, receiptFileName, saveAntragFile, deleteStoredFile } f
 import { doneSinceForStatus } from "@/lib/done-archive";
 import { isArchiveTriggerEnabled } from "@/lib/board-trigger-policy";
 import { cardFileFields, logFileEvent, PUBLIC_ACTOR, sha256OfStoredFile } from "@/lib/file-audit";
+import { itemCaption, replaceReceiptItemsTx, ReceiptItemError } from "@/lib/application-portal/receipt-items";
 
 export type UploadPurpose = "general" | "resubmission" | "receipt";
 export class PublicWorkflowError extends Error {}
@@ -43,7 +44,8 @@ async function lockedWorkflow(tx: Tx, cardId: number) {
   return { card, board, gates, inReceiptSource: !!status?.isReceiptTrigger };
 }
 
-export async function insertPublicAttachment(cardId: number, purpose: UploadPurpose, saved: { filename: string; relPath: string; mime: string; size: number; sha256?: string }) {
+/** `itemIds`: Antragsgegenstände einer Quittung (Pflicht bei Portal-Anträgen, nur für Quittungen). */
+export async function insertPublicAttachment(cardId: number, purpose: UploadPurpose, saved: { filename: string; relPath: string; mime: string; size: number; sha256?: string }, itemIds: number[] = []) {
   // Prüfsumme vor der Transaktion (normalerweise bereits beim Speichern berechnet).
   const sha256 = saved.sha256 ?? await sha256OfStoredFile(saved.relPath);
   return db.transaction(async (tx) => {
@@ -54,25 +56,29 @@ export async function insertPublicAttachment(cardId: number, purpose: UploadPurp
     if (existing.length >= MAX_PUBLIC_OTHER_FILES) throw new PublicWorkflowError("Maximale Anzahl an Dateien erreicht.");
     const filename = purpose === "receipt" ? receiptFileName(card.number, nextReceiptIndex(card.number, existing.map((a) => a.filename)), saved.filename) : saved.filename;
     const [inserted] = await tx.insert(attachments).values({ cardId, kind: "other", uploadPurpose: purpose, filename, path: saved.relPath, mime: saved.mime, size: saved.size, uploadedBy: null }).returning();
+    // Antragsgegenstände (Vorsortierung): nur bei Quittungen, Pflicht sobald der Antrag Positionen hat.
+    let chosen: { position: number; label: string }[] = [];
+    try { chosen = purpose === "receipt" ? await replaceReceiptItemsTx(tx, cardId, inserted.id, itemIds, true) : []; }
+    catch (error) { throw error instanceof ReceiptItemError ? new PublicWorkflowError(error.message) : error; }
     await tx.update(cards).set({ updatedAt: new Date() }).where(eq(cards.id, cardId));
     await logFileEvent(tx, { ...cardFileFields(inserted), action: "upload", actor: PUBLIC_ACTOR, boardId: card.boardId, sha256,
       details: { source: "public", purpose, ...(filename !== saved.filename ? { originalFilename: saved.filename } : {}) } });
-    return filename;
+    return chosen.length ? `${filename} (zu ${chosen.map(itemCaption).join(", ")})` : filename;
   });
 }
 
 /** File IO precedes the short transaction. Any failed DB association removes
  * exactly that new file; existing attachments are never touched. */
 type SavedPublicFile = { filename: string; relPath: string; mime: string; size: number; sha256?: string };
-export async function storePublicAttachment(cardId: number, purpose: UploadPurpose, file: File, dependencies: {
+export async function storePublicAttachment(cardId: number, purpose: UploadPurpose, file: File, itemIds: number[] = [], dependencies: {
   save: (cardId: number, file: File) => Promise<SavedPublicFile>;
-  insert: (cardId: number, purpose: UploadPurpose, saved: SavedPublicFile) => Promise<string>;
+  insert: (cardId: number, purpose: UploadPurpose, saved: SavedPublicFile, itemIds?: number[]) => Promise<string>;
   remove: (relPath: string) => Promise<void>;
 } = {
   save: saveAntragFile, insert: insertPublicAttachment, remove: deleteStoredFile,
 }) {
   const saved = await dependencies.save(cardId, file);
-  try { return await dependencies.insert(cardId, purpose, saved); }
+  try { return await dependencies.insert(cardId, purpose, saved, itemIds); }
   catch (error) { await dependencies.remove(saved.relPath); throw error; }
 }
 

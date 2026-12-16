@@ -21,7 +21,7 @@ import { DatePicker } from "@/components/DatePicker";
 import { FileInput } from "@/components/FileInput";
 import { centsToInput, formatCents, parseEuroToCents } from "@/lib/money";
 import {
-  MAX_ITEMS, STEPS, cheaperOffer, declarationParagraphs, groupIban, invoiceItems, offersRequired, receiptItems, stepIssues, totals, visibleSteps,
+  MAX_ITEMS, REMAINDER_NOTICE, STEPS, cheaperOffer, declarationParagraphs, groupIban, invoiceItems, offersRequired, receiptItems, stepIssues, totals, visibleSteps,
   type DraftData, type DraftItem, type StepKey,
 } from "@/lib/application-portal/model";
 import { replaceStudentCardAction, saveDraftAction, submitDraftAction } from "@/app/antrag/actions";
@@ -1169,6 +1169,8 @@ export function ApplicationWizard(props: WizardProps) {
                 </p>
               )}
             </div>
+
+            <p className="rounded-xl border border-danger-200 bg-danger-50 px-4 py-3 text-sm font-bold leading-relaxed text-danger-700">{REMAINDER_NOTICE}</p>
 
             {!ready && (
               <Callout tone="warning" role="alert" title="Noch nicht einreichbar">

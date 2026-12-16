@@ -10,7 +10,7 @@ import { FOOTER_LIFT_MM, PDF_COLORS, esc, escLines, htmlDocument, pngDataUrl, sa
 import { embedSignatureSlots } from "@/lib/pdf-render/signature-slots";
 import { PDF_TEMPLATE_FONT_FACES } from "@/lib/pdf-render/fonts.generated";
 import { formatCents } from "@/lib/money";
-import { groupIban } from "@/lib/application-portal/model";
+import { REMAINDER_NOTICE, groupIban } from "@/lib/application-portal/model";
 import { RECEIPT_TITLE_NOTICE } from "@/lib/application-portal/item-plan";
 import type { ReceiptBranding } from "@/lib/pdf";
 
@@ -65,6 +65,7 @@ const CSS = `
   .watermark{position:fixed;top:45%;left:0;right:0;text-align:center;font-size:72pt;font-weight:700;letter-spacing:-.02em;color:${PDF_COLORS.warning};opacity:.09;transform:rotate(-30deg);z-index:-1}
   .declaration p{margin-top:6pt;font-size:9pt;line-height:1.5}
   .declaration p:first-child{margin-top:0}
+  .remainder{margin-top:10pt;font-size:10pt;line-height:1.45;font-weight:700;color:${PDF_COLORS.danger};break-inside:avoid}
   .fingerprint{font-size:7pt;letter-spacing:.02em;font-variant-numeric:tabular-nums;color:${PDF_COLORS.secondary};word-break:break-all}
   .signature-block{margin-top:20pt;width:82mm}
   .signature-slot{height:54pt;margin-bottom:5pt}
@@ -148,6 +149,7 @@ export function applicationHtml(data: ApplicationPdfData): string {
     ${annexA}${annexB}
     <div class="section-title"><h2>Erklärung</h2></div>
     <div class="declaration">${data.declaration.map((paragraph) => paragraph.startsWith("**") ? `<p><strong>${escLines(paragraph.replace(/\*\*/g, ""))}</strong></p>` : `<p>${escLines(paragraph)}</p>`).join("")}</div>
+    <p class="remainder">${esc(REMAINDER_NOTICE)}</p>
     ${data.studentCard ? `<p class="small muted" style="margin-top:8pt">Studierendenausweis hochgeladen (${esc(data.studentCard.name)}), SHA-256 <span class="fingerprint">${esc(data.studentCard.sha256)}</span></p>` : ""}
     ${stamp}`;
   return htmlDocument({ title: "Finanzantrag", css: CSS, body });
@@ -195,6 +197,7 @@ export function decisionHtml(data: DecisionPdfData): string {
       : `<p>Hiermit müssen wir dir leider mitteilen, dass dein Antrag ${data.number ? `Nr. ${esc(data.number)} ` : ""}„${esc(data.title)}“ abgelehnt ist.</p>`}</div>
     ${data.applicantNote?.trim() ? `<div class="callout info" style="margin-top:12pt"><strong>Hinweis für dich</strong><div class="note">${esc(data.applicantNote)}</div></div>` : ""}
     ${approved ? `<div class="section-title"><h2>Gesamtübersicht</h2></div>${overviewTable(data.items, true, data.items.some((item) => item.budgetTitle))}
+      <p class="remainder">${esc(REMAINDER_NOTICE)}</p>
       ${b.length ? `<div class="callout info" style="margin-top:10pt"><strong>Wichtig für deine Quittungen</strong><div class="note">${esc(RECEIPT_TITLE_NOTICE)}</div></div>` : ""}
       ${a.length ? `<div class="page-break"></div><div class="section-title"><h2>Anlage A – Kauf auf Rechnung</h2></div>${annexTable(a, true)}` : ""}
       ${b.length ? `${a.length ? "" : `<div class="page-break"></div>`}<div class="section-title"><h2>Anlage B – Kauf auf Quittung</h2></div>${annexTable(b, true)}` : ""}
