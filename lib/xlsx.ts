@@ -94,11 +94,17 @@ function colsXml(columns: XlsxColumn[]): string {
 }
 
 type PasswordVerifier={hashValue:string;saltValue:string;spinCount:number};
-/** OOXML SHA-512 password verifier. The random export password is never persisted. */
-function passwordVerifier(password:Buffer):PasswordVerifier{
+/**
+ * OOXML SHA-512 password verifier. The random export password is never persisted.
+ * The 100,000 iterations yield to the event loop regularly so exports never stall other requests.
+ */
+async function passwordVerifier(password:Buffer):Promise<PasswordVerifier>{
   const salt=randomBytes(16),spinCount=100000,iterator=Buffer.alloc(4);
   let key=createHash("sha512").update(salt).update(password).digest();
-  for(let i=0;i<spinCount;i++){iterator.writeUInt32LE(i);key=createHash("sha512").update(key).update(iterator).digest();}
+  for(let i=0;i<spinCount;i++){
+    if(i>0&&i%5000===0)await new Promise<void>(resolve=>setImmediate(resolve));
+    iterator.writeUInt32LE(i);key=createHash("sha512").update(key).update(iterator).digest();
+  }
   return {hashValue:key.toString("base64"),saltValue:salt.toString("base64"),spinCount};
 }
 function sheetXml(sheet: XlsxSheet, verifier?:PasswordVerifier): string {
@@ -241,7 +247,7 @@ function zip(files: { name: string; data: Buffer }[]): Buffer {
   return Buffer.concat([...chunks, centralBuf, eocd]);
 }
 
-export function buildXlsx(sheets: XlsxSheet[]): Uint8Array {
+export async function buildXlsx(sheets: XlsxSheet[]): Promise<Uint8Array> {
   const files: { name: string; data: Buffer }[] = [];
   const add = (name: string, content: string) =>
     files.push({ name, data: Buffer.from(content, "utf8") });
@@ -251,8 +257,10 @@ export function buildXlsx(sheets: XlsxSheet[]): Uint8Array {
   const password=locked?Buffer.from(randomBytes(24).toString("base64url"),"utf16le"):null;
   let structure="";
   try{
-    sheets.forEach((sheet,index)=>add(`xl/worksheets/sheet${index+1}.xml`,sheetXml(sheet,sheet.protected&&password?passwordVerifier(password):undefined)));
-    if(password){const verifier=passwordVerifier(password);structure=`<workbookProtection lockStructure="1" workbookAlgorithmName="SHA-512" workbookHashValue="${verifier.hashValue}" workbookSaltValue="${verifier.saltValue}" workbookSpinCount="${verifier.spinCount}"/>`;}
+    // One verifier (same password and salt) protects every sheet and the workbook structure.
+    const verifier=password?await passwordVerifier(password):undefined;
+    sheets.forEach((sheet,index)=>add(`xl/worksheets/sheet${index+1}.xml`,sheetXml(sheet,sheet.protected?verifier:undefined)));
+    if(verifier){structure=`<workbookProtection lockStructure="1" workbookAlgorithmName="SHA-512" workbookHashValue="${verifier.hashValue}" workbookSaltValue="${verifier.saltValue}" workbookSpinCount="${verifier.spinCount}"/>`;}
   }finally{password?.fill(0);}
   add("xl/styles.xml", STYLES_XML.replace(/<xf([^/>]*)\/>/g, '<xf$1 applyAlignment="1"><alignment vertical="top" wrapText="1"/></xf>'));
 

@@ -10,7 +10,7 @@ import { SubmitButton } from "@/components/SubmitButton";
 import { FileInput } from "@/components/FileInput";
 import { UPLOAD_ROW } from "@/components/ui/action-row";
 import { AttachmentLink } from "@/components/pdf/AttachmentLink";
-import type { InventoryAttachment } from "@/lib/db/schema";
+import type { ClientInventoryAttachment } from "@/lib/inventory-attachment-kinds";
 import {
   deleteInventoryAttachmentConfirmedAction,
   uploadLoanContractAction,
@@ -31,7 +31,7 @@ export function LoanContractUpload({
 }: {
   canEdit?: boolean;
   loanId: number;
-  docs: InventoryAttachment[];
+  docs: ClientInventoryAttachment[];
   hasCert?: boolean;
 }) {
   const [state, action] = useActionState(

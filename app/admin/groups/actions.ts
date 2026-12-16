@@ -94,7 +94,7 @@ export async function addMemberAction(
   const [u] = await db
     .select({ id: users.id })
     .from(users)
-    .where(eq(users.id, userId))
+    .where(and(eq(users.id, userId), eq(users.isSystem, false)))
     .limit(1);
   if (!u) return;
   await db

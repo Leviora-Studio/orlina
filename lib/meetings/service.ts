@@ -11,7 +11,7 @@ import { canAccessBoard, canManageBoard, getBoardById } from "@/lib/authz";
 import { getInventoryBoardById, canManageInventoryBoard } from "@/lib/inventory";
 import { getVisibleFieldKeys } from "@/lib/board-fields";
 import { isCardAttachmentVisible } from "@/lib/card-attachment-visibility";
-import { absPath, deleteStoredFile, saveNamedBuffer, saveNamedFile, validateUpload } from "@/lib/attachments";
+import { absPath, deleteStoredFile, saveNamedBuffer, saveNamedFile, validateUploadContent } from "@/lib/attachments";
 import { canConfigureAreaSettings, lockAreaSettings, canManageMeeting, meetingAccessLevel, MeetingError, requireArea, requireMeeting, requireTopic, visibleTopics } from "./access";
 import {scheduleFinancialCard,finishFinancialMove,type FinancialMove} from "./finance-status";
 import { defaultTopicsInput, type DefaultTopic } from "./presets";
@@ -104,7 +104,7 @@ export async function saveAreaGrant(user: User, areaId: number, subject: "user" 
   await requireArea(user, areaId, "settings");
   if (!["user", "group"].includes(subject) || !["read", "write", "remove"].includes(level) || !Number.isSafeInteger(subjectId) || subjectId < 1) throw new MeetingError("Ungültige Freigabe.");
   const table = subject === "user" ? users : groups;
-  const [target] = await db.select({ id: table.id }).from(table).where(and(eq(table.id, subjectId),subject==="group"?sql`${groups.deletedAt} is null`:undefined));
+  const [target] = await db.select({ id: table.id }).from(table).where(and(eq(table.id, subjectId),subject==="group"?sql`${groups.deletedAt} is null`:eq(users.isSystem,false)));
   if (!target) throw new MeetingError("Person oder Gruppe nicht vorhanden.");
   const field = subject === "user" ? meetingAreaAccess.userId : meetingAreaAccess.groupId;
   await db.transaction(async tx => {
@@ -178,6 +178,8 @@ export async function saveTopic(user: User, id: number, raw: unknown, revision: 
   const oldParent=topic.parentId==null?null:(await requireTopic(user,topic.parentId)).topic;
   if((topic.confidential||oldParent?.confidential)&&!parsed.data.confidential&&!parent?.confidential&&!disclose)throw new MeetingError("Bitte die Freigabe der Inhalte und Unterlagen bestätigen.");
   if(parsed.data.parentId!=null&&parsed.data.state==="proposed")parsed.data.state="scheduled";
+  // Personal topics carry no agenda section: only the target meeting's writers place them (see transferTopic).
+  if(!meeting)parsed.data.section="public";
   let move:FinancialMove|undefined;
   await db.transaction(async tx => { if (meeting) await touchMeeting(tx, meeting.id, revision); if(meeting&&topic.isFinanceItem&&parsed.data.state==="scheduled"&&topic.state!=="scheduled"){if(topic.financeCardId==null)throw new MeetingError("Die Finanzantragskarte wurde gelöscht.");move=await scheduleFinancialCard(tx,user,topic.financeCardId,meeting,topic.parentId);} await tx.update(meetingTopics).set(parsed.data).where(eq(meetingTopics.id, id)); await syncPersonalCompletion(tx,topic.originTopicId); });
   await finishFinancialMove(move);
@@ -240,7 +242,7 @@ export async function transferTopic(user: User, id: number, targetMeetingId: num
       let newRoot=0;
       for(const [index,item] of prepared.entries()){
         const {id:_id,createdAt:_createdAt,...content}=item.topic;
-        const [created]=await tx.insert(meetingTopics).values({...content,meetingId:target.id,parentId:index===0?financeParent?.id??null:newRoot,state:"proposed",outcome:targetWriter?content.outcome:"",position:max.n+index,createdBy:item.topic.createdBy??user.id,originTopicId:item.topic.originTopicId??(meeting==null?item.topic.id:null),previousTopicId:index===0?predecessor:item.topic.id,transferred:false,hiddenAfterTransfer:false}).returning();
+        const [created]=await tx.insert(meetingTopics).values({...content,meetingId:target.id,parentId:index===0?financeParent?.id??null:newRoot,state:"proposed",section:targetWriter?content.section:"public",outcome:targetWriter?content.outcome:"",position:max.n+index,createdBy:item.topic.createdBy??user.id,originTopicId:item.topic.originTopicId??(meeting==null?item.topic.id:null),previousTopicId:index===0?predecessor:item.topic.id,transferred:false,hiddenAfterTransfer:false}).returning();
         if(index===0)newRoot=created.id;
         for(const file of item.files)await tx.insert(meetingDocuments).values({topicId:created.id,filename:file.filename,path:file.relPath,mime:file.mime,size:file.size,uploadedBy:user.id});
         for(const link of item.links)await tx.insert(meetingTopicCards).values({topicId:created.id,cardId:link.id});
@@ -328,7 +330,7 @@ const DOCUMENT_MIME = ["application/pdf", "image/png", "image/jpeg"];
 export async function addMeetingDocument(user: User, topicId: number, file: File, disclose: boolean) {
   await requireTopic(user, topicId, true);
   if (!disclose) throw new MeetingError("Bitte die Freigabe als Sitzungsunterlage bestätigen.");
-  const invalid = validateUpload(file, DOCUMENT_MIME);
+  const invalid = await validateUploadContent(file, DOCUMENT_MIME);
   if (invalid || !file.size) throw new MeetingError(invalid || "Bitte eine Datei auswählen.");
   const saved = await saveNamedFile(`meeting-topics/${topicId}`, file);
   try {

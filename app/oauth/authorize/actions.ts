@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Leviora Studio
 
 "use server";
-import { McpGrantError } from "@/lib/mcp-oauth";
+import { McpGrantError, oauthOrigin } from "@/lib/mcp-oauth";
 import { redirect } from "next/navigation";
 import { getCurrentUser } from "@/lib/auth";
 import {
@@ -26,6 +26,8 @@ export async function consentAction(
   if (form.get("decision") === "deny") {
     const url = new URL(request.redirect_uri);
     url.searchParams.set("error", "access_denied");
+    // RFC 9207: iss auch in Fehlerantworten (Discovery bewirbt den Parameter).
+    url.searchParams.set("iss", oauthOrigin());
     if (request.state !== undefined)
       url.searchParams.set("state", request.state);
     redirect(url.toString());

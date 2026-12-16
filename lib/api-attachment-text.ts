@@ -7,7 +7,7 @@ import { z } from "zod";
 import { resolveApiAttachment } from "@/lib/api-card-extras";
 import { apiError } from "@/lib/api";
 import { absPath } from "@/lib/attachments";
-import { extractPdfText, PdfTextError } from "@/lib/pdf-text";
+import { acquirePdfTextSlot, extractPdfText, PdfTextError } from "@/lib/pdf-text";
 import { MAX_UPLOAD_BYTES } from "@/lib/constants";
 import { rateLimit } from "@/lib/rate-limit";
 
@@ -33,20 +33,31 @@ export async function attachmentTextApi(
   if (!query.success) return apiError(400, "Ungültige Seitenauswahl.");
   if (!rateLimit(`pdf-text:${resolved.ctx.user.id}`, 30, 60_000))
     return apiError(429, "Zu viele PDF-Leseanfragen.");
-  let bytes: Buffer;
+  // Reserve the extraction slot before reading up to 25 MiB into memory, so
+  // excess requests are rejected without buffering the file first.
+  let release: () => void;
   try {
-    const path = absPath(resolved.attachment.path);
-    if ((await stat(path)).size > MAX_UPLOAD_BYTES)
-      return apiError(413, "PDF größer als 25 MiB.");
-    bytes = await readFile(path);
-  } catch {
-    return apiError(404, "Datei nicht gefunden.");
+    release = acquirePdfTextSlot(resolved.ctx.user.id);
+  } catch (error) {
+    return error instanceof PdfTextError
+      ? apiError(error.status, error.message)
+      : apiError(429, "PDF-Verarbeitung ausgelastet. Bitte später erneut versuchen.");
   }
   try {
+    let bytes: Buffer;
+    try {
+      const path = absPath(resolved.attachment.path);
+      if ((await stat(path)).size > MAX_UPLOAD_BYTES)
+        return apiError(413, "PDF größer als 25 MiB.");
+      bytes = await readFile(path);
+    } catch {
+      return apiError(404, "Datei nicht gefunden.");
+    }
     const result = await extractPdfText(
       bytes,
       query.data.startPage,
       query.data.pageLimit,
+      { slotHeld: true, transfer: true },
     );
     return NextResponse.json(
       {
@@ -65,5 +76,7 @@ export async function attachmentTextApi(
     return error instanceof PdfTextError
       ? apiError(error.status, error.message)
       : apiError(422, "PDF-Inhalt konnte nicht gelesen werden.");
+  } finally {
+    release();
   }
 }

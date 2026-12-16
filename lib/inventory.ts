@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Leviora Studio
 
+import { isDbId } from "@/lib/db-id";
 import { activeRows } from "@/lib/trash-visibility";
 import { and as trashAnd } from "drizzle-orm";
 import { isResourceOwner, additionalOwnedIds } from "@/lib/board-ownership";
@@ -116,7 +117,7 @@ export async function getAccessibleInventoryBoards(
 export async function getInventoryBoardById(
   boardId: number,
 ): Promise<InventoryBoard | undefined> {
-  if (!Number.isInteger(boardId)) return undefined;
+  if (!isDbId(boardId)) return undefined;
   const rows = await db
     .select()
     .from(inventoryBoards)

@@ -14,6 +14,7 @@ import {
 } from "@/lib/inventory-items";
 import { listDefects, listLoans } from "@/lib/inventory-loans";
 import { listInventoryAttachments } from "@/lib/inventory-attachments";
+import { toClientInventoryAttachment } from "@/lib/inventory-attachment-kinds";
 import { ItemDetail } from "@/components/inventory/ItemDetail";
 import { FileAuditList } from "@/components/FileAuditList";
 import { inventoryFileAuditView } from "@/lib/file-audit";
@@ -72,7 +73,9 @@ export default async function InventoryItemPage({
         // listLoans liefert keine öffentlichen Status-Tokens (auch nicht für Schreibende).
         loans={loans}
         defects={defects}
-        attachments={attachments}
+        // Nur die angezeigten Kaufbelege, ohne Speicherpfade (Ausweise und
+        // Vorgangsdateien stehen auf der Vorgangsseite).
+        attachments={{ receipt: attachments.receipt.map(toClientInventoryAttachment), loan_request: [], loan_contract: [], student_card: [], other: [] }}
         hasCert={!!user.certSubject}
       />
       <section className="card mx-auto mt-6 max-w-detail space-y-3 p-5">

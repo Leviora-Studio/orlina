@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Leviora Studio
 
 import { extraPaths, extraSchemas, cardSearchParameters, paginationSchema } from "@/lib/openapi-v1-extras";
-import { API_TOKEN_PREFIX } from "@/lib/api-token";
+import { API_RATE_LIMIT, API_TOKEN_PREFIX } from "@/lib/api-token";
 import { CARD_FIELD_KEYS } from "@/lib/constants";
 import { MAX_AMOUNT_CENTS } from "@/lib/money";
 
@@ -37,7 +37,32 @@ Tokens werden unter **Mein Konto → API-Tokens** (\`/intern/konto\`) erstellt. 
 
 **Rechtestufe (\`scope\`)**: \`write\` erlaubt lesende und schreibende Zugriffe, \`read\` nur \`GET\` (sonst \`403\`).
 
-**Board-Beschränkung**: Ein Token kann auf bestimmte Boards begrenzt werden. Die Beschränkung wirkt **zusätzlich** zur Live-Zugriffsprüfung des Nutzers und kann nur einschränken, nie erweitern. Nicht erlaubte Boards verhalten sich wie nicht vorhanden (\`404\`).`;
+**Board-Beschränkung**: Ein Token kann auf bestimmte Boards begrenzt werden. Die Beschränkung wirkt **zusätzlich** zur Live-Zugriffsprüfung des Nutzers und kann nur einschränken, nie erweitern. Nicht erlaubte Boards verhalten sich wie nicht vorhanden (\`404\`).
+
+**Anfragegrenzen**: höchstens ${API_RATE_LIMIT.perIp} Anfragen pro Minute je Client-IP (vor der Tokenprüfung) und ${API_RATE_LIMIT.perToken} pro Minute je Token. Darüber antwortet jeder Endpunkt mit \`429\` und \`Retry-After\` (Sekunden). Einzelne Endpunkte haben zusätzliche, engere Grenzen.`;
+
+/** 429 — Anfragegrenze überschritten (gilt für alle Operationen, siehe authApi). */
+const rateLimited = {
+  description: "Zu viele Anfragen (Grenze je Client-IP bzw. je Token oder eine engere Grenze des Endpunkts). `Retry-After` nennt die Wartezeit in Sekunden.",
+  headers: { "Retry-After": { description: "Wartezeit in Sekunden.", schema: { type: "integer", minimum: 1 } } },
+  content: {
+    "application/json": {
+      schema: { $ref: "#/components/schemas/ErrorResponse" },
+      example: { error: "Zu viele Anfragen. Bitte später erneut versuchen." },
+    },
+  },
+} as const;
+
+/** Ergänzt jede Operation ohne eigene 429-Antwort um die allgemeine Anfragegrenze. */
+function withRateLimitResponses<T extends { paths: object }>(spec: T): T {
+  for (const item of Object.values(spec.paths) as Record<string, unknown>[]) {
+    for (const operation of Object.values(item)) {
+      const responses = (operation as { responses?: Record<string, unknown> } | null)?.responses;
+      if (responses && !("429" in responses)) responses[429] = rateLimited;
+    }
+  }
+  return spec;
+}
 
 /** 401 — kein/ungültiger Token. */
 const unauthorized = {
@@ -142,6 +167,41 @@ const conflictLoanBoard = {
   },
 } as const;
 
+/** 409 beim Ändern: Leihvorgang-Board, dauerhaft gesperrte Karte, Antragsportal-Felder, gebuchte Karte. */
+const conflictCardUpdate = {
+  description:
+    "Konflikt: Leihvorgang-Board (Karten werden über das Inventar verwaltet, API nur lesend), die Karte ist dauerhaft gesperrt (nur `statusId`/`position` bleiben änderbar), die Felder eines Antragsportal-Antrags stammen aus dem Antrag selbst, oder eine Karte mit verbindlichen Kassenbuchbuchungen soll nach „Verfallen“, „Abgelehnt“ oder „Zurückgezogen“ verschoben werden.",
+  content: {
+    "application/json": {
+      schema: { $ref: "#/components/schemas/ErrorResponse" },
+      example: {
+        error:
+          "Leihvorgang-Board: Karten werden über das Inventar verwaltet (API nur lesend).",
+      },
+    },
+  },
+} as const;
+
+/** 409 beim Löschen: Leihvorgang-Board, dauerhaft gesperrte Karte oder Papierkorb-Konflikt. */
+const conflictCardDelete = {
+  description:
+    "Konflikt: Leihvorgang-Board (Karten werden über das Inventar verwaltet, API nur lesend), die Karte ist dauerhaft gesperrt und nicht löschbar, oder der Papierkorb lehnt das Verschieben mit einer Meldung ab.",
+  content: {
+    "application/json": {
+      schema: { $ref: "#/components/schemas/ErrorResponse" },
+      example: { error: "Diese Karte ist dauerhaft gesperrt." },
+    },
+  },
+} as const;
+
+const boardIdParam = {
+  name: "id",
+  in: "path",
+  required: true,
+  description: "Board-ID.",
+  schema: { type: "integer", format: "int32", minimum: 1 },
+} as const;
+
 const archivedParam = {
   name: "archived",
   in: "query",
@@ -179,7 +239,7 @@ const cardExample = {
 const { statusName: _nurInListenAntworten, ...cardWriteResponseExample } =
   cardExample;
 
-export const openApiV1Spec = {
+export const openApiV1Spec = withRateLimitResponses({
   openapi: "3.1.0",
   info: {
     title: "Orlina Internal API",
@@ -202,6 +262,8 @@ Die **öffentliche** API für native Apps ist getrennt dokumentiert unter \`/api
     { name: "Allgemein", description: "Token prüfen und Endpunkte entdecken." },
     { name: "Boards", description: "Zugängliche Boards, Spalten und Feldkonfiguration." },
     { name: "Karten", description: "Karten lesen, anlegen, ändern, verschieben und löschen." },
+    { name: "Kommentare", description: "Kommentare an Karten lesen, anlegen, bearbeiten und löschen." },
+    { name: "Anhänge", description: "Sichtbare Kartenanhänge auflisten, herunterladen, hochladen und als Text lesen." },
   ],
   // Gilt für ALLE Operationen; keine Ausnahme, jeder /api/v1-Endpunkt
   // authentifiziert über authApi().
@@ -331,6 +393,7 @@ Die **öffentliche** API für native Apps ist getrennt dokumentiert unter \`/api
         tags: ["Karten"],
         operationId: "createCard",
         summary: "Karte auf einem Board anlegen",
+        parameters: [boardIdParam],
         description:
           "Legt eine Karte an. Pflichtfeld ist `title`. Ohne `statusId` landet sie in der **ersten** Spalte, ohne `position` am Ende der Spalte. Ist die Board-Nummerierung aktiv, wird automatisch eine Antragsnummer vergeben.\n\n**Berechtigung:** Board-Schreibrecht **und** Token mit `scope=write`. Alle aktivierten Kartenfelder einschließlich `number`, `instructionDate` und `transferDate` dürfen geschrieben werden. Am Board deaktivierte Felder werden abgelehnt.",
         requestBody: {
@@ -398,6 +461,11 @@ Die **öffentliche** API für native Apps ist getrennt dokumentiert unter \`/api
           },
           400: badRequest,
           401: unauthorized,
+          404: {
+            ...notFoundBoard,
+            description:
+              "Der Filter `boardId` verweist auf ein Board, das nicht existiert, für den Nutzer nicht zugänglich ist oder vom Token ausgeschlossen wird.",
+          },
         },
       },
     },
@@ -482,7 +550,7 @@ Die **öffentliche** API für native Apps ist getrennt dokumentiert unter \`/api
           401: unauthorized,
           403: forbiddenWrite,
           404: notFoundCard,
-          409: conflictLoanBoard,
+          409: conflictCardUpdate,
           413: payloadTooLarge,
         },
       },
@@ -520,7 +588,8 @@ Die **öffentliche** API für native Apps ist getrennt dokumentiert unter \`/api
           401: unauthorized,
           403: forbiddenWrite,
           404: notFoundCard,
-          409: conflictLoanBoard,
+          409: conflictCardDelete,
+          413: payloadTooLarge,
         },
       },
     },
@@ -902,4 +971,4 @@ Der Token gilt nur im Rahmen der Rechte seines Nutzers. Die Anmeldung an dieser 
       },
     },
   },
-} as const;
+} as const);

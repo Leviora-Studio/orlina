@@ -42,7 +42,7 @@ import {
   PDF_MIME,
   type AttachmentKind,
 } from "@/lib/constants";
-import { deleteStoredFile, saveAntragFile, validateUpload } from "@/lib/attachments";
+import { deleteStoredFile, saveAntragFile, validateUploadContent } from "@/lib/attachments";
 import { sanitizeMultiLine, sanitizeSingleLine } from "@/lib/text";
 import { maybeArchive } from "@/lib/archive";
 import {
@@ -56,12 +56,15 @@ import { applyStatusTriggerAssignments } from "@/lib/trigger-assignments";
 import {
   CARD_ATTACHMENT_FIELD,
   isCardAttachmentVisible,
+  isUserManagedAttachment,
+  USER_UPLOAD_KINDS,
 } from "@/lib/card-attachment-visibility";
+import { isPortalApplicationPdf } from "@/lib/application-portal/review";
 import { doneSinceForStatus } from "@/lib/done-archive";
-import { syncLoanFromCard } from "@/lib/inventory-loans";
+import { loanCardMoveError, syncLoanFromCard } from "@/lib/inventory-loans";
 import { BudgetValidationError, guardBudgetCardUpdate, writeBudgetPositions, loadBudgetSnapshot } from "@/lib/card-budget-db";
 import { AMOUNT_KEYS, BUDGET_FIELDS } from "@/lib/card-budget";
-import { isPortalCard, lockedSubmissionKeys, PORTAL_SUBMISSION_LOCKED_MESSAGE, PORTAL_SUBMISSION_VALUE_KEYS } from "@/lib/application-portal/locked-fields";
+import { isPortalCard, lockedSubmissionKeys, PORTAL_FINANCE_REQUEST_MESSAGE, PORTAL_SUBMISSION_LOCKED_MESSAGE, PORTAL_SUBMISSION_VALUE_KEYS, PortalFinanceRequestError } from "@/lib/application-portal/locked-fields";
 
 export type State = { error?: string; success?: string };
 
@@ -407,28 +410,37 @@ export async function setCardStatusAction(
       );
     newPosition = (posRow?.m ?? -1) + 1;
   }
-  await db
-    .update(cards)
-    // Statuswechsel hebt die „Nachgereicht"-Markierung auf.
-    .set({
-      statusId,
-      updatedAt: new Date(),
-      ...(statusChanged
-        ? {
-            position: newPosition,
-            ...(card.lockedAt ? {} : { resubmittedAt: null }),
-            // Eine archivierte Karte wird durch den Statuswechsel wieder aktiv
-            // (sonst „Phantom"-Karte mit neuem Status, die ausgeblendet bleibt).
-            ...(card.lockedAt ? {} : { archivedAt: null }),
-            doneSince: doneSinceForStatus(
-              effectiveDoneStatusId(board),
-              statusId,
-              card.doneSince,
-            ),
-          }
-        : {}),
-    })
-    .where(eq(cards.id, card.id));
+  await db.transaction(async (tx) => {
+    // Leihboard: Erreicht die Karte die Ausleih-Spalte, muss der Bestand unter
+    // denselben Sperren wie bei Anfragen noch frei sein (keine Überbuchung).
+    if (statusChanged && board.inventoryBoardId != null) {
+      await tx.select({ id: cards.id }).from(cards).where(eq(cards.id, card.id)).for("update");
+      const loanError = await loanCardMoveError(tx, card.id, statusId);
+      if (loanError) throw new Error(loanError);
+    }
+    await tx
+      .update(cards)
+      // Statuswechsel hebt die „Nachgereicht"-Markierung auf.
+      .set({
+        statusId,
+        updatedAt: new Date(),
+        ...(statusChanged
+          ? {
+              position: newPosition,
+              ...(card.lockedAt ? {} : { resubmittedAt: null }),
+              // Eine archivierte Karte wird durch den Statuswechsel wieder aktiv
+              // (sonst „Phantom"-Karte mit neuem Status, die ausgeblendet bleibt).
+              ...(card.lockedAt ? {} : { archivedAt: null }),
+              doneSince: doneSinceForStatus(
+                effectiveDoneStatusId(board),
+                statusId,
+                card.doneSince,
+              ),
+            }
+          : {}),
+      })
+      .where(eq(cards.id, card.id));
+  });
   if (statusChanged) {
     const [old] = await db
       .select({ name: boardStatuses.name })
@@ -462,15 +474,18 @@ export async function uploadAttachmentAction(
   formData: FormData,
 ): Promise<State> {
   const { user, board, card } = await loadCard(cardId);
+  // Bescheid und frühere Fassungen entstehen ausschließlich im Antragsportal-Ablauf.
+  if (!(USER_UPLOAD_KINDS as readonly string[]).includes(kind)) return { error: "Dieser Dateibereich kann nicht hochgeladen werden." };
   const visible = await visibleFields(board.id);
   if (!visible.has(CARD_ATTACHMENT_FIELD[kind])) {
     return { error: "Dieses Feld ist auf dem Board nicht aktiviert." };
   }
+  if (kind === "finance_request" && await isPortalCard(card.id)) return { error: PORTAL_FINANCE_REQUEST_MESSAGE };
 
   const file = formData.get("file");
   if (!(file instanceof File)) return { error: "Keine Datei ausgewählt." };
   const allowed = kind === "student_card" ? AUSWEIS_MIME : PDF_MIME;
-  const err = validateUpload(file, allowed);
+  const err = await validateUploadContent(file, allowed);
   if (err) return { error: err };
 
   const saved = await saveAntragFile(card.id, file);
@@ -495,6 +510,8 @@ export async function uploadAttachmentAction(
         .from(cards)
         .where(trashAnd(activeRows.cards, eq(cards.id, card.id)))
         .for("update");
+      // Unter der Kartensperre erneut: Eine parallel eingegangene Portal-Fassung belegt den Slot selbst.
+      if (kind === "finance_request" && await isPortalCard(card.id, tx)) throw new PortalFinanceRequestError();
       let folderId: number | null = null;
       const replaced: Record<string, unknown>[] = [];
       if (kind !== "other") {
@@ -533,6 +550,7 @@ export async function uploadAttachmentAction(
   } catch (e) {
     // Transaktion gescheitert → frisch geschriebene Datei wieder entfernen.
     await deleteStoredFile(saved.relPath);
+    if (e instanceof PortalFinanceRequestError) return { error: PORTAL_FINANCE_REQUEST_MESSAGE };
     if ((e as { code?: string }).code === "23505") {
       return {
         error: "In diesen Slot wird gerade eine Datei hochgeladen. Bitte erneut versuchen.",
@@ -566,6 +584,9 @@ export async function deleteAttachmentAction(
   if (!att) return;
   const visible = await visibleFields(board.id);
   if (!isCardAttachmentVisible(att, visible)) return;
+  // Bescheid, frühere Fassungen und das gesiegelte Antrags-PDF entstehen und
+  // wechseln nur im Antragsportal-Ablauf; sie sind nicht löschbar.
+  if (!isUserManagedAttachment(att) || await isPortalApplicationPdf(att.id)) return;
   const hashes = await prehashStoredFiles([{ fileTable: "attachments", fileId: att.id, path: att.path }]);
   await db.transaction(async tx => { await stageAttachmentTrash(tx, card.id, att.id, user.id, { details: { source: "web" }, hashes }); });
   revalidatePath(`/intern/board/${board.id}/papierkorb`);

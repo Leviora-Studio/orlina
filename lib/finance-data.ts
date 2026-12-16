@@ -18,6 +18,8 @@ import { resolveSourceBoards } from "@/lib/finance";
 import { cashbookFinanceProjection } from "@/lib/cashbook/finance";
 import { accountFinanceProjection } from "@/lib/finance-account-data";
 import { budgetTitles } from "@/lib/card-budget";
+import { visibleFieldKeysLoader } from "@/lib/board-fields";
+import { maskHiddenFinanceCardFields } from "@/lib/card-field-projection";
 import { buildRows, effectivePlannedAmount, type ExpenseView } from "@/lib/finance-plan";
 export { buildRows, type ExpenseLeaf, type ExpenseRow, type ExpenseView } from "@/lib/finance-plan";
 
@@ -154,7 +156,15 @@ export async function loadFinanceData(fb: FinanceBoard): Promise<FinanceData> {
   const positions = positionCardIds.length ? await db.select().from(cardBudgetPositions).where(trashAnd(activeRows.cardBudgetPositions, inArray(cardBudgetPositions.cardId, positionCardIds))).orderBy(asc(cardBudgetPositions.position)) : [];
   const byCard = new Map<number, typeof positions>();
   for (const row of positions) { const rows = byCard.get(row.cardId) ?? []; rows.push(row); byCard.set(row.cardId, rows); }
-  const cardRows: AntragRow[] = sourceCards.map((c) => ({ ...c, budgetTitle: c.budgetMode === "positions" ? budgetTitles(byCard.get(c.id) ?? []) : c.budgetTitle })).filter((c) => !!c.budgetTitle);
+  // Finance data is shared deliberately, disabled descriptive card fields are not.
+  const fieldsOf = visibleFieldKeysLoader();
+  const cardRows: AntragRow[] = [];
+  for (const c of sourceCards) {
+    const budgetTitle = c.budgetMode === "positions" ? budgetTitles(byCard.get(c.id) ?? []) : c.budgetTitle;
+    if (!budgetTitle) continue;
+    const { id, number, title, applicant, decisionRef, instructionDate, transferDate, approvedAmount, actualAmount, accountId } = c;
+    cardRows.push(maskHiddenFinanceCardFields({ id, number, budgetTitle, title, applicant, decisionRef, instructionDate, transferDate, approvedAmount, actualAmount, accountId }, await fieldsOf(c.boardId)));
+  }
 
   const liveByTitle = new Map<string, number>();
   const actualByTitle = new Map<string, number>();

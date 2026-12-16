@@ -1,6 +1,7 @@
 # syntax=docker/dockerfile:1
 
-FROM node:22-bookworm-slim AS base
+# Basis-Image per Digest gepinnt (Tag als Lesehilfe); Dependabot schlägt Updates vor.
+FROM node:22-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070 AS base
 
 # ---- Dependencies (inkl. Build-Tools für native Module) ----
 FROM base AS deps
@@ -51,8 +52,11 @@ COPY --from=builder /app/.next/standalone ./
 COPY --from=builder /app/.next/static ./.next/static
 COPY --from=builder /app/drizzle ./drizzle
 
-# Upload-Verzeichnis (wird per Volume gemountet; DB liegt im Postgres-Container)
-RUN mkdir -p /app/uploads && chown -R nextjs:nodejs /app
+# App-Code bleibt root-eigen und für den Laufzeitnutzer nur lesbar. Beschreibbar
+# sind ausschließlich das Upload-Verzeichnis (Volume; DB liegt im
+# Postgres-Container) und der Next.js-Laufzeitcache.
+RUN mkdir -p /app/uploads /app/.next/cache \
+  && chown nextjs:nodejs /app/uploads /app/.next/cache
 
 USER nextjs
 EXPOSE 3000

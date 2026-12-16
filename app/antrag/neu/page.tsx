@@ -59,7 +59,7 @@ export default async function NewApplicationPage() {
               Lade zuerst deinen aktuellen Studierendenausweis hoch. Danach erhältst du deinen persönlichen Entwurfslink und füllst die Antragsdaten aus.
             </p>
           </div>
-          <StudentCardStartForm guard={await makeFormGuard()} />
+          <StudentCardStartForm guard={await makeFormGuard("application-draft")} />
         </section>
       </div>
     ) : <PortalStart available={false} />}

@@ -27,11 +27,48 @@ export class PdfTextError extends Error {
   }
 }
 
+const MAX_ACTIVE = 2;
+const MAX_ACTIVE_PER_USER = 1;
+type SlotState = typeof globalThis & {
+  __orlinaPdfTextActive?: number;
+  __orlinaPdfTextUsers?: Map<string, number>;
+};
+
+/**
+ * Reserve one of the two process-wide extraction slots (and the caller's single
+ * per-user slot) before any file is read into memory. Returns a release
+ * function; throws 429 when the process or the user is already busy.
+ */
+export function acquirePdfTextSlot(userKey?: string | number): () => void {
+  const state = globalThis as SlotState;
+  const users = (state.__orlinaPdfTextUsers ??= new Map());
+  const key = userKey == null ? null : String(userKey);
+  if ((state.__orlinaPdfTextActive ?? 0) >= MAX_ACTIVE || (key != null && (users.get(key) ?? 0) >= MAX_ACTIVE_PER_USER))
+    throw new PdfTextError(
+      "PDF-Verarbeitung ausgelastet. Bitte später erneut versuchen.",
+      429,
+    );
+  state.__orlinaPdfTextActive = (state.__orlinaPdfTextActive ?? 0) + 1;
+  if (key != null) users.set(key, (users.get(key) ?? 0) + 1);
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    state.__orlinaPdfTextActive = Math.max(0, (state.__orlinaPdfTextActive ?? 1) - 1);
+    if (key != null) {
+      const left = (users.get(key) ?? 1) - 1;
+      if (left > 0) users.set(key, left);
+      else users.delete(key);
+    }
+  };
+}
+
 /** Limit CPU time, concurrent extraction and worker memory for untrusted PDFs. */
 export async function extractPdfText(
   bytes: Uint8Array,
   startPage = 1,
   pageLimit = 10,
+  options: { slotHeld?: boolean; transfer?: boolean } = {},
 ): Promise<PdfTextResult> {
   if (
     !Number.isInteger(startPage) ||
@@ -43,21 +80,26 @@ export async function extractPdfText(
     throw new PdfTextError("Ungültige Seitenauswahl.", 400);
   if (bytes.length > MAX_UPLOAD_BYTES)
     throw new PdfTextError("PDF größer als 25 MiB.", 413);
-  const state = globalThis as typeof globalThis & {
-    __orlinaPdfTextActive?: number;
-  };
-  if ((state.__orlinaPdfTextActive ?? 0) >= 2)
-    throw new PdfTextError(
-      "PDF-Verarbeitung ausgelastet. Bitte später erneut versuchen.",
-      429,
-    );
-  state.__orlinaPdfTextActive = (state.__orlinaPdfTextActive ?? 0) + 1;
+  // Callers that read a file first reserve the slot beforehand (slotHeld).
+  const release = options.slotHeld ? () => {} : acquirePdfTextSlot();
   let worker: Worker | undefined;
   let timer: NodeJS.Timeout | undefined;
   try {
+    // Hand the bytes to the worker without a structured-clone copy. Only a
+    // buffer the caller explicitly gives up (transfer) and that the view fully
+    // covers is detached; otherwise one private copy is transferred instead
+    // (new Uint8Array copies; Buffer#slice would share pooled memory).
+    const owned =
+      options.transfer &&
+      bytes.buffer instanceof ArrayBuffer &&
+      bytes.byteOffset === 0 &&
+      bytes.byteLength === bytes.buffer.byteLength
+        ? bytes.buffer
+        : new Uint8Array(bytes).buffer;
     return await new Promise<PdfTextResult>((resolve, reject) => {
       worker = new Worker(join(process.cwd(), "scripts/pdf-text-worker.mjs"), {
-        workerData: { bytes, startPage, pageLimit },
+        workerData: { bytes: owned, startPage, pageLimit },
+        transferList: [owned],
         execArgv: [],
         env: {},
         stdout: true,
@@ -109,6 +151,6 @@ export async function extractPdfText(
   } finally {
     clearTimeout(timer);
     await worker?.terminate();
-    state.__orlinaPdfTextActive!--;
+    release();
   }
 }

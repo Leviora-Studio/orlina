@@ -10,7 +10,7 @@ import { Pencil, TriangleAlert } from "lucide-react";
 import { useState, type ReactNode } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import type { InventoryAttachment } from "@/lib/db/schema";
+import type { ClientInventoryAttachment } from "@/lib/inventory-attachment-kinds";
 import type { InventoryItemView } from "@/lib/inventory-items";
 import type { DefectView, InternalInventoryLoan } from "@/lib/inventory-loans";
 import {
@@ -90,7 +90,7 @@ export function ItemDetail({
   numberingEnabled: boolean;
   loans: InternalInventoryLoan[];
   defects: DefectView[];
-  attachments: Record<InventoryAttachmentKind, InventoryAttachment[]>;
+  attachments: Record<InventoryAttachmentKind, ClientInventoryAttachment[]>;
   hasCert: boolean;
 }) {
   const router = useRouter();

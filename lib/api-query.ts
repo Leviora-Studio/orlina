@@ -137,6 +137,7 @@ export async function queryApiCards(
     );
   if (options.mine)
     conditions.push(
+      fieldVisible("assignee"),
       sql`exists (select 1 from ${cardAssignees} where ${cardAssignees.cardId} = ${cards.id} and ${cardAssignees.userId} = ${ctx.user.id})`,
     );
   if (p.assigneeUserId)

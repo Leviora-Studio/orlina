@@ -16,6 +16,7 @@ import {
 import { canAccessBoard, canEditBoard, getBoardById } from "@/lib/authz";
 import { absPath, deleteStoredFile, saveAntragBuffer } from "@/lib/attachments";
 import { activeRows } from "@/lib/trash-visibility";
+import { getVisibleFieldKeys } from "@/lib/board-fields";
 import { documentHasSignatures } from "@/lib/pdf-incremental";
 import { getReceiptBranding } from "@/lib/receipt-branding";
 import { renderDecisionPdf } from "@/lib/application-portal/pdf";
@@ -45,8 +46,14 @@ async function decisionAttachment(cardId: number, reader: Reader = db) {
   return row ?? null;
 }
 
+/** Enthält das PDF bereits eine Signatur? Fehlerhafte PDFs gelten als nicht signiert. */
+export async function pdfBytesSigned(bytes: Uint8Array): Promise<boolean> {
+  try { return documentHasSignatures(await PDFDocument.load(bytes, { ignoreEncryption: true, updateMetadata: false })); }
+  catch { return false; }
+}
+
 async function pdfSigned(path: string): Promise<boolean> {
-  try { return documentHasSignatures(await PDFDocument.load(await readFile(absPath(path)), { ignoreEncryption: true, updateMetadata: false })); }
+  try { return await pdfBytesSigned(await readFile(absPath(path))); }
   catch { return false; }
 }
 
@@ -85,7 +92,7 @@ export async function loadReview(user: User, card: Omit<Card, "token">) {
   const linked: { id: number; number: string | null; title: string }[] = [];
   for (const row of linkedRows) {
     const linkedBoard = row.boardId === card.boardId ? true : await getBoardById(row.boardId).then((board) => !!board && canAccessBoard(user, board));
-    if (linkedBoard) linked.push({ id: row.id, number: row.number, title: row.title });
+    if (linkedBoard) linked.push({ id: row.id, number: (await getVisibleFieldKeys(row.boardId)).has("number") ? row.number : null, title: row.title });
   }
   return {
     version: { id: version.id, number: version.version, submittedAt: version.submittedAt, pdfState: version.pdfState, pdfSha256: version.pdfSha256 },
@@ -212,8 +219,12 @@ export async function generateDecision(user: User, cardId: number, decision: "ap
 
 export type LockGate = { blocking: string[]; unsigned: boolean };
 
-/** Voraussetzungen der Kartensperre für Portal-Anträge (aktueller Bescheid, fertiges PDF). */
-export async function portalLockGate(card: Pick<Card, "id" | "applicationDecision" | "decisionDataHash" | "applicantNote">, reader: Reader = db): Promise<LockGate | null> {
+/**
+ * Voraussetzungen der Kartensperre für Portal-Anträge (aktueller Bescheid, fertiges PDF).
+ * `checkSignature: false` liest keine Datei (für die erneute Prüfung unter Sperren; der
+ * Aufrufer stellt sicher, dass es derselbe, bereits außerhalb geprüfte Bescheid ist).
+ */
+export async function portalLockGate(card: Pick<Card, "id" | "applicationDecision" | "decisionDataHash" | "applicantNote">, reader: Reader = db, options: { checkSignature?: boolean } = {}): Promise<LockGate | null> {
   const version = await currentVersion(card.id, reader);
   if (!version) return null;
   const blocking: string[] = [];
@@ -221,7 +232,8 @@ export async function portalLockGate(card: Pick<Card, "id" | "applicationDecisio
   const decision = await decisionAttachment(card.id, reader);
   if (!decision) blocking.push("Bitte zuerst den Antragsbescheid erzeugen (Antrag annehmen oder ablehnen).");
   else if (await decisionStale(card, reader)) blocking.push("Der Antragsbescheid ist veraltet. Bitte neu erzeugen.");
-  return { blocking, unsigned: !!decision && !(await pdfSigned(decision.path)) };
+  const checkSignature = options.checkSignature ?? true;
+  return { blocking, unsigned: !!decision && checkSignature && !(await pdfSigned(decision.path)) };
 }
 
 /** Bei der Sperre: endgültige Prüfsumme des Bescheids festhalten (Prüffunktion). */

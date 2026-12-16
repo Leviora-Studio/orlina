@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Leviora Studio
-import { and, eq, notInArray, sql } from "drizzle-orm";
+import { and, eq, inArray, notInArray, sql } from "drizzle-orm";
 import { db } from "@/lib/db";
 import { boards, cards, cardActivity, cardMeetingLinks, meetingAreas, meetings, meetingTopics, meetingTopicCards, users, type User } from "@/lib/db/schema";
 import { canAccessBoard } from "@/lib/authz";
@@ -44,13 +44,16 @@ export async function linkCardMeeting(user:User,cardId:number,meetingId:number|n
     const [current]=await tx.select().from(cardMeetingLinks).where(eq(cardMeetingLinks.cardId,cardId)).for("update");
     if((current?.revision??-1)!==revision)throw new Error("Die Sitzungsverknüpfung wurde geändert. Bitte neu laden.");
     if(target){
-      const live=await requireMeeting(actor,target.id);
+      const live=await requireMeeting(actor,target.id),manage=canManageMeeting(actor,live);
       const [existing]=await tx.select().from(meetingTopics).where(and(activeRows.meetingTopics,eq(meetingTopics.meetingId,live.id),eq(meetingTopics.financeCardId,cardId),eq(meetingTopics.transferred,false)));
-      if(live.state==="closed"&&!existing)throw new Error("Diese Sitzung ist abgeschlossen. Für eine neue Einplanung muss ihre Verwaltung sie zuerst wieder öffnen.");
+      const [existingParent]=existing?.parentId==null?[]:await tx.select().from(meetingTopics).where(eq(meetingTopics.id,existing.parentId));
+      // A confidential finance TOP (own or inherited) is treated like a missing one for non-managers: never changed, never revealed.
+      const hidden=!manage&&!!existing&&(existing.confidential||!!existingParent?.confidential);
+      if(live.state==="closed"&&(!existing||hidden))throw new Error("Diese Sitzung ist abgeschlossen. Für eine neue Einplanung muss ihre Verwaltung sie zuerst wieder öffnen.");
       if(live.state!=="closed"){
-        await touchMeeting(tx,live.id);
         let [root]=await tx.select().from(meetingTopics).where(and(activeRows.meetingTopics,eq(meetingTopics.meetingId,live.id),eq(meetingTopics.isFinanceTopic,true),eq(meetingTopics.transferred,false)));
-        if(root?.confidential&&!canManageMeeting(actor,live))throw new Error("Der Finanzanträge-TOP ist für dich nicht zugänglich.");
+        if(hidden||root?.confidential&&!manage)throw new Error("Der Finanzanträge-TOP ist für dich nicht zugänglich.");
+        await touchMeeting(tx,live.id);
         const [max]=await tx.select({n:sql<number>`coalesce(max(${meetingTopics.position}),-1)+1`}).from(meetingTopics).where(and(activeRows.meetingTopics,eq(meetingTopics.meetingId,live.id)));
         if(!root)[root]=await tx.insert(meetingTopics).values({meetingId:live.id,title:"Finanzanträge",isFinanceTopic:true,kind:"decision",state:"scheduled",createdBy:actor.id,position:max.n}).returning();
         if(!["scheduled","treated"].includes(root.state))throw new Error("Der Finanzanträge-Haupt-TOP muss zunächst wieder eingeplant werden.");
@@ -62,7 +65,19 @@ export async function linkCardMeeting(user:User,cardId:number,meetingId:number|n
       }
       if(!card.lockedAt)await tx.update(cards).set({meeting:live.startsAt?berlinInputDate(live.startsAt).slice(0,10):null,updatedAt:new Date()}).where(eq(cards.id,cardId));
     }else if(!card.lockedAt)await tx.update(cards).set({meeting:null,updatedAt:new Date()}).where(eq(cards.id,cardId));
-    if(oldMeetingId&&oldMeetingId!==target?.id){const old=affected.find(m=>m.id===oldMeetingId);if(old&&old.state!=="closed"){await tx.update(meetingTopics).set({state:"withdrawn"}).where(and(activeRows.meetingTopics,eq(meetingTopics.meetingId,oldMeetingId),eq(meetingTopics.financeCardId,cardId),eq(meetingTopics.transferred,false),notInArray(meetingTopics.state,["treated","withdrawn"])));await touchMeeting(tx,oldMeetingId);}}
+    if(oldMeetingId&&oldMeetingId!==target?.id){
+      const old=affected.find(m=>m.id===oldMeetingId);
+      const open=and(activeRows.meetingTopics,eq(meetingTopics.meetingId,oldMeetingId),eq(meetingTopics.financeCardId,cardId),eq(meetingTopics.transferred,false),notInArray(meetingTopics.state,["treated","withdrawn"]));
+      const pending=old&&old.state!=="closed"?await tx.select().from(meetingTopics).where(open):[];
+      if(pending.length){
+        // Withdrawing changes another meeting's agenda: it needs current access to that meeting and to the (possibly confidential) TOPs.
+        const oldLive=await requireMeeting(actor,oldMeetingId).catch(()=>null);
+        const parentIds=[...new Set(pending.flatMap(t=>t.parentId==null?[]:[t.parentId]))];
+        const parents=parentIds.length?await tx.select().from(meetingTopics).where(inArray(meetingTopics.id,parentIds)):[];
+        if(!oldLive||!canManageMeeting(actor,oldLive)&&[...pending,...parents].some(t=>t.confidential))throw new Error("Die bisher verknüpfte Sitzung ist für dich nicht zugänglich. Bitte deren Verwaltung, den Antrag dort zu entfernen.");
+        await tx.update(meetingTopics).set({state:"withdrawn"}).where(open);await touchMeeting(tx,oldMeetingId);
+      }
+    }
     // scheduleFinancialCard may already have set the same link inside this transaction.
     const [latest]=await tx.select().from(cardMeetingLinks).where(eq(cardMeetingLinks.cardId,cardId));
     await tx.insert(cardMeetingLinks).values({cardId,meetingId,revision:(latest?.revision??-1)+1,updatedBy:user.id}).onConflictDoUpdate({target:cardMeetingLinks.cardId,set:{meetingId,revision:(latest?.revision??-1)+1,updatedBy:user.id}});

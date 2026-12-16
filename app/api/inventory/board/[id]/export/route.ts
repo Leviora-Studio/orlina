@@ -11,6 +11,8 @@ import {
   type InventoryItemView,
 } from "@/lib/inventory-items";
 import { conditionLabel } from "@/lib/inventory-condition";
+import { getVisibleInventoryFieldKeys } from "@/lib/inventory-fields";
+import { maskHiddenInventoryFields } from "@/lib/inventory-field-projection";
 import { contentDisposition } from "@/lib/attachments";
 import { buildCsv } from "@/lib/csv";
 
@@ -27,23 +29,47 @@ function availabilityText(it: InventoryItemView): string {
   return it.activeBorrower != null ? "entliehen" : "verfügbar";
 }
 
-const COMPARATORS: Record<
-  string,
-  (a: InventoryItemView, b: InventoryItemView) => number
-> = {
-  name: (a, b) => a.name.localeCompare(b.name, "de"),
-  number: (a, b) => (a.number ?? "").localeCompare(b.number ?? "", "de"),
-  category: (a, b) =>
-    (a.categoryNames[0] ?? "").localeCompare(b.categoryNames[0] ?? "", "de"),
-  location: (a, b) =>
-    (a.locationName ?? "").localeCompare(b.locationName ?? "", "de"),
-  price: (a, b) => (b.price ?? -1) - (a.price ?? -1), // teuerste zuerst
-  purchase_date: (a, b) =>
-    (a.purchaseDate ?? "").localeCompare(b.purchaseDate ?? ""),
-  condition: (a, b) => a.condition.localeCompare(b.condition),
+type Row = InventoryItemView & { availabilityText: string };
+
+/** Sortierungen; jede gehört zu einem Feld, das am Board aktiviert sein muss. */
+const COMPARATORS: Record<string, { field: string | null; cmp: (a: Row, b: Row) => number }> = {
+  name: { field: null, cmp: (a, b) => a.name.localeCompare(b.name, "de") },
+  number: { field: "number", cmp: (a, b) => (a.number ?? "").localeCompare(b.number ?? "", "de") },
+  category: {
+    field: "category",
+    cmp: (a, b) => (a.categoryNames[0] ?? "").localeCompare(b.categoryNames[0] ?? "", "de"),
+  },
+  location: {
+    field: "location",
+    cmp: (a, b) => (a.locationName ?? "").localeCompare(b.locationName ?? "", "de"),
+  },
+  price: { field: "price", cmp: (a, b) => (b.price ?? -1) - (a.price ?? -1) }, // teuerste zuerst
+  purchase_date: {
+    field: "purchase_date",
+    cmp: (a, b) => (a.purchaseDate ?? "").localeCompare(b.purchaseDate ?? ""),
+  },
+  condition: { field: "condition", cmp: (a, b) => a.condition.localeCompare(b.condition) },
 };
 
-/** CSV-Export der gesamten Inventarliste eines Boards (nach Sortierung). */
+/** Spalten des Exports: Bezeichnung immer, alles andere nur bei aktiviertem Feld. */
+const COLUMNS: { field: string | null; header: string; value: (it: Row) => string | null }[] = [
+  { field: "number", header: "Inventarnummer", value: (it) => it.number },
+  { field: "serial_number", header: "Seriennummer", value: (it) => it.serialNumber },
+  { field: null, header: "Bezeichnung", value: (it) => it.name },
+  { field: "category", header: "Kategorien", value: (it) => it.categoryNames.join(", ") },
+  { field: "location", header: "Standort", value: (it) => it.locationName },
+  { field: "condition", header: "Zustand", value: (it) => conditionLabel(it.condition) },
+  { field: "lendable", header: "Entleihbar", value: (it) => (it.lendable ? "ja" : "nein") },
+  { field: "availability", header: "Verfügbarkeit", value: (it) => it.availabilityText },
+  { field: "current_holder", header: "Aktuell bei", value: (it) => it.activeBorrower },
+  { field: "price", header: "Einzelpreis (EUR)", value: (it) => euro(it.price) },
+  { field: "purchase_date", header: "Kaufdatum", value: (it) => it.purchaseDate },
+  { field: "vendor", header: "Händler", value: (it) => it.vendor },
+  { field: "notes", header: "Notizen", value: (it) => it.notes },
+];
+
+/** CSV-Export der gesamten Inventarliste eines Boards (nach Sortierung).
+ * Ausgeblendete Felder werden weder exportiert noch zum Sortieren verwendet. */
 export async function GET(
   request: Request,
   { params }: { params: Promise<{ id: string }> },
@@ -58,40 +84,22 @@ export async function GET(
     return new Response("Forbidden", { status: 403 });
   }
 
-  const sort = new URL(request.url).searchParams.get("sort") ?? "name";
-  const cmp = COMPARATORS[sort] ?? COMPARATORS.name;
-  const items = (await listInventoryItems(boardId)).sort(cmp);
+  const visible = await getVisibleInventoryFieldKeys(board.id);
+  const isShown = (field: string | null) => field == null || visible.has(field);
+  const requested = new URL(request.url).searchParams.get("sort") ?? "name";
+  const sort =
+    Object.hasOwn(COMPARATORS, requested) && isShown(COMPARATORS[requested].field)
+      ? requested
+      : "name";
+  // Verfügbarkeit ist operativ und wird vor dem Maskieren abgeleitet; danach
+  // enthält jede Zeile nur noch Werte aktivierter Felder.
+  const items: Row[] = (await listInventoryItems(board.id))
+    .map((it) => maskHiddenInventoryFields({ ...it, availabilityText: availabilityText(it) }, visible))
+    .sort(COMPARATORS[sort].cmp);
 
-  const header = [
-    "Inventarnummer",
-    "Seriennummer",
-    "Bezeichnung",
-    "Kategorien",
-    "Standort",
-    "Zustand",
-    "Entleihbar",
-    "Verfügbarkeit",
-    "Aktuell bei",
-    "Einzelpreis (EUR)",
-    "Kaufdatum",
-    "Händler",
-    "Notizen",
-  ];
-  const rows = items.map((it) => [
-    it.number,
-    it.serialNumber,
-    it.name,
-    it.categoryNames.join(", "),
-    it.locationName,
-    conditionLabel(it.condition),
-    it.lendable ? "ja" : "nein",
-    availabilityText(it),
-    it.activeBorrower,
-    euro(it.price),
-    it.purchaseDate,
-    it.vendor,
-    it.notes,
-  ]);
+  const columns = COLUMNS.filter((c) => isShown(c.field));
+  const header = columns.map((c) => c.header);
+  const rows = items.map((it) => columns.map((c) => c.value(it)));
 
   // BOM + Semikolon → Excel (DE) öffnet Umlaute und Spalten korrekt.
   const csv = buildCsv([header, ...rows]);

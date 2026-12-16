@@ -28,7 +28,7 @@ import { isForeignKeyViolation } from "@/lib/db-errors";
 import { ARCHIVE_FOLDER_FIELD_KEYS, CARD_FIELD_KEYS, ATTACHMENT_FIELD_KEYS, LEGACY_FINANCE_FIELD_KEYS, DEFAULT_ARCHIVE_FOLDER_SEPARATOR, PDF_MIME } from "@/lib/constants";
 import { decryptSecret, encryptSecret } from "@/lib/crypto";
 import { testConnection } from "@/lib/nextcloud";
-import { isSafeExternalUrl } from "@/lib/url-guard";
+import { nextcloudConfigError, retainedNextcloudPassword } from "@/lib/nextcloud-config";
 import { deleteStoredFile, displayFileName, saveNamedBuffer, validateUpload } from "@/lib/attachments";
 import { isUsableInstructionTemplatePdf } from "@/lib/instruction-form";
 
@@ -399,9 +399,12 @@ export async function setDefaultAccountAction(
   _prev: State,
   formData: FormData,
 ): Promise<State> {
-  await requireBoardSettingsAccess(boardId);
+  const { board } = await requireBoardSettingsAccess(boardId);
+  // Application boards restrict the default to their allowed/fiscal-year accounts (saveBoardAccountsAction).
+  if (board.isApplicationBoard) return { error: "Das Standardkonto eines Antragsboards wird im Bereich „Konten“ festgelegt." };
   const raw = formData.get("accountId");
   const accountId = raw ? Number(raw) : null;
+  if (accountId != null && (!Number.isSafeInteger(accountId) || accountId < 1 || accountId > 2147483647)) return { error: "Konto nicht gefunden." };
   if (accountId != null) {
     const [acc] = await db
       .select({ id: accounts.id })
@@ -712,24 +715,21 @@ export async function setArchiveConfigAction(
   await requireBoardSettingsAccess(boardId);
   const enabled = formData.get("enabled") === "on";
   const ncUrl = String(formData.get("ncUrl") ?? "").trim() || null;
-  if (ncUrl && !isSafeExternalUrl(ncUrl)) {
-    return {
-      error:
-        "Nextcloud-URL muss eine öffentliche http(s)-Adresse sein (keine internen/privaten Hosts).",
-    };
-  }
   const ncUsername = String(formData.get("ncUsername") ?? "").trim() || null;
   const targetFolder = String(formData.get("targetFolder") ?? "").trim() || null;
   const newPassword = String(formData.get("ncPassword") ?? "");
+  const invalid = nextcloudConfigError({ ncUrl, ncUsername, targetFolder });
+  if (invalid) return { error: invalid };
 
   const [existing] = await db
     .select()
     .from(boardArchive)
     .where(eq(boardArchive.boardId, boardId))
     .limit(1);
-  const ncPasswordEnc = newPassword
-    ? encryptSecret(newPassword)
-    : (existing?.ncPasswordEnc ?? null);
+  // The stored password is write-only: it is never sent to a changed server/user.
+  const retained = retainedNextcloudPassword(existing, { ncUrl, ncUsername }, newPassword ? encryptSecret(newPassword) : null);
+  if ("error" in retained) return { error: retained.error };
+  const ncPasswordEnc = retained.passwordEnc;
 
   if (enabled && (!ncUrl || !ncUsername || !targetFolder || !ncPasswordEnc)) {
     return {
@@ -811,9 +811,10 @@ export async function testArchiveAction(
     { url: cfg.ncUrl, username: cfg.ncUsername, password },
     cfg.targetFolder,
   );
-  return res.ok
-    ? { success: "Verbindung OK — Zielordner erreichbar." }
-    : { error: `Verbindung fehlgeschlagen: ${res.error}` };
+  if (res.ok) return { success: "Verbindung OK — Zielordner erreichbar." };
+  // Remote responses are not echoed (no probing of foreign servers via this form).
+  console.error(`[board-archive] Connection test for board #${boardId} failed`);
+  return { error: "Verbindung fehlgeschlagen. Bitte URL, Zugangsdaten und Zielordner prüfen." };
 }
 
 export async function deleteBoardAction(

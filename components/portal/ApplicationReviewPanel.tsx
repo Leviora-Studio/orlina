@@ -19,7 +19,7 @@ import { BudgetTitleSelect } from "@/components/BudgetTitleSelect";
 import { AttachmentLink } from "@/components/pdf/AttachmentLink";
 import { ItemPlanCorrection, type Change, type FlatRow, type ItemDraft } from "@/components/portal/ItemPlanCorrection";
 import { centsToInput, formatCents, parseEuroToCents } from "@/lib/money";
-import { groupIban } from "@/lib/application-portal/model";
+import { groupIban, safeHttpUrl } from "@/lib/application-portal/model";
 import { RECEIPT_TITLE_NOTICE, plannedItemAmount } from "@/lib/application-portal/item-plan";
 import type { AccountOption } from "@/lib/accounts";
 import type { AccountBudgetCatalogs } from "@/lib/budget-title-catalog";
@@ -71,6 +71,12 @@ const date = (value: string) => new Date(value).toLocaleString("de-DE", { timeZo
 const summaryClass = "flex cursor-pointer list-none items-center gap-2 rounded-md text-sm font-semibold text-primary focus-visible:shadow-focus focus-visible:outline-none [&::-webkit-details-marker]:hidden";
 const day = (value: string) => value ? value.split("-").reverse().join(".") : "—";
 const chevron = <Icon icon={ChevronRight} className="shrink-0 text-muted transition-transform duration-fast group-open:rotate-90" />;
+
+/** Vom Antragsteller angegebener Link: nur http(s) wird klickbar, alles andere bleibt Text. */
+function ApplicantLink({ url }: { url: string }) {
+  const href = safeHttpUrl(url);
+  return href ? <a className="text-link underline" href={href} target="_blank" rel="noopener noreferrer">{url}</a> : <span>{url}</span>;
+}
 
 /** E-Mail sauber umbrechen: bevorzugt vor „@“ und nach „.“ statt mitten im Wort. */
 function EmailDisplay({ email }: { email: string }) {
@@ -321,8 +327,8 @@ export function ApplicationReviewPanel(props: ReviewPanelProps) {
       {(a.length > 0 || (b.length > 0 && props.payload.payee)) && <div className="grid gap-3 xl:grid-cols-2">
         {a.length > 0 && <details className="group rounded-xl border border-subtle p-4"><summary className={summaryClass}>{chevron}Anlage A – Produktlinks und Angebote ({a.length})</summary>
           <ol className="mt-3 space-y-3">{a.map((item) => <li key={item.id} className="space-y-1 text-sm"><p className="font-medium text-primary">{items.indexOf(item) + 1}. {item.label}{item.productName ? ` – ${item.productName}` : ""}</p>
-            {item.productUrl && <p className="break-all"><span className="text-muted">Produkt: </span><a className="text-link underline" href={item.productUrl} target="_blank" rel="noopener noreferrer">{item.productUrl}</a></p>}
-            {item.offers.map((offer, offerIndex) => <p key={offerIndex} className="break-all"><span className="text-muted">Vergleichsangebot {offerIndex + 1} ({formatCents(offer.priceCents)}): </span><a className="text-link underline" href={offer.url} target="_blank" rel="noopener noreferrer">{offer.url}</a></p>)}
+            {item.productUrl && <p className="break-all"><span className="text-muted">Produkt: </span><ApplicantLink url={item.productUrl} /></p>}
+            {item.offers.map((offer, offerIndex) => <p key={offerIndex} className="break-all"><span className="text-muted">Vergleichsangebot {offerIndex + 1} ({formatCents(offer.priceCents)}): </span><ApplicantLink url={offer.url} /></p>)}
             {item.offerReason && <p className="break-words"><span className="text-muted">Begründung: </span>{item.offerReason}</p>}</li>)}</ol></details>}
         {b.length > 0 && props.payload.payee && <details className="group rounded-xl border border-subtle p-4"><summary className={summaryClass}>{chevron}Anlage B – Zahlungsempfänger</summary>
           <dl className="mt-3 grid gap-2 text-sm sm:grid-cols-2"><div><dt className="text-xs font-medium text-muted">Kontoinhaber</dt><dd className="break-words">{props.payload.payee.holder}</dd></div><div><dt className="text-xs font-medium text-muted">IBAN</dt><dd className="break-all font-mono">{groupIban(props.payload.payee.iban)}</dd></div><div><dt className="text-xs font-medium text-muted">Bank</dt><dd className="break-words">{props.payload.payee.bank}</dd></div><div className="sm:col-span-2"><dt className="text-xs font-medium text-muted">Begründung</dt><dd className="whitespace-pre-wrap break-words">{props.payload.payee.reason}</dd></div></dl></details>}

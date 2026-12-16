@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Leviora Studio
 
-import { asc, eq } from "drizzle-orm";
+import { and, asc, eq } from "drizzle-orm";
 import { requireAdmin } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { activeRows } from "@/lib/trash-visibility";
@@ -14,7 +14,7 @@ import { revokeArchiveAction } from "@/app/admin/jahre/actions";
 export default async function AdminArchiveAccessPage() {
   await requireAdmin();
   const grants = await archiveGrants();
-  const people = await db.select({ id: users.id, name: users.name, username: users.username }).from(users).where(eq(users.isActive, true)).orderBy(asc(users.username));
+  const people = await db.select({ id: users.id, name: users.name, username: users.username }).from(users).where(and(eq(users.isActive, true), eq(users.isSystem, false))).orderBy(asc(users.username));
   const groupRows = await db.select({ id: groups.id, name: groups.name }).from(groups).where(activeRows.groups).orderBy(asc(groups.name));
   return (
     <div className="space-y-6">

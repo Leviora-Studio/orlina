@@ -90,6 +90,12 @@ export async function provisionUser(claims: Claims): Promise<Result> {
         .limit(1);
     }
     if (!user) return { ok: false, error: "provision_failed" };
+    // Das Rennen kann auch eine ANDERE Identität mit demselben
+    // preferred_username gewonnen haben: nie deren Konto übernehmen oder
+    // deren Profil überschreiben (gleiche Regel wie Schritt 2).
+    if (user.isSystem || user.sub !== sub) {
+      return { ok: false, error: "username_conflict" };
+    }
   }
 
   // App-seitiger Kill-Switch

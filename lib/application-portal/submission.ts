@@ -21,8 +21,8 @@ import { stageAttachmentTrash } from "@/lib/attachment-trash";
 import { cardFileFields, knownFileSha, logFileEvent, prehashStoredFiles, PUBLIC_ACTOR } from "@/lib/file-audit";
 import { applyTriggerAssignments } from "@/lib/trigger-assignments";
 import { amendmentStatusIds, applicationRoleIssues, loadRoleStatuses } from "@/lib/application-board-roles";
-import { DraftError, deleteDraft, requireDraft } from "@/lib/application-portal/drafts";
-import { MAX_VERSIONS, blockingIssues, declarationParagraphs, normalizeDraft, sanitizeDraftForSubmission, totals, type DraftData } from "@/lib/application-portal/model";
+import { DraftError, deleteDraft, draftLocations, requireDraft } from "@/lib/application-portal/drafts";
+import { MAX_VERSIONS, blockingIssues, declarationParagraphs, normalizeDraft, offersRequired, sanitizeDraftForSubmission, totals, type DraftData } from "@/lib/application-portal/model";
 import { getApplicationSettings, listPortalLocations, type PortalLocation } from "@/lib/application-portal/settings";
 import { processApplicationPdf } from "@/lib/application-portal/jobs";
 import { renderApplicationPdf } from "@/lib/application-portal/pdf";
@@ -31,7 +31,7 @@ import { publicBaseUrl } from "@/lib/public-api";
 import { currentVersion, versionItems } from "@/lib/application-portal/versions";
 import { carryOverAllocations } from "@/lib/application-portal/item-plan";
 import { carryOverReceiptItemsTx } from "@/lib/application-portal/receipt-items";
-import { withdrawCardTx } from "@/lib/application-portal/withdrawal";
+import { assertWithdrawalAllowedTx, withdrawCardTx } from "@/lib/application-portal/withdrawal";
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 export class SubmissionError extends Error {}
@@ -54,13 +54,7 @@ export type DraftState = {
 export async function draftState(token: string): Promise<DraftState> {
   const draft = await requireDraft(token);
   const data = normalizeDraft(draft.data);
-  let locations = await listPortalLocations();
-  // Eine neue Fassung bleibt beim Gremium (Board) des Antrags: Nur dessen Standorte sind
-  // wählbar, sonst trüge das gesiegelte PDF Standort und Briefkopf eines fremden Gremiums.
-  if (draft.mode === "amendment" && draft.sourceCardId != null) {
-    const [source] = await db.select({ boardId: cards.boardId }).from(cards).where(eq(cards.id, draft.sourceCardId));
-    locations = source ? locations.filter((row) => row.boardId === source.boardId) : [];
-  }
+  const locations = await draftLocations(draft);
   const location = locations.find((row) => row.id === draft.locationId) ?? null;
   const issues = blockingIssues(data, { hasStudentCard: !!draft.studentCardPath, locationValid: !!location, thresholdCents: location?.thresholdCents ?? 3000 });
   return { draft, data, location, locations, issues, hash: draftDataHash(data, draft.locationId, draft.studentCardSha256) };
@@ -75,7 +69,7 @@ export async function previewDraftPdf(token: string): Promise<Uint8Array> {
   return renderApplicationPdf({
     preview: true, number: null, version: 1, submittedAt: null, locationName: state.location?.name ?? "",
     applicant: data.applicant, event: { ...data.event, participants: data.event.participants ?? 0 },
-    items: pdfItems(data), payee: hasReceipts ? data.payee : null,
+    items: pdfItems(data, state.location?.thresholdCents ?? 3000), payee: hasReceipts ? data.payee : null,
     declaration: declarationParagraphs(settings.declarationText, hasReceipts), declarationVersion: settings.declarationVersion,
     studentCard: state.draft.studentCardName && state.draft.studentCardSha256 ? { name: state.draft.studentCardName, sha256: state.draft.studentCardSha256 } : null,
     sealFingerprint: null, verifyUrl: `${publicBaseUrl()}/antragssiegel`, supersedes: null,
@@ -83,13 +77,21 @@ export async function previewDraftPdf(token: string): Promise<Uint8Array> {
   });
 }
 
-function pdfItems(data: DraftData) {
-  return data.items.map((item, position) => ({
-    position, annex: item.invoice ? "A" as const : "B" as const, label: item.label.trim(), productName: item.invoice && item.productName.trim() ? item.productName.trim() : null,
-    requestedCents: item.amountCents ?? 0, productUrl: item.invoice ? item.productUrl : null,
-    offers: item.invoice ? item.offers.filter((offer) => offer.url && offer.priceCents != null).map((offer) => ({ url: offer.url, priceCents: offer.priceCents! })) : [],
-    offerReason: item.invoice && item.offerReason.trim() ? item.offerReason.trim() : null,
-  }));
+/**
+ * Positionen für PDF und Fassung. Vergleichsangebote und deren Begründung zählen nur, wo
+ * sie verlangt (und damit geprüft und im Assistenten sichtbar) sind; unterhalb der
+ * Schwelle liegengebliebene Angaben werden nicht übernommen.
+ */
+function pdfItems(data: DraftData, thresholdCents: number) {
+  return data.items.map((item, position) => {
+    const withOffers = offersRequired(item, thresholdCents);
+    return {
+      position, annex: item.invoice ? "A" as const : "B" as const, label: item.label.trim(), productName: item.invoice && item.productName.trim() ? item.productName.trim() : null,
+      requestedCents: item.amountCents ?? 0, productUrl: item.invoice ? item.productUrl : null,
+      offers: withOffers ? item.offers.slice(0, 2).filter((offer) => offer.url && offer.priceCents != null).map((offer) => ({ url: offer.url, priceCents: offer.priceCents! })) : [],
+      offerReason: withOffers && item.offerReason.trim() ? item.offerReason.trim() : null,
+    };
+  });
 }
 
 function payloadFor(data: DraftData, location: PortalLocation, draft: ApplicationDraft) {
@@ -108,7 +110,7 @@ async function insertVersionTx(tx: Tx, cardId: number, version: number, data: Dr
     cardId, version, payload: payloadFor(data, location, draft), declarationText: settings.declarationText, declarationVersion: settings.declarationVersion,
     clientHash: draft.clientHash, dataHash: hash,
   }).returning({ id: applicationVersions.id });
-  const items = pdfItems(data);
+  const items = pdfItems(data, location.thresholdCents);
   await tx.insert(applicationItems).values(items.map((item) => ({ cardId, versionId: row.id, position: item.position, annex: item.annex, label: item.label, productName: item.productName, requestedCents: item.requestedCents, productUrl: item.productUrl, offers: item.offers, offerReason: item.offerReason })));
   await tx.insert(applicationPdfJobs).values({ versionId: row.id, cardId });
   return row.id;
@@ -147,7 +149,7 @@ async function createCardTx(tx: Tx, cardId: number, token: string, data: DraftDa
   await tx.insert(cardActivity).values({ cardId, userId: null, type: "created", detail });
   const number = await assignCardNumberTx(tx, routing.board.id, cardId);
   if (prepared.studentCard) {
-    const [file] = await tx.insert(attachments).values({ cardId, kind: "student_card", filename: slotFileName("student_card", prepared.studentCard.filename, number), path: prepared.studentCard.relPath, mime: prepared.studentCard.mime, size: prepared.studentCard.size }).returning();
+    const [file] = await tx.insert(attachments).values({ cardId, kind: "student_card", filename: slotFileName("student_card", prepared.studentCard.filename, number, prepared.studentCard.mime), path: prepared.studentCard.relPath, mime: prepared.studentCard.mime, size: prepared.studentCard.size }).returning();
     await logFileEvent(tx, { ...cardFileFields(file), action: "upload", actor: PUBLIC_ACTOR, boardId: routing.board.id, sha256: prepared.studentCard.sha256, details: { source: "portal", originalFilename: prepared.studentCard.filename } });
   }
   const versionId = await insertVersionTx(tx, cardId, 1, data, location, draft, settings, hash);
@@ -171,7 +173,12 @@ export async function submitDraft(token: string, input: SubmitInput): Promise<{ 
   const data = sanitizeDraftForSubmission(state.data);
   if (!input.accepted) throw new SubmissionError("Bitte bestätige die Richtigkeit deiner Angaben.");
   if (draft.revision !== input.revision || state.hash !== input.dataHash) throw new SubmissionError("Deine Angaben haben sich seit der Prüfung geändert. Bitte prüfe den Antrag erneut.");
-  if (state.issues.length || !location || !data.event.title || !data.applicant.name) throw new SubmissionError("Bitte zuerst alle Angaben vervollständigen.");
+  if (state.issues.length || !location) throw new SubmissionError("Bitte zuerst alle Angaben vervollständigen.");
+  // Die Bereinigung entfernt unsichtbare Zeichen und Steuerzeichen; erst der bereinigte
+  // Stand wird gespeichert und muss daher selbst vollständig sein (keine leeren
+  // Pflichtangaben, keine nur durch unsichtbare Zeichen verschiedenen Links).
+  if (blockingIssues(data, { hasStudentCard: !!draft.studentCardPath, locationValid: true, thresholdCents: location.thresholdCents }).length)
+    throw new SubmissionError("Einige Angaben sind nach dem Entfernen unsichtbarer Zeichen leer oder ungültig. Bitte prüfe deine Eingaben.");
   const settings = await getApplicationSettings();
   if (settings.declarationVersion !== input.declarationVersion) throw new SubmissionError("Der Erklärungstext wurde inzwischen aktualisiert. Bitte lies ihn erneut und bestätige ihn.");
   const result = draft.mode === "amendment" ? await submitAmendment(draft, data, location, settings, state.hash) : await submitNew(draft, data, location, settings, state.hash);
@@ -199,6 +206,9 @@ async function submitNew(draft: ApplicationDraft, data: DraftData, location: Por
             if (!old) throw new SubmissionError("Der ursprüngliche Antrag ist nicht mehr verfügbar.");
             if (old.lockedAt) throw new SubmissionError("Dein ursprünglicher Antrag wurde inzwischen entschieden und kann nicht mehr zurückgezogen werden. Bitte wende dich an das Gremium. Dein Entwurf bleibt erhalten.");
             if (old.withdrawnAt) throw new SubmissionError("Dein ursprünglicher Antrag wurde bereits zurückgezogen. Dein Entwurf bleibt erhalten.");
+            // Dieselbe verbindliche Prüfung wie beim Rückzug über den Status-Link (Boardtyp,
+            // Pflichtspalten, Jahressperre), unter Sperre des alten Boards.
+            await assertWithdrawalAllowedTx(tx, old);
             replaced = old;
           }
           const routing = await lockedRoutingTx(tx, location);
@@ -263,7 +273,7 @@ async function submitAmendment(draft: ApplicationDraft, data: DraftData, locatio
       if (prepared.studentCard) {
         const before = existingCard ? { fileId: existingCard.id, filename: existingCard.filename, size: existingCard.size, mime: existingCard.mime, sha256: existingSha } : null;
         const trashEntryId = existingCard ? await stageAttachmentTrash(tx, cardId, existingCard.id, null, { audit: false }) : null;
-        const [file] = await tx.insert(attachments).values({ cardId, kind: "student_card", filename: slotFileName("student_card", prepared.studentCard.filename, card.number), path: prepared.studentCard.relPath, mime: prepared.studentCard.mime, size: prepared.studentCard.size }).returning();
+        const [file] = await tx.insert(attachments).values({ cardId, kind: "student_card", filename: slotFileName("student_card", prepared.studentCard.filename, card.number, prepared.studentCard.mime), path: prepared.studentCard.relPath, mime: prepared.studentCard.mime, size: prepared.studentCard.size }).returning();
         await logFileEvent(tx, { ...cardFileFields(file), action: before ? "replace" : "upload", actor: PUBLIC_ACTOR, boardId: card.boardId, sha256: prepared.studentCard.sha256,
           details: { source: "portal", originalFilename: prepared.studentCard.filename, ...(before ? { before: { ...before, trashEntryId } } : {}) } });
       }
@@ -281,6 +291,7 @@ async function submitAmendment(draft: ApplicationDraft, data: DraftData, locatio
 /** Darf für diese Karte eine neue Fassung eingereicht werden? */
 export async function amendmentGateTx(tx: Pick<typeof db, "select">, card: Pick<Card, "id" | "boardId" | "statusId" | "lockedAt" | "withdrawnAt" | "deletedAt">, board: Board | undefined): Promise<{ allowed: true } | { allowed: false; reason: string }> {
   if (!board || !board.isApplicationBoard) return { allowed: false, reason: "Für diesen Antrag ist keine Änderung möglich." };
+  if (board.closedAt) return { allowed: false, reason: "Änderungen sind nicht mehr möglich, weil das Haushaltsjahr abgeschlossen ist." };
   if (card.lockedAt) return { allowed: false, reason: "Über deinen Antrag wurde bereits entschieden. Änderungen sind nicht mehr möglich." };
   if (card.withdrawnAt) return { allowed: false, reason: "Dein Antrag wurde zurückgezogen." };
   const statuses = await loadRoleStatuses(board.id, tx);

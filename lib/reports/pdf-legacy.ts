@@ -82,6 +82,8 @@ export class LegacyReportPdf {
     for(const page of await this.doc.copyPages(source,source.getPageIndices()))this.doc.addPage(page);
   }
   async image(bytes: Uint8Array, mime: string, title: string) {
+    this.importedBytes+=bytes.length;
+    if(this.importedBytes>300*1024*1024)throw new Error("Die Unterlagen überschreiten 300 MB. Bitte einen kleineren Zeitraum auswählen.");
     this.bookmark(title,2);const image=mime==="image/png"?await this.doc.embedPng(bytes):await this.doc.embedJpg(bytes); const p=this.page(title);const scale=Math.min(INNER/image.width,650/image.height);const box={x:(595-image.width*scale)/2,y:100+(650-image.height*scale)/2,width:image.width*scale,height:image.height*scale};p.drawImage(image,box);p.drawRectangle({...box,borderColor:hairline,borderWidth:.5});
   }
   chart(title:string, subtitle:string, rows:{label:string;value:number;display:string}[], marker?:number) {

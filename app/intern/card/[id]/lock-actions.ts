@@ -9,7 +9,7 @@ import { db } from "@/lib/db";
 import { attachments, boards, cards, cardActivity } from "@/lib/db/schema";
 import { requireUser } from "@/lib/auth";
 import { canEditBoard } from "@/lib/authz";
-import { deleteStoredFile, nextReceiptIndex, receiptFileName, saveAntragFile, validateUpload } from "@/lib/attachments";
+import { deleteStoredFile, nextReceiptIndex, receiptFileName, saveAntragFile, validateUploadContent } from "@/lib/attachments";
 import { lockApplicationCard, LockGateError } from "@/lib/card-lock";
 import { PDF_MIME } from "@/lib/constants";
 import { cardFileFields, logFileEvent, userActor } from "@/lib/file-audit";
@@ -38,7 +38,7 @@ export async function uploadReceiptAction(cardId: number, _prev: {
     const file = data.get("file");
     if (!(file instanceof File))
         return { error: "Bitte eine Quittung auswählen." };
-    const error = validateUpload(file, PDF_MIME);
+    const error = await validateUploadContent(file, PDF_MIME);
     if (error)
         return { error };
     const saved = await saveAntragFile(card.id, file);
@@ -48,7 +48,7 @@ export async function uploadReceiptAction(cardId: number, _prev: {
             if (!fresh)
                 throw new Error("Karte nicht verfügbar.");
             const existing = await tx.select({ filename: attachments.filename }).from(attachments).where(trashAnd(activeRows.attachments, eq(attachments.cardId, card.id)));
-            const filename = receiptFileName(fresh.number, nextReceiptIndex(fresh.number, existing.map(a => a.filename)), saved.filename);
+            const filename = receiptFileName(fresh.number, nextReceiptIndex(fresh.number, existing.map(a => a.filename)), saved.filename, saved.mime);
             const [inserted] = await tx.insert(attachments).values({ cardId: card.id, kind: "other", uploadPurpose: "receipt", filename, path: saved.relPath, mime: saved.mime, size: saved.size, uploadedBy: user.id }).returning();
             await tx.insert(cardActivity).values({ cardId: card.id, userId: user.id, type: "attachment_added", detail: `Quittung intern hinzugefügt: ${describeCardFile(inserted)}` });
             await logFileEvent(tx, { ...cardFileFields(inserted), action: "upload", actor: userActor(user.id), boardId: board.id, sha256: saved.sha256, details: { source: "web", originalFilename: saved.filename, lockedCard: fresh.lockedAt != null } });

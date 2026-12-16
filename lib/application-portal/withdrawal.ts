@@ -6,7 +6,7 @@
 // Finanz-Unter-TOPs offener Sitzungen werden dabei auf „Zurückgezogen“ gesetzt.
 import { and, eq, inArray, ne, notInArray, sql } from "drizzle-orm";
 import { db } from "@/lib/db";
-import { applicationVersions, boards, cardActivity, cards, meetings, meetingTopics, type Card } from "@/lib/db/schema";
+import { applicationVersions, boards, cardActivity, cards, meetings, meetingTopics, type Board, type Card } from "@/lib/db/schema";
 import { activeRows } from "@/lib/trash-visibility";
 import { boardRoleIssues } from "@/lib/application-board-roles";
 import { resolveApplicationCardId } from "@/lib/public-status";
@@ -43,14 +43,32 @@ export async function withdrawCardTx(tx: Tx, card: Card, input: { reason: string
 
 export type WithdrawalGate = { allowed: true } | { allowed: false; reason: string };
 
-/** Darf über den Status-Link zurückgezogen werden? */
-export async function withdrawalGate(card: Pick<Card, "boardId" | "lockedAt" | "withdrawnAt">): Promise<WithdrawalGate> {
+type Reader = Pick<typeof db, "select">;
+
+/**
+ * Darf zurückgezogen werden? Verbindlich nur innerhalb der Transaktion mit gesperrter
+ * Kartenzeile (FOR UPDATE) und Boardzeile (FOR SHARE); ohne Sperren nur als Anzeige.
+ */
+export async function withdrawalGateTx(reader: Reader, card: Pick<Card, "lockedAt" | "withdrawnAt">, board: Board | undefined): Promise<WithdrawalGate> {
   if (card.withdrawnAt) return { allowed: false, reason: "Der Antrag wurde bereits zurückgezogen." };
   if (card.lockedAt) return { allowed: false, reason: "Über deinen Antrag wurde bereits entschieden. Ein Rückzug ist nicht mehr möglich." };
-  const [board] = await db.select().from(boards).where(and(activeRows.boards, eq(boards.id, card.boardId)));
   if (!board?.isApplicationBoard) return { allowed: false, reason: "Für diesen Antrag ist kein Rückzug über den Status-Link möglich." };
-  if ((await boardRoleIssues(board)).length) return { allowed: false, reason: "Ein Rückzug ist für diesen Antrag derzeit nicht möglich. Bitte wende dich an das Gremium." };
+  if (board.closedAt) return { allowed: false, reason: "Ein Rückzug ist für diesen Antrag nicht mehr möglich, weil das Haushaltsjahr abgeschlossen ist. Bitte wende dich an das Gremium." };
+  if ((await boardRoleIssues(board, reader)).length) return { allowed: false, reason: "Ein Rückzug ist für diesen Antrag derzeit nicht möglich. Bitte wende dich an das Gremium." };
   return { allowed: true };
+}
+
+/** Anzeige auf der Statusseite und Start von „Neu stellen“ (ohne Sperren). */
+export async function withdrawalGate(card: Pick<Card, "boardId" | "lockedAt" | "withdrawnAt">): Promise<WithdrawalGate> {
+  const [board] = await db.select().from(boards).where(and(activeRows.boards, eq(boards.id, card.boardId)));
+  return withdrawalGateTx(db, card, board);
+}
+
+/** Kartenzeile ist bereits FOR UPDATE gesperrt; sperrt das Board und prüft den Rückzug verbindlich. */
+export async function assertWithdrawalAllowedTx(tx: Tx, card: Card) {
+  const [board] = await tx.select().from(boards).where(and(activeRows.boards, eq(boards.id, card.boardId))).for("share");
+  const gate = await withdrawalGateTx(tx, card, board);
+  if (!gate.allowed) throw new WithdrawalError(gate.reason);
 }
 
 /** Rückzug über den Status-Link. */
@@ -71,6 +89,7 @@ export async function withdrawApplication(statusToken: string, input: { reason: 
   await db.transaction(async (tx) => {
     const [card] = await tx.select().from(cards).where(and(activeRows.cards, eq(cards.id, cardId))).for("update");
     if (!card) throw new WithdrawalError("Antrag nicht gefunden.");
+    await assertWithdrawalAllowedTx(tx, card);
     await withdrawCardTx(tx, card, { reason, source: "applicant" });
   });
 }

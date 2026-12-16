@@ -15,6 +15,7 @@ import { fetch as nodeFetch } from "@buttercup/fetch";
 import { attachmentArchiveLayout, archiveConflictName, sanitizeSegment, type AttachmentFolder } from "@/lib/attachment-organization";
 import { absPath } from "@/lib/attachments";
 import { isSafeExternalUrl, isPublicHost } from "@/lib/url-guard";
+import { invalidNextcloudFolder } from "@/lib/nextcloud-config";
 
 export interface NcCredentials {
   url: string;
@@ -101,6 +102,8 @@ function client(creds: NcCredentials): WebDAVClient {
 export { sanitizeSegment } from "@/lib/attachment-organization";
 
 function normalizeBase(folder: string): string {
+  // Defense in depth for connections saved before the save-time check existed.
+  if (invalidNextcloudFolder(folder)) throw new Error("Ungültiger Nextcloud-Zielordner.");
   let f = folder.trim();
   if (!f.startsWith("/")) f = "/" + f;
   if (f.endsWith("/")) f = f.slice(0, -1);

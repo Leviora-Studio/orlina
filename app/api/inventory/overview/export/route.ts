@@ -36,9 +36,11 @@ export async function GET(request: Request) {
   const user = await getCurrentUser();
   if (!user) return new Response("Unauthorized", { status: 401 });
 
-  const sort = new URL(request.url).searchParams.get("sort") ?? "board";
-  const cmp = COMPARATORS[sort] ?? COMPARATORS.board;
-  const { items: unsorted, total } = await getOverviewItems();
+  const requested = new URL(request.url).searchParams.get("sort") ?? "board";
+  const sort = Object.hasOwn(COMPARATORS, requested) ? requested : "board";
+  const cmp = COMPARATORS[sort];
+  // Bereits je Inventar maskiert (ausgeblendete Felder) — Sortierung danach.
+  const { items: unsorted, total, hiddenPrices } = await getOverviewItems();
   const items = [...unsorted].sort(cmp);
   const header = [
     "Inventar",
@@ -60,7 +62,8 @@ export async function GET(request: Request) {
     it.vendor,
     euro(it.price),
   ]);
-  const totalRow = ["", "", "Gesamtwert", "", "", "", "", euro(total)];
+  const totalLabel = hiddenPrices > 0 ? `Gesamtwert (ohne ${hiddenPrices} Artikel mit ausgeblendetem Preis)` : "Gesamtwert";
+  const totalRow = ["", "", totalLabel, "", "", "", "", euro(total)];
 
   const csv = buildCsv([header, ...rows, totalRow]);
 

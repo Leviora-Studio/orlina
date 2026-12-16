@@ -403,7 +403,7 @@ export default async function AntragDetailPage({
         <AttachmentFolders canEdit={canEdit} cardId={card.id} folders={folders} />
         {visible.includes("finance_request") && (
           <AttachmentSlot
-            canEdit={canEdit && !(slot("finance_request") && portalPdfIds.has(slot("finance_request")!.id))}
+            canEdit={canEdit && !review && !(slot("finance_request") && portalPdfIds.has(slot("finance_request")!.id))}
             cardId={card.id}
             kind="finance_request"
             label="Finanzantrag (PDF)"

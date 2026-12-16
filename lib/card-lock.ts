@@ -9,7 +9,7 @@ import { attachments, boards, boardStatuses, cards, cardActivity, type User } fr
 import { canEditBoard } from "@/lib/authz";
 import { maybeArchive } from "@/lib/archive";
 import { absPath } from "@/lib/attachments";
-import { portalLockGate, recordDecisionHash } from "@/lib/application-portal/review";
+import { pdfBytesSigned, portalLockGate, recordDecisionHash } from "@/lib/application-portal/review";
 
 export class LockGateError extends Error {
     constructor(message: string, readonly unsigned = false) { super(message); }
@@ -29,12 +29,14 @@ export async function lockApplicationCard(user: User, cardId: number, expectedSt
     const [previewBoard] = preview ? await db.select().from(boards).where(trashAnd(activeRows.boards, eq(boards.id, preview.boardId))) : [];
     if (!preview || !previewBoard?.isApplicationBoard || previewBoard.inventoryBoardId != null || !await canEditBoard(user, previewBoard))
         throw new Error("Kein Schreibzugriff auf dieses Antragsboard.");
-    const gate = !preview.lockedAt ? await portalLockGate(preview) : null;
+    const gate = !preview.lockedAt ? await portalLockGate(preview, db, { checkSignature: false }) : null;
     if (gate?.blocking.length) throw new LockGateError(gate.blocking.join(" "));
-    if (gate?.unsigned && !options.acknowledgeUnsigned) throw new LockGateError("Der Antragsbescheid ist noch nicht signiert. Bitte signieren oder das Sperren ohne Signatur ausdrücklich bestätigen.", true);
-    // Prüfsumme des Bescheids vor der Transaktion lesen (keine Datei-IO unter Sperren).
+    // Bescheid, Prüfsumme und Signaturstand vor der Transaktion lesen (keine Datei-IO und
+    // kein PDF-Parsen unter Sperren). Unter der Sperre wird nur die Identität erneut geprüft.
     const [decision] = gate ? await db.select().from(attachments).where(and(eq(attachments.cardId, cardId), eq(attachments.kind, "decision"))) : [];
     const decisionBytes = decision ? await readFile(absPath(decision.path)) : null;
+    const unsigned = !!decisionBytes && !(await pdfBytesSigned(decisionBytes));
+    if (unsigned && !options.acknowledgeUnsigned) throw new LockGateError("Der Antragsbescheid ist noch nicht signiert. Bitte signieren oder das Sperren ohne Signatur ausdrücklich bestätigen.", true);
     await db.transaction(async (tx) => {
         const [identity] = await tx.select({ boardId: cards.boardId }).from(cards).where(trashAnd(activeRows.cards, eq(cards.id, cardId)));
         if (!identity)
@@ -51,14 +53,16 @@ export async function lockApplicationCard(user: User, cardId: number, expectedSt
         if (!status || card.statusId !== expectedStatusId)
             throw new Error("Die Spalte wurde geändert. Bitte neu laden.");
         if (gate) {
-            const fresh = await portalLockGate(card, tx);
+            // Ohne Datei-IO unter den Sperren: Signaturstand und Bytes stammen von außerhalb;
+            // die Identitätsprüfung unten stellt sicher, dass es derselbe Bescheid ist.
+            const fresh = await portalLockGate(card, tx, { checkSignature: false });
             if (fresh?.blocking.length) throw new LockGateError(fresh.blocking.join(" "));
             const [current] = await tx.select().from(attachments).where(and(eq(attachments.cardId, cardId), eq(attachments.kind, "decision"))).for("update");
             if (!current || !decision || current.id !== decision.id || current.path !== decision.path) throw new LockGateError("Der Antragsbescheid wurde gerade geändert. Bitte neu laden.");
             if (decisionBytes) await recordDecisionHash(cardId, current.id, decisionBytes, tx);
         }
         await tx.update(cards).set({ lockedAt: new Date(), lockedBy: user.id, updatedAt: new Date() }).where(eq(cards.id, card.id));
-        await tx.insert(cardActivity).values({ cardId: card.id, userId: user.id, type: "locked", detail: gate?.unsigned ? "Karte dauerhaft gesperrt und öffentlicher Status bestätigt (Bescheid ohne Signatur bestätigt)" : "Karte dauerhaft gesperrt und öffentlicher Status bestätigt" });
+        await tx.insert(cardActivity).values({ cardId: card.id, userId: user.id, type: "locked", detail: unsigned ? "Karte dauerhaft gesperrt und öffentlicher Status bestätigt (Bescheid ohne Signatur bestätigt)" : "Karte dauerhaft gesperrt und öffentlicher Status bestätigt" });
     });
     // The database trigger queues the archive in the lock transaction.
     // This post-commit call only accelerates delivery; the worker survives a lost call.

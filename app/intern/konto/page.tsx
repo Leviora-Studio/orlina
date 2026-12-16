@@ -3,13 +3,11 @@
 
 import { AutoSettingsLayout } from "@/components/ui/AutoSettingsLayout";
 import { PageHeader } from "@/components/ui/PageHeader";
-import { activeRows } from "@/lib/trash-visibility";
-import { and as trashAnd } from "drizzle-orm";
 import { desc, eq, inArray } from "drizzle-orm";
 import { requireUser } from "@/lib/auth";
 import { env } from "@/lib/env";
 import { db } from "@/lib/db";
-import { apiTokenBoards, apiTokens, boards } from "@/lib/db/schema";
+import { apiTokenBoards, apiTokens } from "@/lib/db/schema";
 import { getAccessibleBoards } from "@/lib/authz";
 import { Avatar } from "@/components/Avatar";
 import { ApiTokens } from "@/components/ApiTokens";
@@ -37,6 +35,7 @@ export default async function KontoPage() {
       name: apiTokens.name,
       prefix: apiTokens.prefix,
       scope: apiTokens.scope,
+      restricted: apiTokens.restricted,
       createdAt: apiTokens.createdAt,
       lastUsedAt: apiTokens.lastUsedAt,
     })
@@ -44,19 +43,22 @@ export default async function KontoPage() {
     .where(eq(apiTokens.userId, user.id))
     .orderBy(desc(apiTokens.createdAt));
 
-  // Board-Beschränkungen je Token (Namen).
+  // Board-Beschränkungen je Token: nur Namen von Boards, die die Person aktuell
+  // sehen darf (entzogene Boards wirken über das Token ohnehin nicht mehr).
   const tokenIds = tokenRows.map((t) => t.id);
+  const visibleBoardNames = new Map(boardOptions.map((b) => [b.id, b.name]));
   const restrictionRows = tokenIds.length
     ? await db
-        .select({ tokenId: apiTokenBoards.tokenId, boardName: boards.name })
+        .select({ tokenId: apiTokenBoards.tokenId, boardId: apiTokenBoards.boardId })
         .from(apiTokenBoards)
-        .innerJoin(boards, trashAnd(activeRows.boards, eq(boards.id, apiTokenBoards.boardId)))
         .where(inArray(apiTokenBoards.tokenId, tokenIds))
     : [];
   const boardsByToken = new Map<number, string[]>();
   for (const r of restrictionRows) {
+    const name = visibleBoardNames.get(r.boardId);
+    if (name === undefined) continue;
     const arr = boardsByToken.get(r.tokenId) ?? [];
-    arr.push(r.boardName);
+    arr.push(name);
     boardsByToken.set(r.tokenId, arr);
   }
 
@@ -67,6 +69,7 @@ export default async function KontoPage() {
     scope: t.scope,
     createdAt: t.createdAt.toISOString(),
     lastUsedAt: t.lastUsedAt ? t.lastUsedAt.toISOString() : null,
+    restricted: t.restricted,
     boards: boardsByToken.get(t.id) ?? [],
   }));
   const baseUrl = env.APP_BASE_URL.replace(/\/$/, "");

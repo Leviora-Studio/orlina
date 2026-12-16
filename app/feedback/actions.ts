@@ -63,7 +63,7 @@ export async function submitFeedbackAction(
   // Spam-Schutz wie beim Antragsformular. Honeypot und „zu schnell ausgefüllt"
   // werden still verworfen (gefälschte „Danke"-Bestätigung), ohne dass etwas
   // angelegt wird — der Bot soll nicht lernen, woran er scheitert.
-  const timing = await checkFormTiming(formData.get("ts"), formData.get("sig"));
+  const timing = await checkFormTiming("feedback", formData.get("ts"), formData.get("sig"));
   if (isHoneypotFilled(formData.get("website")) || timing === "too_fast") {
     return { ok: true };
   }
@@ -74,7 +74,7 @@ export async function submitFeedbackAction(
     return {
       error: FORM_GUARD_EXPIRED_MESSAGE,
       values,
-      guard: await makeFormGuard(),
+      guard: await makeFormGuard("feedback"),
     };
   }
 

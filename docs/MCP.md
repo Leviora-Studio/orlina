@@ -34,20 +34,26 @@ all selected boards have been deleted. It never means unrestricted access.
 ## Protocol and authentication
 
 - MCP endpoint: `/api/mcp` (POST); authenticated GET/DELETE return 405 because no
-  long-lived sessions or event stream are used. Unauthenticated requests expose
-  the resource metadata URL in `WWW-Authenticate`.
+  long-lived sessions or event stream are used. All three methods apply the same
+  Origin/Host checks (403) and rate limits (429) before authenticating.
+  Unauthenticated requests expose the resource metadata URL in `WWW-Authenticate`.
 - Resource metadata: `/.well-known/oauth-protected-resource/api/mcp` (also at the
   root protected-resource metadata URL).
 - Authorization server metadata: `/.well-known/oauth-authorization-server`.
 - Registration: `/oauth/register`; exact pre-registered redirects, HTTPS or local
-  loopback HTTP only; no client secret. Registration is rate- and size-limited.
+  loopback HTTP only, never with a fragment (also no trailing `#`); no client
+  secret. Registration is rate- and size-limited. Rate limits use the client IP
+  from the trusted proxy hop (`X-Real-IP`, else the last `X-Forwarded-For` entry).
 - Authorization: `/oauth/authorize`; explicit consent on every new connection,
   existing OIDC login, account-bound consent form expiring after ten minutes,
   Next Server Action origin/CSRF protection. Application names are self-declared;
-  the consent screen also shows the redirect origin.
+  the consent screen also shows the redirect origin. Denied consent redirects with
+  `error=access_denied` and `iss` (RFC 9207).
 - Token endpoint: `/oauth/token`; authorization-code exchange requires the same
   client, redirect, resource and S256 verifier. Codes expire after five minutes
-  and can be used once. Access tokens expire after 15 minutes.
+  and can be used once; replaying a consumed code revokes the connection, also
+  after its expiry (consumed codes are retained for 24 hours). Access tokens expire
+  after 15 minutes.
 - Refresh tokens rotate at every use, expire after 30 days, and cannot be reused.
   Replay revokes the connection. Concurrent reuse can therefore require reconnecting;
   clients must serialize refresh. Only credential hashes are stored.
@@ -55,7 +61,8 @@ all selected boards have been deleted. It never means unrestricted access.
   matching client/token. Account UI revocation has the same effect.
 - Expired credentials are cleaned at startup and hourly. Consumed refresh records
   remain until expiry so replay can be detected. Revoked connections remain as
-  records but are not shown as active.
+  records but are not shown as active. Registered clients that never obtained a
+  connection are removed after 24 hours.
 
 MCP tokens are issued only for the canonical MCP resource and cannot authenticate
 `/api/v1`. Personal `orl_` API tokens likewise cannot authenticate `/api/mcp`.
@@ -94,7 +101,8 @@ without Python or changing the file. The same operation is available through
 Use `startPage` (one-based, default 1) and `pageLimit` (default 10, maximum 20) and
 follow `nextPage`. Form values retain their PDF export values (for example `Yes`
 and `Off` for checkboxes). Extraction runs in a bounded Node worker using PDF.js:
-15-second limit, two concurrent jobs per process, 30 calls/user/minute, at most
+15-second limit, two concurrent jobs per process and one per user (busy slots
+return 429 before the file is read), 30 calls/user/minute, at most
 200,000 extracted characters and 500 fields per page. Limits are reported explicitly.
 No OCR: image-only pages can have no text; warnings make this visible. XFA forms
 are not supported. Password protection and malformed PDFs produce explicit errors.

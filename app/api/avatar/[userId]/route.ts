@@ -2,11 +2,12 @@
 // Copyright (C) 2026 Leviora Studio
 
 import { readFile } from "node:fs/promises";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { db } from "@/lib/db";
 import { users } from "@/lib/db/schema";
 import { getCurrentUser } from "@/lib/auth";
 import { avatarAbsPath } from "@/lib/avatar";
+import { parseApiId } from "@/lib/api";
 
 export const dynamic = "force-dynamic";
 
@@ -18,12 +19,14 @@ export async function GET(
   if (!me) return new Response("Unauthorized", { status: 401 });
 
   const { userId } = await params;
-  const uid = Number(userId);
-  if (!Number.isInteger(uid)) return new Response("Not found", { status: 404 });
+  const uid = parseApiId(userId);
+  if (uid == null) return new Response("Not found", { status: 404 });
+  // Das Systemkonto ist keine Person (kein Profilbild). Deaktivierte Konten
+  // bleiben abrufbar: Nutzerverwaltung und Verläufe zeigen sie weiter mit Bild.
   const [u] = await db
     .select({ avatarPath: users.avatarPath })
     .from(users)
-    .where(eq(users.id, uid))
+    .where(and(eq(users.id, uid), eq(users.isSystem, false)))
     .limit(1);
   if (!u?.avatarPath) return new Response("Not found", { status: 404 });
 

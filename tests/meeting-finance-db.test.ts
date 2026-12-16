@@ -76,7 +76,7 @@ test("financial agenda planning is atomic, permission-filtered, revision-safe an
     await db.update(s.boardCardFields).set({visible:false}).where(and(eq(s.boardCardFields.boardId,board.id),eq(s.boardCardFields.fieldKey,"meeting")));
     const child2=await planFinanceCard(owner,root,already.id,await rev());assert.equal((await visibleTopics(owner,mid)).find(t=>t.id===child2)?.motion,"Neuer Vorschlag Already in target");
     const same=(await db.select().from(s.cards).where(eq(s.cards.id,already.id)))[0];assert.equal(same.position,17,"same target retains position");assert.equal(same.meeting,null,"disabled meeting field preserved");
-    const positions=[{id:randomUUID(),accountId:account.id,budgetTitle:"2001",description:"First",requestedAmount:200,approvedAmount:null,actualAmount:null},{id:randomUUID(),accountId:account.id,budgetTitle:"2002",description:"Second",requestedAmount:300,approvedAmount:null,actualAmount:null}];
+    const positions=[{id:randomUUID(),accountId:account.id,budgetTitle:"2001",description:"First",requestedAmount:200},{id:randomUUID(),accountId:account.id,budgetTitle:"2002",description:"Second",requestedAmount:300}];
     await db.transaction(async tx=>writeBudgetPositions(tx,fresh,positions,fresh.budgetRevision,await getVisibleFieldKeys(board.id)));
     const multi=(await visibleTopics(owner,mid)).find(t=>t.id===child)!;assert.equal(multi.financeDetails?.budgetTitle,"2001, 2002");assert.equal(multi.financeDetails?.amount,"5,00 €");assert.match(multi.motion,/5,00 €/);
     const pdfBytes=await buildMeetingAgendaPdf(owner,mid);const pdf=await PDFDocument.load(pdfBytes);

@@ -8,6 +8,7 @@ import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import { db } from "@/lib/db";
 import { attachments, boards, cards, cashbookEntries, type User } from "@/lib/db/schema";
 import { canAccessBoard } from "@/lib/authz";
+import { isSystemOwned } from "@/lib/system-user";
 import { getVisibleFieldKeys } from "@/lib/board-fields";
 import { isCardAttachmentVisible } from "@/lib/card-attachment-visibility";
 import type { Cashbook } from "./access";
@@ -15,8 +16,18 @@ import type { Cashbook } from "./access";
 export async function cashbookCandidates(user: User, book: Cashbook) {
     if (book.accountId != null) {
         const ids = [...await accountApplicationCardIds(book.accountId, book.year)];
+        // Only system-owned (fiscal-year) cashbooks bypass the person's own board rights.
+        const systemOwned = await isSystemOwned(book);
+        const boardAccess = new Map<number, boolean>();
         const result = [];
         for (const card of ids.length ? await db.select().from(cards).where(trashAnd(activeRows.cards, inArray(cards.id, ids))).orderBy(asc(cards.number), asc(cards.id)) : []) {
+            if (!systemOwned) {
+                if (!boardAccess.has(card.boardId)) {
+                    const [board] = await db.select().from(boards).where(trashAnd(activeRows.boards, eq(boards.id, card.boardId)));
+                    boardAccess.set(card.boardId, !!board && await canAccessBoard(user, board));
+                }
+                if (!boardAccess.get(card.boardId)) continue;
+            }
             const visible = await getVisibleFieldKeys(card.boardId);
             const receipts = (await db.select({ id: attachments.id, filename: attachments.filename, kind:attachments.kind, uploadPurpose:attachments.uploadPurpose }).from(attachments).where(trashAnd(activeRows.attachments, and(eq(attachments.cardId, card.id), eq(attachments.kind,"other"), eq(attachments.mime,"application/pdf"), eq(attachments.uploadPurpose, "receipt")))).orderBy(asc(attachments.id))).filter(file => isCardAttachmentVisible(file, visible));
             result.push({ id: card.id, label: [card.number, card.title].filter(Boolean).join(" · "), number: card.number ?? String(card.id), receipts, hasAnnexB: await hasAnnexBPayee(card.id) });

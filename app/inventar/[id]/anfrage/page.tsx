@@ -3,8 +3,9 @@
 
 import { BackLink } from "@/components/ui/BackLink";
 import { notFound } from "next/navigation";
+import { isDbId } from "@/lib/db-id";
 import { makeFormGuard } from "@/lib/antispam";
-import { getPublicInventoryBoardById } from "@/lib/inventory-public";
+import { getPublicInventoryBoardById, publicGroupsEnabled } from "@/lib/inventory-public";
 import {
   getAvailableGroupUnits,
   getAvailableItemQuantity,
@@ -46,6 +47,8 @@ export default async function PublicLoanRequestPage({
   if (groupParam) {
     // Nur Obergruppen zulassen, die auch in der öffentlichen Liste stehen —
     // eine rein interne Gruppe darf hier nicht einmal ihre Existenz bestätigen.
+    // Bei ausgeblendetem Obergruppen-Feld gibt es öffentlich keine Gruppen.
+    if (!(await publicGroupsEnabled(board.id))) notFound();
     const groups = await listInventoryGroupNames(board.id, { publicOnly: true });
     if (!groups.includes(groupParam)) notFound();
     const { available } = await getAvailableGroupUnits(board.id, groupParam, 0);
@@ -56,7 +59,7 @@ export default async function PublicLoanRequestPage({
       itemId: null,
       available,
     };
-  } else if (Number.isInteger(itemParam)) {
+  } else if (isDbId(itemParam)) {
     const item = await getInventoryItemById(itemParam);
     // Gegenstand muss zu DIESEM Board gehören und öffentlich sichtbar sein
     // (entleihbar + Zustand aktiv) — sonst wie „nicht vorhanden" behandeln.
@@ -80,7 +83,7 @@ export default async function PublicLoanRequestPage({
   }
 
   // Zeitfallen-Token wie beim Antrags- und Feedback-Formular (Spam-Schutz).
-  const guard = await makeFormGuard();
+  const guard = await makeFormGuard("inventory-request");
 
   return (
     <main className="mx-auto max-w-5xl px-4 pb-16 pt-8 sm:pt-10">

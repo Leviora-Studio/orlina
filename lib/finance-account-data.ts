@@ -13,6 +13,8 @@ import { and, eq, inArray, sql } from "drizzle-orm";
 import { db } from "@/lib/db";
 import { accounts, boards, cards, cardBudgetPlans, cardBudgetPositions, cashbookEntries, users, type FinanceBoard } from "@/lib/db/schema";
 import { canAccessBoard } from "@/lib/authz";
+import { visibleFieldKeysLoader } from "@/lib/board-fields";
+import { maskHiddenFinanceCardFields } from "@/lib/card-field-projection";
 import { cashbookPermission } from "@/lib/cashbook/access";
 import { effectiveCashbookEntries } from "@/lib/cashbook/projection";
 import { accountCashbooks, cardPlanYears } from "@/lib/finance-accounts";
@@ -79,6 +81,7 @@ export async function accountFinanceProjection(fb: FinanceBoard): Promise<Accoun
   const years = await cardPlanYears(cardIds);
 
   const cardRows: AntragRow[] = [];
+  const fieldsOf = visibleFieldKeysLoader();
   for (const id of new Set([...cardIds, ...paidYear.keys()])) {
     const card = cardList.find(row => row.id === id), board = card ? boardRows.find(row => row.id === card.boardId) : undefined;
     if (card && (!board || board.inventoryBoardId != null)) continue;
@@ -103,15 +106,17 @@ export async function accountFinanceProjection(fb: FinanceBoard): Promise<Accoun
     const breakdown = titles.map(title => ({ title, approved: planned.get(title) ?? 0, paid: paid.get(title) ?? 0, outstanding: Math.max(0, (planned.get(title) ?? 0) - (paid.get(title) ?? 0)) }));
     const visible = !!card && readableBoards.has(card.boardId);
     const sourceEntry = entries.find(entry => entry.data.cardId === id);
-    const number = card?.number ?? sourceEntry?.data.number ?? String(id);
-    cardRows.push({
-      id, number, title: visible ? card!.title : `Antrag ${number}`, applicant: visible ? card!.applicant : "",
+    // Disabled card fields stay hidden, also in finance views (the number too, unless the card is gone).
+    const fields = card ? await fieldsOf(card.boardId) : null;
+    const number = fields && !fields.has("number") ? null : card?.number ?? sourceEntry?.data.number ?? String(id);
+    cardRows.push(maskHiddenFinanceCardFields({
+      id, number, title: visible ? card!.title : number ? `Antrag ${number}` : "Antrag", applicant: visible ? card!.applicant : "",
       budgetTitle: titles.join(", "), decisionRef: visible ? card!.decisionRef : null,
       instructionDate: visible ? card!.instructionDate : null, transferDate: visible ? card!.transferDate : null,
       accountId, approvedAmount: breakdown.reduce((sum, row) => sum + row.outstanding, 0),
       actualAmount: breakdown.reduce((sum, row) => sum + row.paid, 0), breakdown,
       ...(!visible && sourceEntry ? { href: `/intern/kassenbuch/vorgang/${sourceEntry.id}` } : {}),
-    });
+    }, fields ?? new Set(["number"])));
   }
   return {
     accountName: account?.name ?? "—",

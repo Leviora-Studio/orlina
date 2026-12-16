@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Leviora Studio
 
 import { createHmac } from "node:crypto";
+import { clientIpFromHeaders } from "@/lib/client-ip";
 import { rateLimit } from "@/lib/rate-limit";
 import { deriveKey } from "@/lib/crypto";
 import { readLimitedBody } from "@/lib/public-api";
@@ -14,13 +15,12 @@ export function oauthJson(data: unknown, status = 200) {
 export function oauthError(error: string, description: string, status = 400) {
   return oauthJson({ error, error_description: description }, status);
 }
+// Dieselbe Herleitung der echten Client-IP wie überall (lib/client-ip.ts):
+// X-Real-IP bzw. der LETZTE X-Forwarded-For-Eintrag, nie der fälschbare erste.
+const MCP_RATE_KEY = deriveKey("mcp-rate-limit");
 export function oauthRate(req: Request, scope: string, limit = 60) {
-  const ip =
-    req.headers.get("x-real-ip") ??
-    req.headers.get("x-forwarded-for")?.split(",")[0].trim() ??
-    "unknown";
-  const key = createHmac("sha256", deriveKey("mcp-rate-limit"))
-    .update(ip)
+  const key = createHmac("sha256", MCP_RATE_KEY)
+    .update(clientIpFromHeaders(req.headers))
     .digest("hex");
   return rateLimit(`mcp-${scope}:${key}`, limit, 60_000);
 }

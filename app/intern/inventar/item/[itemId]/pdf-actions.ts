@@ -10,6 +10,7 @@ import { and, eq } from "drizzle-orm";
 import { db } from "@/lib/db";
 import { inventoryAttachments } from "@/lib/db/schema";
 import { requireUser } from "@/lib/auth";
+import { isDbId } from "@/lib/db-id";
 import {
   canEditInventoryBoard,
   getInventoryBoardById,
@@ -42,7 +43,7 @@ export async function saveInventoryPdfEditsAction(
   input: SavePdfInput,
 ): Promise<SavePdfResult> {
   const user = await requireUser();
-  if (!input || !Number.isInteger(input.attachmentId)) {
+  if (!input || !isDbId(input.attachmentId)) {
     return { ok: false, error: "Ungültige Eingabe." };
   }
   if (!(await allowRequest(`pdf-save:${user.id}`, 30, 60_000))) {
@@ -50,16 +51,16 @@ export async function saveInventoryPdfEditsAction(
   }
   const mode = input.mode === "replace" ? "replace" : "new";
 
+  // Erst Zugriff prüfen, dann Eigenschaften der Datei: Fehlende und fremde
+  // Anhänge ergeben dieselbe Meldung (kein Rückschluss auf MIME/Existenz).
   const att = await getInventoryAttachmentById(input.attachmentId);
-  if (!att) return { ok: false, error: "Anhang nicht gefunden." };
+  const item = att ? await getInventoryItemById(att.itemId) : undefined;
+  const board = item ? await getInventoryBoardById(item.boardId) : undefined;
+  if (!att || !item || !board || !(await canEditInventoryBoard(user, board))) {
+    return { ok: false, error: "Kein Zugriff." };
+  }
   if (att.mime !== "application/pdf") {
     return { ok: false, error: "Nur PDF-Dateien können bearbeitet werden." };
-  }
-  const item = await getInventoryItemById(att.itemId);
-  if (!item) return { ok: false, error: "Gegenstand nicht gefunden." };
-  const board = await getInventoryBoardById(item.boardId);
-  if (!board || !(await canEditInventoryBoard(user, board))) {
-    return { ok: false, error: "Kein Zugriff." };
   }
 
   let pdf: Buffer;

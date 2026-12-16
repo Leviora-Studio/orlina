@@ -2,7 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 import { PDF_MIME } from "@/lib/constants";
-import { validateUpload } from "@/lib/attachments";
+import { validateUploadContent } from "@/lib/attachments";
 import { logActivity } from "@/lib/activity";
 import { maybeArchive } from "@/lib/archive";
 import { applyStatusTriggerAssignments, applyTriggerAssignments } from "@/lib/trigger-assignments";
@@ -21,7 +21,7 @@ export async function addPublicFileAction(token: string, _prev: PublicUploadStat
   if (purpose !== "general" && purpose !== "resubmission" && purpose !== "receipt") return { error: "Ungültige Uploadart." };
   const file = formData.get("file");
   if (!(file instanceof File) || !file.size) return { error: "Bitte eine PDF-Datei auswählen." };
-  const error = validateUpload(file, PDF_MIME);
+  const error = await validateUploadContent(file, PDF_MIME);
   if (error) return { error };
   let itemIds: number[] = [];
   try { itemIds = purpose === "receipt" ? parseItemIds(formData.getAll("itemId")) : []; }

@@ -8,7 +8,7 @@ import * as T from "./table";
 const DASH = <span className={T.empty}>—</span>;
 
 /** Anlagenverzeichnis (Gesamtinventar) als Tabelle — intern und im Admin-Panel. */
-export function OverviewTable({ items, total }: { items: OverviewItem[]; total: number }) {
+export function OverviewTable({ items, total, hiddenPrices = 0 }: { items: OverviewItem[]; total: number; hiddenPrices?: number }) {
   return (
     <div className={T.tableCard}>
       <div className={T.tableScroll}>
@@ -47,7 +47,14 @@ export function OverviewTable({ items, total }: { items: OverviewItem[]; total: 
           </tbody>
           <tfoot>
             <tr className={T.tfootRow}>
-              <td className="border-t-2 px-4 py-3" colSpan={7}>Gesamtwert</td>
+              <td className="border-t-2 px-4 py-3" colSpan={7}>
+                Gesamtwert
+                {hiddenPrices > 0 && (
+                  <span className="ml-2 text-xs font-normal text-muted">
+                    (ohne {hiddenPrices} Artikel mit ausgeblendetem Preis)
+                  </span>
+                )}
+              </td>
               <td className="whitespace-nowrap border-t-2 px-4 py-3 text-right tabular-nums">{T.formatEuro(total)}</td>
             </tr>
           </tfoot>

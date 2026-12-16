@@ -123,7 +123,7 @@ export default async function InventoryOverviewPage() {
           Keine Artikel ≥ Mindestpreis in den einbezogenen Inventaren.
         </div>
       ) : (
-        <OverviewTable items={overview.items} total={overview.total} />
+        <OverviewTable items={overview.items} total={overview.total} hiddenPrices={overview.hiddenPrices} />
       )}
     </div>
   );

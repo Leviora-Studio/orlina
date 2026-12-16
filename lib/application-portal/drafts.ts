@@ -11,12 +11,13 @@ import { and, eq, gte, lte, sql } from "drizzle-orm";
 import { db } from "@/lib/db";
 import { applicationDrafts, attachments, cards, type ApplicationDraft, type ApplicationDraftMode } from "@/lib/db/schema";
 import { AUSWEIS_MIME, MAX_UPLOAD_BYTES } from "@/lib/constants";
-import { absPath, displayFileName, resolveMime, validateUpload } from "@/lib/attachments";
+import { absPath, canonicalUploadName, displayFileName, resolveMime, uploadContentError, validateUpload } from "@/lib/attachments";
 import { clientIpHmac } from "@/lib/client-ip";
 import { deriveKey } from "@/lib/crypto";
 import { generateToken } from "@/lib/token";
 import { activeRows } from "@/lib/trash-visibility";
 import { DRAFT_RETENTION_DAYS, MAX_DRAFTS_PER_DAY, emptyDraft, normalizeDraft, type DraftData } from "@/lib/application-portal/model";
+import { listPortalLocations, type PortalLocation } from "@/lib/application-portal/settings";
 
 export class DraftError extends Error {}
 
@@ -56,8 +57,11 @@ async function prepareStudentCard(file: File): Promise<PreparedCard> {
   if (error) throw new DraftError(error);
   if (file.size > MAX_UPLOAD_BYTES) throw new DraftError("Die Datei ist zu groß.");
   const bytes = Buffer.from(await file.arrayBuffer());
+  const mime = resolveMime(file);
+  const contentError = uploadContentError(bytes, mime);
+  if (contentError) throw new DraftError(contentError);
   const path = await saveDraftFile(bytes, file.name);
-  return { path, name: displayFileName(file.name), mime: resolveMime(file), size: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex") };
+  return { path, name: canonicalUploadName(displayFileName(file.name), mime), mime, size: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex") };
 }
 
 async function insertDraft(input: { mode: ApplicationDraftMode; sourceCardId: number | null; locationId: number | null; data: DraftData; card: PreparedCard | null }): Promise<string> {
@@ -98,24 +102,62 @@ export async function requireDraft(token: string): Promise<ApplicationDraft> {
   return draft;
 }
 
+/**
+ * Für diesen Entwurf wählbare Standorte. Eine neue Fassung bleibt beim Gremium (Board) des
+ * Antrags: Nur dessen Standorte sind wählbar, sonst trüge das gesiegelte PDF Standort und
+ * Briefkopf eines fremden Gremiums.
+ */
+export async function draftLocations(draft: Pick<ApplicationDraft, "mode" | "sourceCardId">): Promise<PortalLocation[]> {
+  const rows = await listPortalLocations();
+  if (draft.mode !== "amendment" || draft.sourceCardId == null) return rows;
+  const [source] = await db.select({ boardId: cards.boardId }).from(cards).where(eq(cards.id, draft.sourceCardId));
+  return source ? rows.filter((row) => row.boardId === source.boardId) : [];
+}
+
+/** Gespeicherter Standort des Entwurfs, sofern er für ihn derzeit wählbar ist. */
+export async function validDraftLocation(draft: Pick<ApplicationDraft, "mode" | "sourceCardId" | "locationId">): Promise<PortalLocation | null> {
+  if (draft.locationId == null) return null;
+  return (await draftLocations(draft)).find((row) => row.id === draft.locationId) ?? null;
+}
+
 /** Speichert Entwurfsdaten; die Revision verhindert, dass sich zwei Tabs überschreiben. */
-export async function saveDraft(token: string, revision: number, raw: unknown, locationId: number | null): Promise<{ revision: number; data: DraftData }> {
+export async function saveDraft(token: string, revision: number, raw: unknown, requestedLocationId: number | null): Promise<{ revision: number; data: DraftData }> {
   const draft = await requireDraft(token);
   const data = normalizeDraft(raw);
   if (!data.holderTouched) data.payee.holder = data.applicant.name;
+  // Nur derzeit wählbare Standorte speichern; alles andere gilt als „kein Standort“.
+  const locationId = requestedLocationId == null ? null : (await validDraftLocation({ ...draft, locationId: requestedLocationId }))?.id ?? null;
   const [row] = await db.update(applicationDrafts).set({ data, locationId, revision: sql`${applicationDrafts.revision} + 1`, updatedAt: new Date(), expiresAt: expiry() })
     .where(and(eq(applicationDrafts.id, draft.id), eq(applicationDrafts.revision, revision))).returning({ revision: applicationDrafts.revision });
   if (!row) throw new DraftError("Der Entwurf wurde inzwischen in einem anderen Fenster geändert. Bitte lade die Seite neu.");
   return { revision: row.revision, data };
 }
 
+/**
+ * Ausweis ersetzen. Die neue Datei wird vor der Transaktion geschrieben; unter der
+ * Zeilensperre wird der aktuelle Pfad gelesen und getauscht, damit parallele Uploads
+ * nicht alle denselben alten Pfad löschen und ihre eigenen Dateien verwaist liegen lassen.
+ * Nach dem Commit wird genau die ersetzte Datei entfernt (bzw. die neue, falls der
+ * Entwurf inzwischen fehlt).
+ */
 export async function replaceDraftStudentCard(token: string, file: File): Promise<void> {
   const draft = await requireDraft(token);
   const card = await prepareStudentCard(file);
-  const [row] = await db.update(applicationDrafts).set({ studentCardPath: card.path, studentCardName: card.name, studentCardMime: card.mime, studentCardSize: card.size, studentCardSha256: card.sha256, revision: sql`${applicationDrafts.revision} + 1`, updatedAt: new Date(), expiresAt: expiry() })
-    .where(eq(applicationDrafts.id, draft.id)).returning({ id: applicationDrafts.id });
-  if (!row) { await removeDraftFile(card.path); throw new DraftError("Der Entwurf existiert nicht mehr."); }
-  await removeDraftFile(draft.studentCardPath);
+  let swapped: { replaced: string | null } | null;
+  try {
+    swapped = await db.transaction(async (tx) => {
+      const [current] = await tx.select({ path: applicationDrafts.studentCardPath }).from(applicationDrafts).where(eq(applicationDrafts.id, draft.id)).for("update");
+      if (!current) return null;
+      await tx.update(applicationDrafts).set({ studentCardPath: card.path, studentCardName: card.name, studentCardMime: card.mime, studentCardSize: card.size, studentCardSha256: card.sha256, revision: sql`${applicationDrafts.revision} + 1`, updatedAt: new Date(), expiresAt: expiry() })
+        .where(eq(applicationDrafts.id, draft.id));
+      return { replaced: current.path };
+    });
+  } catch (error) {
+    await removeDraftFile(card.path);
+    throw error;
+  }
+  if (!swapped) { await removeDraftFile(card.path); throw new DraftError("Der Entwurf existiert nicht mehr."); }
+  if (swapped.replaced !== card.path) await removeDraftFile(swapped.replaced);
 }
 
 export async function draftStudentCardBytes(draft: ApplicationDraft): Promise<Buffer | null> {

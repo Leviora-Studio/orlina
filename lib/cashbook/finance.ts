@@ -7,6 +7,8 @@ import { and, eq, inArray, or } from "drizzle-orm";
 import { db } from "@/lib/db";
 import { boards, cards, cardBudgetPlans, cardBudgetPositions, cashbooks, cashbookEntries, financeBoardSources, users, type FinanceBoard } from "@/lib/db/schema";
 import { canAccessBoard } from "@/lib/authz";
+import { visibleFieldKeysLoader } from "@/lib/board-fields";
+import { maskHiddenFinanceCardFields } from "@/lib/card-field-projection";
 import { cashbookPermission } from "./access";
 import { effectiveCashbookEntries } from "./projection";
 import type { AntragRow } from "@/lib/finance-data";
@@ -36,6 +38,7 @@ export async function cashbookFinanceProjection(fb:FinanceBoard,sourceIds:number
     const readableBoards=new Set<number>();
     for(const board of sourceBoards)if(await canAccessBoard(owner,board))readableBoards.add(board.id);
     const cardRows:AntragRow[]=[];
+    const fieldsOf=visibleFieldKeysLoader();
     for(const id of new Set([...cardIds,...linkedIds])){
         const card=allCards.find(row=>row.id===id),config=card?sources.find(row=>row.board.id===card.boardId):undefined;
         const paid=paidByCard.get(id)??new Map<string,number>();
@@ -63,8 +66,10 @@ export async function cashbookFinanceProjection(fb:FinanceBoard,sourceIds:number
         const titles=[...new Set([...approved.keys(),...paid.keys()])];
         const breakdown=titles.map(title=>({title,approved:approved.get(title)??0,paid:paid.get(title)??0,outstanding:Math.max(0,(approved.get(title)??0)-(paid.get(title)??0))}));
         const sourceEntry=posted.find(entry=>entry.data.cardId===id);
-        const number=readable?card!.number:sourceEntry?.data.number??String(id);
-        cardRows.push({id,number,title:readable?card!.title:`Antrag ${number}`,applicant:readable?card!.applicant:"",budgetTitle:titles.join(", "),decisionRef:readable?card!.decisionRef:null,instructionDate:readable?card!.instructionDate:null,transferDate:readable?card!.transferDate:null,accountId:readable?card!.accountId:null,approvedAmount:breakdown.reduce((sum,row)=>sum+row.outstanding,0),actualAmount:breakdown.reduce((sum,row)=>sum+row.paid,0),breakdown,...(!readable&&sourceEntry?{href:`/intern/kassenbuch/vorgang/${sourceEntry.id}`}:{})});
+        // Disabled card fields stay hidden, also in finance views.
+        const fields=card?await fieldsOf(card.boardId):null;
+        const number=fields&&!fields.has("number")?null:readable?card!.number:sourceEntry?.data.number??String(id);
+        cardRows.push(maskHiddenFinanceCardFields({id,number,title:readable?card!.title:number?`Antrag ${number}`:"Antrag",applicant:readable?card!.applicant:"",budgetTitle:titles.join(", "),decisionRef:readable?card!.decisionRef:null,instructionDate:readable?card!.instructionDate:null,transferDate:readable?card!.transferDate:null,accountId:readable?card!.accountId:null,approvedAmount:breakdown.reduce((sum,row)=>sum+row.outstanding,0),actualAmount:breakdown.reduce((sum,row)=>sum+row.paid,0),breakdown,...(!readable&&sourceEntry?{href:`/intern/kassenbuch/vorgang/${sourceEntry.id}`}:{})},fields??new Set(["number"])));
     }
     return {live,actual,cardRows};
 }

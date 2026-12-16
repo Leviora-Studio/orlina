@@ -11,7 +11,7 @@ import { and, asc, desc, eq, inArray, isNotNull, isNull, max, sql } from "drizzl
 import { db } from "@/lib/db";
 import {
   accounts, archiveAccess, boardAccounts, boardInstructionForms, boardOwners, boardStatuses, boards, cardActivity, cards, cashbookAccess, cashbookActivity,
-  cashbookArchiveJobs, cashbookDocumentJobs, cashbookEntries, cashbooks, financeBoards, fiscalYearAccounts,
+  cashbookArchiveJobs, cashbookDocumentJobs, cashbookEntries, cashbooks, financeBoardSources, financeBoards, fiscalYearAccounts,
   financeBoardOwners, financePlanItems, fiscalYears, groups, nextcloudArchiveJobs, trashEntries, users, type Board, type User,
 } from "@/lib/db/schema";
 import { isAccountYearArchived } from "@/lib/archive-access";
@@ -562,9 +562,6 @@ export async function closeFinanceBoard(user: User, financeBoardId: number, conf
   const [fb] = await db.select().from(financeBoards).where(and(activeRows.financeBoards, eq(financeBoards.id, financeBoardId)));
   if (!fb) throw new FiscalYearError("Die Finanzübersicht ist nicht verfügbar.");
   if (fb.closedAt) throw new FiscalYearError("Diese Finanzübersicht ist bereits gesperrt.");
-  // Compute outside the transaction (read-only); recheck the version inside under lock.
-  const data = await loadFinanceData(fb);
-  const differences = forecastDifferences(data.live, data.actual);
   await db.transaction(async tx => {
     const [locked] = await tx.select().from(financeBoards).where(and(activeRows.financeBoards, eq(financeBoards.id, fb.id))).for("update");
     if (!locked || locked.closedAt) throw new FiscalYearError("Die Finanzübersicht wurde zwischenzeitlich geändert. Bitte neu laden.");
@@ -573,6 +570,14 @@ export async function closeFinanceBoard(user: User, financeBoardId: number, conf
     if (year.archivedAt) throw new FiscalYearError("Das Haushaltsjahr ist archiviert.");
     const accountIds = (await tx.select({ accountId: fiscalYearAccounts.accountId }).from(fiscalYearAccounts).where(eq(fiscalYearAccounts.fiscalYearId, year.id))).map(row => row.accountId);
     const openBooks = accountIds.length ? await tx.select({ name: cashbooks.name }).from(cashbooks).where(and(activeRows.cashbooks, inArray(cashbooks.accountId, accountIds), eq(cashbooks.year, year.year), isNull(cashbooks.closedAt))) : [];
+    // Serialize every remaining writer of the comparison before computing it: postings and
+    // corrections in the account's cashbooks (any year) and plans on still open application
+    // boards without year (or legacy sources). Boards and cashbooks of this year are closed.
+    if (locked.accountId != null) await tx.select({ id: cashbooks.id }).from(cashbooks).where(and(activeRows.cashbooks, eq(cashbooks.accountId, locked.accountId))).orderBy(asc(cashbooks.id)).for("share");
+    const sourceIds = (await tx.select({ boardId: financeBoardSources.boardId }).from(financeBoardSources).where(eq(financeBoardSources.financeBoardId, locked.id))).map(row => row.boardId);
+    await tx.select({ id: boards.id }).from(boards).where(and(activeRows.boards, eq(boards.isApplicationBoard, true), isNull(boards.closedAt), sourceIds.length ? sql`(${boards.fiscalYearId} is null or ${inArray(boards.id, sourceIds)})` : isNull(boards.fiscalYearId))).orderBy(asc(boards.id)).for("update");
+    const data = await loadFinanceData(locked);
+    const differences = forecastDifferences(data.live, data.actual);
     const problems: string[] = [];
     if (openBooks.length) problems.push(`Zuerst alle Kassenbücher des Jahres sperren: ${openBooks.map(row => row.name).join(", ")}.`);
     if (differences.length) problems.push(`Live- und tatsächliche Ausgaben weichen noch ab, es gibt also offene Einplanungen oder Fehler:\n${differences.map(row => `HT ${row.title}: live ${formatCents(row.live)}, tatsächlich ${formatCents(row.actual)}`).join("\n")}`);
@@ -610,7 +615,7 @@ export async function grantArchiveAccess(user: User, kind: "user" | "group", sub
   requireActiveAdmin(user);
   if (!validId(subjectId) || !["user", "group"].includes(kind)) throw new FiscalYearError("Ungültige Freigabe.");
   if (kind === "user") {
-    const [target] = await db.select({ id: users.id }).from(users).where(and(eq(users.id, subjectId), eq(users.isActive, true)));
+    const [target] = await db.select({ id: users.id }).from(users).where(and(eq(users.id, subjectId), eq(users.isActive, true), eq(users.isSystem, false)));
     if (!target) throw new FiscalYearError("Bitte eine aktive Person auswählen.");
     await db.insert(archiveAccess).values({ userId: subjectId }).onConflictDoNothing();
   } else {

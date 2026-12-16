@@ -11,20 +11,34 @@ import {snapshotCashbookSources,mergeSourceSnapshots,verifyCashbookFiles} from "
 import { sanitizeMultiLine, sanitizeSingleLine } from "@/lib/text";
 import { and, eq } from "drizzle-orm";
 import { db } from "@/lib/db";
-import { accounts, attachments, cards, cashbooks, cashbookAccess, cashbookEntries, cashbookActivity, users, groups, type User } from "@/lib/db/schema";
+import { accounts, attachments, cards, cashbooks, cashbookAccess, cashbookEntries, cashbookActivity, fiscalYears, fiscalYearAccounts, users, groups, type User } from "@/lib/db/schema";
+import { isSystemOwned } from "@/lib/system-user";
 import { cashbookAccountYearTaken } from "@/lib/finance-accounts";
 import { validateCashbookBudgetTitle } from "@/lib/budget-title-catalog";
 import { canAccessFinanceBoard, getFinanceBoardById } from "@/lib/finance";
 import { canAccessBoard, getBoardById } from "@/lib/authz";
 import { buildCardNumber } from "@/lib/numbering";
 import { defaultCashbookConfig, type CashbookConfig, type CashbookPayment, type CashbookRole } from "@/lib/cashbook-types";
-import { cashbookWriters, requireCashbook, requireCashbookEntry } from "./access";
+import { cashbookPermission, cashbookWriters, requireCashbook, requireCashbookEntry } from "./access";
 import { cashbookConfigSchema, validDate, validPurpose, validatePayment } from "./validation";
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 export async function activity(tx: Tx, user: User, bookId: number, entryId: number | null, type: string, detail: Record<string, unknown>) { await tx.insert(cashbookActivity).values({ cashbookId: bookId, entryId, userId: user.id, type, detail }); }
 export async function createCashbook(user: User, name: string, year = currentCashbookYear(), accountId: number | null = null) { name = sanitizeSingleLine(name); if (user.role !== "admin" || !user.isActive)
     throw new Error("Nur Administrationskonten dürfen Kassenbücher erstellen."); if (!name.trim() || name.length > 120)
     throw new Error("Bitte einen Namen mit höchstens 120 Zeichen eingeben."); if(!validCashbookYear(year))throw new Error("Bitte ein gültiges Kassenbuchjahr zwischen 1900 und 9998 eingeben."); return db.transaction(async (tx) => { if (accountId != null) await assertCashbookAccount(tx, accountId, year, null); const [book] = await tx.insert(cashbooks).values({ name: name.trim(), year, ownerId: user.id, config: defaultCashbookConfig, accountId }).returning(); await activity(tx, user, book.id, null, "created", { name: book.name, year:book.year, accountId }); return book.id; }); }
+/** Re-checks the acting person's live account state and manage permission on the locked cashbook row. */
+async function liveCashbookManager(tx: Tx, user: User, book: typeof cashbooks.$inferSelect): Promise<User> {
+    const [live] = await tx.select().from(users).where(eq(users.id, user.id)).for("share");
+    if (!live?.isActive || live.isSystem || await cashbookPermission(live, book) !== "manage")
+        throw new Error("Sie haben nicht die nötigen Rechte für dieses Kassenbuch.");
+    return live;
+}
+/** Cashbook of an account of a fiscal year (see isYearBound in lib/fiscal-years.ts; inlined to avoid an import cycle). */
+async function yearBoundCashbook(tx: Tx, book: typeof cashbooks.$inferSelect): Promise<boolean> {
+    if (book.accountId == null) return false;
+    const rows = await tx.select({ id: fiscalYears.id }).from(fiscalYears).innerJoin(fiscalYearAccounts, eq(fiscalYearAccounts.fiscalYearId, fiscalYears.id)).where(and(eq(fiscalYears.year, book.year), eq(fiscalYearAccounts.accountId, book.accountId))).limit(1);
+    return rows.length > 0;
+}
 /** One cashbook per account and calendar year (Migration 0118). */
 async function assertCashbookAccount(tx: Tx, accountId: number, year: number, exceptId: number | null) {
     if (!Number.isSafeInteger(accountId) || accountId < 1 || accountId > 2147483647) throw new Error("Ungültiges Konto.");
@@ -47,17 +61,23 @@ if (financeBoardId !== undefined && financeBoardId !== null && financeBoardId !=
  const source=await getFinanceBoardById(financeBoardId);
  if(!source||!await canAccessFinanceBoard(user,source))throw new Error("Bitte ein zugängliches Finanzboard auswählen.");
 }
-await db.transaction(async (tx) => { const [current] = await tx.select().from(cashbooks).where(trashAnd(activeRows.cashbooks, eq(cashbooks.id, id))).for("update"); if (current.revision !== revision)
+await db.transaction(async (tx) => { const [current] = await tx.select().from(cashbooks).where(trashAnd(activeRows.cashbooks, eq(cashbooks.id, id))).for("update"); if (!current)
+    throw new Error("Kassenbuch nicht verfügbar."); const live = await liveCashbookManager(tx, user, current); if (current.revision !== revision)
     throw new Error("Einstellungen wurden zwischenzeitlich geändert.");
     const calendarYear=year??current.year;if(!validCashbookYear(calendarYear))throw new Error("Bitte ein gültiges Kassenbuchjahr zwischen 1900 und 9998 eingeben.");
-    if(calendarYear!==current.year){const [posted]=await tx.select({id:cashbookEntries.id}).from(cashbookEntries).where(and(eq(cashbookEntries.cashbookId,id),eq(cashbookEntries.state,"posted"))).limit(1);if(posted)throw new Error("Das Kassenbuchjahr ist nach der ersten verbindlichen Buchung unveränderlich.");}
     const nextAccount=accountId===undefined?current.accountId:accountId;
+    // Fiscal-year cashbooks keep their account and year; only removing the account from the year deletes them.
+    if((nextAccount!==current.accountId||calendarYear!==current.year)&&(await isSystemOwned(current,tx)||await yearBoundCashbook(tx,current)))throw new Error("Konto und Jahr eines Kassenbuchs eines Haushaltsjahres sind unveränderlich.");
+    // Binding an account (or moving a bound book to another year) opens the account's application list; admins only.
+    if(nextAccount!=null&&(nextAccount!==current.accountId||calendarYear!==current.year)&&live.role!=="admin")throw new Error("Nur Administrationskonten dürfen einem Kassenbuch ein Konto zuordnen.");
+    if(calendarYear!==current.year){const [posted]=await tx.select({id:cashbookEntries.id}).from(cashbookEntries).where(and(eq(cashbookEntries.cashbookId,id),eq(cashbookEntries.state,"posted"))).limit(1);if(posted)throw new Error("Das Kassenbuchjahr ist nach der ersten verbindlichen Buchung unveränderlich.");}
     if(nextAccount!==current.accountId||(nextAccount!=null&&calendarYear!==current.year)){const [posted]=await tx.select({id:cashbookEntries.id}).from(cashbookEntries).where(and(eq(cashbookEntries.cashbookId,id),eq(cashbookEntries.state,"posted"))).limit(1);if(posted&&nextAccount!==current.accountId)throw new Error("Das Konto eines Kassenbuchs ist nach der ersten verbindlichen Buchung unveränderlich.");if(nextAccount!=null)await assertCashbookAccount(tx,nextAccount,calendarYear,id);}
     if(config.bookingNumbering.year?.trim())config={...config,bookingNumbering:{...config.bookingNumbering,year:String(calendarYear)}};
     if(config.numbering.year.trim())config={...config,numbering:{...config.numbering,year:String(calendarYear)}};
     await tx.update(cashbooks).set({ config, year:calendarYear, accountId:nextAccount, revision: revision + 1, ...(financeBoardId !== undefined ? {financeBoardId} : {}) }).where(eq(cashbooks.id, id)); await activity(tx, user, id, null, "settings", { before: {...current.config,year:current.year,financeBoardId:current.financeBoardId,accountId:current.accountId}, after: {...config,year:calendarYear,financeBoardId:financeBoardId===undefined?current.financeBoardId:financeBoardId,accountId:nextAccount} }); }); }
 export async function saveCashbookGrant(user: User, id: number, kind: "user" | "group", subjectId: number, access: "read" | "write" | "remove") { await requireCashbook(user, id, "manage"); const [subject] = kind === "user" ? await db.select({ name: users.username }).from(users).where(eq(users.id, subjectId)) : await db.select({ name: groups.name }).from(groups).where(trashAnd(activeRows.groups, eq(groups.id, subjectId))); if (!subject)
-    throw new Error("Die Person oder Gruppe ist nicht verfügbar."); await db.transaction(async (tx) => { await tx.select({ id: cashbooks.id }).from(cashbooks).where(trashAnd(activeRows.cashbooks, eq(cashbooks.id, id))).for("update"); const field = kind === "user" ? cashbookAccess.userId : cashbookAccess.groupId; const where = and(eq(cashbookAccess.cashbookId, id), eq(field, subjectId)); const before = await tx.select().from(cashbookAccess).where(trashAnd(activeRows.cashbookAccess, where)); await tx.delete(cashbookAccess).where(where); if (access !== "remove")
+    throw new Error("Die Person oder Gruppe ist nicht verfügbar."); await db.transaction(async (tx) => { const [current] = await tx.select().from(cashbooks).where(trashAnd(activeRows.cashbooks, eq(cashbooks.id, id))).for("update"); if (!current)
+    throw new Error("Kassenbuch nicht verfügbar."); await liveCashbookManager(tx, user, current); const field = kind === "user" ? cashbookAccess.userId : cashbookAccess.groupId; const where = and(eq(cashbookAccess.cashbookId, id), eq(field, subjectId)); const before = await tx.select().from(cashbookAccess).where(trashAnd(activeRows.cashbookAccess, where)); await tx.delete(cashbookAccess).where(where); if (access !== "remove")
     await tx.insert(cashbookAccess).values({ cashbookId: id, ...(kind === "user" ? { userId: subjectId } : { groupId: subjectId }), accessLevel: access }); await activity(tx, user, id, null, "sharing", { kind, subjectId, subjectName: subject.name, before, after: access }); }); }
 async function validateSource(user: User, book: typeof cashbooks.$inferSelect, data: CashbookPayment) {
     if (data.business) {
@@ -139,6 +159,8 @@ export async function transitionCashbook(user: User, id: number, revision: numbe
         const liveAccess = await requireCashbook(user, book.id);
         if (liveAccess.permission !== permission || liveAccess.book.revision !== book.revision)
             throw new Error("Die Kassenbuchrechte wurden geändert. Bitte neu laden.");
+        if (liveAccess.book.closedAt)
+            throw new Error("Dieses Kassenbuch ist gesperrt.");
         const writers = await cashbookWriters(liveAccess.book);
         const [entry] = await tx.select().from(cashbookEntries).where(trashAnd(activeRows.cashbookEntries, eq(cashbookEntries.id, id))).for("update");
         if (entry.revision !== revision)

@@ -4,6 +4,8 @@ import type {Table} from "@/lib/export";
 import {tablesToPdf,tablesToXlsx} from "@/lib/export";
 import {ExportSelectionError,parseExportSelection,selectExportTable,sortCompleteExportTable} from "@/lib/export-selection";
 import {formatDateTime} from "@/lib/dates";
+/** Per user: XLSX protection and PDF rendering are CPU-heavy (finance and cashbook export routes). */
+export const TABLE_EXPORT_RATE_LIMIT={limit:20,windowMs:60_000} as const;
 export async function exportDownload(request:Request,table:Table,name:string):Promise<Response>{
  try{
   const url=new URL(request.url),format=url.searchParams.get("format")??"xlsx";

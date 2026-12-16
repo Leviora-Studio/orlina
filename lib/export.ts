@@ -46,7 +46,7 @@ function excelDate(value:Cell,dateType:"date"|"datetime"):Cell{
   return Date.UTC(Number(parts.year),Number(parts.month)-1,Number(parts.day),Number(parts.hour),Number(parts.minute),Number(parts.second))/86400000+25569;
 }
 export async function tablesToXlsx(tables: Table[], options:{protect?:boolean}={}): Promise<Uint8Array> {
-  return buildXlsx(
+  return await buildXlsx(
     tables.map((t) => ({
       name: t.title,
       protected:options.protect,

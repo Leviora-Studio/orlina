@@ -6,7 +6,7 @@ import {
   canAccessInventoryBoard,
   getInventoryBoardById,
 } from "@/lib/inventory";
-import { inventoryChangeSSE } from "@/lib/sse";
+import { inventoryChangeSSE, userSseQuota } from "@/lib/sse";
 
 import { getSession } from "@/lib/auth/session";
 
@@ -32,5 +32,5 @@ export async function GET(
   return inventoryChangeSSE(request.signal, (c) => c.boardId === boardId, async () => {
     const current = await resolveSessionUser(session);const currentBoard = await getInventoryBoardById(boardId);
     return !!current && !!currentBoard && await canAccessInventoryBoard(current,currentBoard);
-  });
+  }, userSseQuota(user.id));
 }

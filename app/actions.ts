@@ -44,7 +44,7 @@ export async function submitAntragAction(
   // Spam-Schutz: Honeypot + signierte Zeitfalle. Honeypot und „zu schnell
   // ausgefüllt" werden still verworfen (gefälschte „Danke"-Bestätigung), ohne
   // dass etwas angelegt wird.
-  const timing = await checkFormTiming(formData.get("ts"), formData.get("sig"));
+  const timing = await checkFormTiming("application", formData.get("ts"), formData.get("sig"));
   if (isHoneypotFilled(formData.get("website")) || timing === "too_fast") {
     return { ok: true };
   }
@@ -52,7 +52,7 @@ export async function submitAntragAction(
   // offener Tab, Netzwechsel). Sichtbare Meldung statt stiller Fake-Bestätigung:
   // Sonst hielte der Antragsteller einen nie angelegten Antrag für eingereicht.
   if (timing === "invalid") {
-    return { error: FORM_GUARD_EXPIRED_MESSAGE, guard: await makeFormGuard() };
+    return { error: FORM_GUARD_EXPIRED_MESSAGE, guard: await makeFormGuard("application") };
   }
 
   const result = await submitPublicApplication(

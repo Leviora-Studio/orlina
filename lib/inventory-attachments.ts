@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Leviora Studio
 
+import { isDbId } from "@/lib/db-id";
 import { activeRows } from "@/lib/trash-visibility";
 import { and as trashAnd } from "drizzle-orm";
 import { join } from "node:path";
@@ -52,7 +53,7 @@ export async function listInventoryAttachments(
 export async function listLoanAttachments(
   loanId: number,
 ): Promise<InventoryAttachment[]> {
-  if (!Number.isInteger(loanId)) return [];
+  if (!isDbId(loanId)) return [];
   return db
     .select()
     .from(inventoryAttachments)
@@ -63,7 +64,7 @@ export async function listLoanAttachments(
 export async function getInventoryAttachmentById(
   id: number,
 ): Promise<InventoryAttachment | undefined> {
-  if (!Number.isInteger(id)) return undefined;
+  if (!isDbId(id)) return undefined;
   const [row] = await db
     .select()
     .from(inventoryAttachments)

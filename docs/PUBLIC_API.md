@@ -629,8 +629,11 @@ Standortliste neu laden; alte Standort-IDs dürfen nicht weiterverwendet werden.
 **Finanzanträge-Modul:** Finanzanträge werden ausschließlich über das
 Antragsportal im Browser gestellt (Assistent mit Entwurfslink, gesiegeltes
 Antrags-PDF). Die öffentliche API bietet dafür keine Funktion: Standorte dieses
-Moduls erscheinen nicht in `/locations`, und `POST /applications` lehnt sie mit
-„Finanzanträge werden ausschließlich über das Antragsportal gestellt.“ ab. Ist das
+Moduls erscheinen nicht in `/locations`, und `POST /applications` lehnt aktiv im
+Portal angebotene Standorte mit „Finanzanträge werden ausschließlich über das
+Antragsportal gestellt.“ ab. Deaktivierte oder nicht angebotene Standorte erhalten
+dieselbe allgemeine Meldung wie unbekannte („Der gewählte Standort ist nicht
+verfügbar.“), damit die Antwort ihre Existenz nicht verrät. Ist das
 Finanzanträge-Modul aktiv, ist die Standortliste der API deshalb leer.
 `attachmentFields` und `requiredAttachmentFields` bleiben aus Kompatibilitätsgründen
 im Schema, werden aber nicht mehr geliefert; beim Standort-Modul gilt unverändert:

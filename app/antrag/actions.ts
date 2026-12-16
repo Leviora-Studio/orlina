@@ -26,14 +26,16 @@ const message = (error: unknown, fallback: string) => error instanceof DraftErro
 /** Schritt 1: Studierendenausweis hochladen; erst danach entsteht der Entwurf. */
 export async function createDraftAction(_previous: State, form: FormData): Promise<State> {
   if (!(await allowFormRequest("application-draft"))) return { error: "Zu viele Anfragen. Bitte versuche es in einer Minute erneut." };
-  const timing = await checkFormTiming(form.get("ts"), form.get("sig"));
-  if (isHoneypotFilled(form.get("website")) || timing === "too_fast") return { error: "Bitte versuche es erneut." , guard: await makeFormGuard() };
-  if (timing === "invalid") return { error: FORM_GUARD_EXPIRED_MESSAGE, guard: await makeFormGuard() };
+  const timing = await checkFormTiming("application-draft", form.get("ts"), form.get("sig"));
+  // Honeypot/„zu schnell“: kein frisches Token (lib/antispam.ts); das bisherige bleibt gültig.
+  if (isHoneypotFilled(form.get("website")) || timing === "too_fast") return { error: "Bitte versuche es erneut." };
+  const guard = await makeFormGuard("application-draft");
+  if (timing === "invalid") return { error: FORM_GUARD_EXPIRED_MESSAGE, guard };
   const file = form.get("student_card");
-  if (!(file instanceof File) || !file.size) return { error: "Bitte wähle deinen Studierendenausweis aus (PDF, PNG oder JPG).", guard: await makeFormGuard() };
+  if (!(file instanceof File) || !file.size) return { error: "Bitte wähle deinen Studierendenausweis aus (PDF, PNG oder JPG).", guard };
   let token: string;
   try { token = await createDraft(file); }
-  catch (error) { return { error: message(error, "Der Entwurf konnte nicht angelegt werden."), guard: await makeFormGuard() }; }
+  catch (error) { return { error: message(error, "Der Entwurf konnte nicht angelegt werden."), guard }; }
   redirect(`/antrag/entwurf/${token}?neu=1`);
 }
 

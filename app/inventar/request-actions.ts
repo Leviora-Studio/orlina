@@ -17,13 +17,15 @@ import {
   getAvailableItemQuantity,
   getInventoryItemById,
 } from "@/lib/inventory-items";
-import { getPublicInventoryBoardById } from "@/lib/inventory-public";
+import { getPublicInventoryBoardById, publicGroupsEnabled } from "@/lib/inventory-public";
 import {
   createLoanRequest,
+  LOAN_BORROWER_MAX,
+  LOAN_PURPOSE_MAX,
   LoanCapacityError,
   type LoanUnit,
 } from "@/lib/inventory-loans";
-import { saveNamedFile, validateUpload } from "@/lib/attachments";
+import { saveNamedFile, validateUploadContent } from "@/lib/attachments";
 import { STUDENT_CARD_MIME } from "@/lib/inventory-attachment-kinds";
 import { sanitizeSingleLine } from "@/lib/text";
 import { emailAddressSchema } from "@/lib/email-validation";
@@ -86,7 +88,7 @@ export async function createInventoryLoanRequestAction(
   // etwas anzulegen: Der Bot soll nicht lernen, woran er scheitert. Für einen
   // Menschen sind die 3 Sekunden hier ohnehin unerreichbar (Name, E-Mail, zwei
   // Zeitpunkte, Zweck und ein Datei-Upload).
-  const timing = await checkFormTiming(formData.get("ts"), formData.get("sig"));
+  const timing = await checkFormTiming("inventory-request", formData.get("ts"), formData.get("sig"));
   if (isHoneypotFilled(formData.get("website")) || timing === "too_fast") {
     return { ok: true };
   }
@@ -99,7 +101,7 @@ export async function createInventoryLoanRequestAction(
     return {
       error: FORM_GUARD_EXPIRED_MESSAGE,
       values,
-      guard: await makeFormGuard(),
+      guard: await makeFormGuard("inventory-request"),
     };
   }
 
@@ -115,6 +117,13 @@ export async function createInventoryLoanRequestAction(
   if (missing.length) {
     return { error: `Bitte ergänze: ${missing.join(", ")}.`, values };
   }
+  // Längengrenzen wie beim internen Vorgang — vor jedem Datei-/DB-Zugriff.
+  if (values.borrower.length > LOAN_BORROWER_MAX) {
+    return { error: `Der Name darf höchstens ${LOAN_BORROWER_MAX} Zeichen lang sein.`, values };
+  }
+  if (values.purpose.length > LOAN_PURPOSE_MAX) {
+    return { error: `Verwendungsort / Zweck darf höchstens ${LOAN_PURPOSE_MAX} Zeichen lang sein.`, values };
+  }
 
   // Studierendenausweis ist PFLICHT — serverseitig geprüft (das HTML-`required`
   // ist nur Komfort und lässt sich umgehen). Vor jedem DB-Zugriff prüfen, damit
@@ -126,7 +135,7 @@ export async function createInventoryLoanRequestAction(
       values,
     };
   }
-  const fileError = validateUpload(studentCardFile, STUDENT_CARD_MIME);
+  const fileError = await validateUploadContent(studentCardFile, STUDENT_CARD_MIME);
   if (fileError) {
     return {
       error: `Studierendenausweis: ${fileError} Erlaubt sind PDF, PNG und JPG.`,
@@ -139,11 +148,14 @@ export async function createInventoryLoanRequestAction(
   const groupName = String(formData.get("groupName") ?? "").trim();
   let units: LoanUnit[];
 
+  // Eine einheitliche Meldung für „gibt es nicht", „nicht öffentlich" und
+  // „nicht entleihbar": die Antwort verrät nichts über interne Bestände.
+  const unavailable = { error: "Dieser Gegenstand ist nicht verfügbar.", values };
   if (groupName) {
     const boardId = Number(formData.get("boardId"));
     const board = await getPublicInventoryBoardById(boardId);
-    if (!board)
-      return { error: "Dieses Inventar ist nicht öffentlich.", values };
+    // Obergruppen nur bei aktiviertem Feld (öffentlich sonst nicht sichtbar).
+    if (!board || !(await publicGroupsEnabled(board.id))) return unavailable;
     const quantity = Math.floor(Number(values.quantity));
     if (!Number.isFinite(quantity) || quantity < 1)
       return { error: "Bitte eine gültige Stückzahl wählen.", values };
@@ -167,12 +179,8 @@ export async function createInventoryLoanRequestAction(
   } else {
     const itemId = Number(formData.get("itemId"));
     const item = await getInventoryItemById(itemId);
-    if (!item) return { error: "Gegenstand nicht gefunden.", values };
-    const board = await getPublicInventoryBoardById(item.boardId);
-    if (!board)
-      return { error: "Dieses Inventar ist nicht öffentlich.", values };
-    if (!item.lendable || item.condition !== "active")
-      return { error: "Dieser Gegenstand ist nicht verfügbar.", values };
+    if (!item || !item.lendable || item.condition !== "active") return unavailable;
+    if (!(await getPublicInventoryBoardById(item.boardId))) return unavailable;
     if (item.quantity > 1) {
       // Mengen-Gegenstand: gewünschte Menge gegen die Verfügbarkeit prüfen.
       const avail = await getAvailableItemQuantity(item.id);

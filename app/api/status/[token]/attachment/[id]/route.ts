@@ -11,6 +11,9 @@ import { absPath, contentDisposition } from "@/lib/attachments";
 import { resolveApplicationCardId } from "@/lib/public-status";
 import { PUBLIC_ATTACHMENT_KINDS } from "@/lib/constants";
 import { verifyStoredApplicationPdf } from "@/lib/application-portal/verify";
+import { parseApiId } from "@/lib/api";
+import { isValidStatusToken } from "@/lib/public-status-url";
+import { rateLimit, requestClientKey } from "@/lib/rate-limit";
 
 export const dynamic = "force-dynamic";
 
@@ -22,12 +25,19 @@ const PUBLIC = new Set<string>(PUBLIC_ATTACHMENT_KINDS);
  * (b) ein öffentlich sichtbarer Typ sind (kein Studierendenausweis).
  */
 export async function GET(
-  _request: Request,
+  request: Request,
   { params }: { params: Promise<{ token: string; id: string }> },
 ) {
   const { token, id } = await params;
-  const attId = Number(id);
-  if (!Number.isInteger(attId)) return new Response("Not found", { status: 404 });
+  const attId = parseApiId(id);
+  // Format vor jeder DB-/Dateiarbeit prüfen; liest bis zu 25 MB und hasht sie.
+  if (attId == null || !isValidStatusToken(token)) return new Response("Not found", { status: 404 });
+  if (!rateLimit(requestClientKey("status-attachment", request), 120, 60_000)) {
+    return new Response("Zu viele Anfragen.", {
+      status: 429,
+      headers: { "Retry-After": "60", "Cache-Control": "private, no-store" },
+    });
+  }
 
   const [row] = await db
     .select({ att: attachments, cardToken: cards.token, lockedAt: cards.lockedAt })

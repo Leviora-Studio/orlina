@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Leviora Studio
 
+import { isDbId } from "@/lib/db-id";
 import { activeRows } from "@/lib/trash-visibility";
 import { and as trashAnd } from "drizzle-orm";
 import {
@@ -154,20 +155,28 @@ export type LoanInput = {
  * PostgreSQL ab — die öffentliche Anfrage endete dann in einem von außen
  * auslösbaren 500 statt einer Validierungsmeldung.
  */
+/** Längengrenzen der Vorgangstexte (öffentliche Anfrage weist Überlängen ab). */
+export const LOAN_BORROWER_MAX = 200;
+export const LOAN_PURPOSE_MAX = 500;
+const LOAN_EMAIL_MAX = 320;
+const LOAN_NOTES_MAX = 2000;
+
 function normalizeLoanInput(data: LoanInput): LoanInput {
-  const single = (v: string | null): string | null => {
+  // Zusätzlich zur Prüfung an den Eingängen gekappt (Verteidigung in der Tiefe):
+  // die Texte wandern in Karte, Outbox und Bestätigungs-PDF.
+  const single = (v: string | null, max: number): string | null => {
     if (v == null) return null;
-    const s = sanitizeSingleLine(v);
+    const s = sanitizeSingleLine(v).slice(0, max);
     return s === "" ? null : s;
   };
   return {
-    borrower: sanitizeSingleLine(data.borrower),
-    borrowerEmail: single(data.borrowerEmail),
-    purpose: single(data.purpose),
+    borrower: sanitizeSingleLine(data.borrower).slice(0, LOAN_BORROWER_MAX),
+    borrowerEmail: single(data.borrowerEmail, LOAN_EMAIL_MAX),
+    purpose: single(data.purpose, LOAN_PURPOSE_MAX),
     startDate: data.startDate,
     endDate: data.endDate,
     // Mehrzeilig: innere Umbrüche sind Inhalt (interne Notizen).
-    notes: data.notes == null ? null : sanitizeMultiLine(data.notes) || null,
+    notes: data.notes == null ? null : sanitizeMultiLine(data.notes).slice(0, LOAN_NOTES_MAX) || null,
   };
 }
 
@@ -190,7 +199,7 @@ export async function listLoans(itemId: number): Promise<InternalInventoryLoan[]
 export async function getLoanById(
   loanId: number,
 ): Promise<InternalInventoryLoan | undefined> {
-  if (!Number.isInteger(loanId)) return undefined;
+  if (!isDbId(loanId)) return undefined;
   const [row] = await db
     .select(internalLoanColumns)
     .from(inventoryLoans)
@@ -532,12 +541,24 @@ export async function createLoan(
   throw new Error("Konnte den Vorgang nicht anlegen (Token-Kollision).");
 }
 
-/** Vorgang als zurückgegeben markieren (beendet den laufenden Entleihzeitraum). */
+/**
+ * Vorgang als zurückgegeben markieren (beendet den laufenden Entleihzeitraum).
+ * Nur laufende, noch nicht zurückgegebene Vorgänge OHNE Tracking-Karte — bei
+ * kartengeführten Vorgängen ist allein die Kartenspalte maßgeblich, und End-
+ * zustände (abgelehnt/zurückgezogen) dürfen nicht wieder auftauchen.
+ */
 export async function returnLoan(loanId: number): Promise<void> {
   await db
     .update(inventoryLoans)
     .set({ returnedAt: new Date(), status: "returned" })
-    .where(eq(inventoryLoans.id, loanId));
+    .where(
+      and(
+        eq(inventoryLoans.id, loanId),
+        eq(inventoryLoans.status, "active"),
+        isNull(inventoryLoans.returnedAt),
+        isNull(inventoryLoans.cardId),
+      ),
+    );
 }
 
 export async function deleteLoan(loanId: number, actorUserId: number | null = null): Promise<void> {
@@ -807,11 +828,15 @@ export async function syncLoanFromCard(
     );
 
     const [loan] = await tx
-      .select({ id: inventoryLoans.id, itemId: inventoryLoans.itemId })
+      .select({ id: inventoryLoans.id, itemId: inventoryLoans.itemId, status: inventoryLoans.status })
       .from(inventoryLoans)
       .where(trashAnd(activeRows.inventoryLoans, eq(inventoryLoans.cardId, cardId)))
       .limit(1);
-    if (!loan) return;
+    // Endzustände sind endgültig: Eine liegengebliebene Tracking-Karte eines
+    // abgelehnten/zurückgezogenen Vorgangs darf ihn in KEINEM Zweig wieder
+    // beleben (sonst „returned"/„active" oder zurück auf „Vertrag bereitgestellt"
+    // samt erneutem öffentlichem Vertrags-Upload über den alten Status-Link).
+    if (!loan || loan.status === "rejected" || loan.status === "withdrawn") return;
 
     // Aktuellen Kartenstatus frisch lesen (maßgeblich für die Ableitung).
     const [card] = await tx
@@ -839,7 +864,11 @@ export async function syncLoanFromCard(
         .update(inventoryLoans)
         .set({ status: "returned", returnedAt: new Date() })
         .where(
-          and(eq(inventoryLoans.id, loan.id), isNull(inventoryLoans.returnedAt)),
+          and(
+            eq(inventoryLoans.id, loan.id),
+            isNull(inventoryLoans.returnedAt),
+            notInArray(inventoryLoans.status, ["rejected", "withdrawn"]),
+          ),
         );
     } else if (cfg.activeId != null && curStatus === cfg.activeId) {
       // Ausgeliehen: aus einem Pending-Zustand (Anfrage → Ausleihe) ODER zurück
@@ -919,17 +948,82 @@ export async function getLoanCardProgress(
   };
 }
 
-/** Anfrage annehmen → laufender Vorgang (nur aus einem Pending-Zustand). */
+/**
+ * Prüft unter den Stück-Sperren (`LOAN_REQUEST_LOCK_NS`, aufsteigend — dieselbe
+ * Reihenfolge wie Anfrage/Anlage), ob alle Einheiten eines Vorgangs noch frei
+ * sind. Offene Anfragen reservieren keinen Bestand; erst die Aktivierung belegt
+ * ihn. Ohne diese Prüfung ließen sich zwei Anfragen auf denselben Bestand
+ * nacheinander oder gleichzeitig aktivieren (Überbuchung). Nicht entleihbare
+ * oder defekte/verlorene Stücke haben freie Menge 0 und blockieren ebenfalls.
+ * Der Vorgang selbst darf zu diesem Zeitpunkt noch nicht als verliehen zählen.
+ */
+async function lockAndCheckLoanCapacity(tx: Tx, loanId: number): Promise<boolean> {
+  const units = await tx
+    .select({ itemId: inventoryLoanItems.itemId, quantity: inventoryLoanItems.quantity })
+    .from(inventoryLoanItems)
+    .where(eq(inventoryLoanItems.loanId, loanId));
+  if (!units.length) return false;
+  for (const lockItemId of loanRequestLockIds(units)) {
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(${LOAN_REQUEST_LOCK_NS}, ${lockItemId})`);
+  }
+  const free = await getFreeQuantities(units.map((u) => u.itemId), { tx });
+  return units.every((u) => u.quantity <= (free.get(u.itemId) ?? 0));
+}
+
+/**
+ * Anfrage annehmen → laufender Vorgang. Nur mit unterschriebenem Vertrag und
+ * nur ohne Tracking-Karte (kartengeführt aktiviert allein die Kartenspalte).
+ * Wirft `LoanCapacityError`, wenn der Bestand inzwischen vergeben ist.
+ */
 export async function approveLoan(loanId: number): Promise<void> {
-  await db
-    .update(inventoryLoans)
-    .set({ status: "active" })
-    .where(
-      and(
-        eq(inventoryLoans.id, loanId),
-        inArray(inventoryLoans.status, [...PENDING_LOAN_STATUSES]),
-      ),
-    );
+  await db.transaction(async (tx) => {
+    const [loan] = await tx
+      .select({ status: inventoryLoans.status, cardId: inventoryLoans.cardId })
+      .from(inventoryLoans)
+      .where(trashAnd(activeRows.inventoryLoans, eq(inventoryLoans.id, loanId)))
+      .for("update");
+    if (!loan || loan.status !== "contract_signed" || loan.cardId != null) return;
+    if (!(await lockAndCheckLoanCapacity(tx, loanId))) throw new LoanCapacityError();
+    await tx
+      .update(inventoryLoans)
+      .set({ status: "active" })
+      .where(
+        and(
+          eq(inventoryLoans.id, loanId),
+          eq(inventoryLoans.status, "contract_signed"),
+          isNull(inventoryLoans.cardId),
+        ),
+      );
+  });
+}
+
+/**
+ * Vor dem Verschieben einer Tracking-Karte (innerhalb derselben Transaktion,
+ * die die Karte sperrt und verschiebt): Erreicht die Karte die „in Ausleihe"-
+ * Spalte, muss der Bestand des Vorgangs unter den Stück-Sperren noch frei sein
+ * — sonst würde die Kartenposition denselben Bestand ein zweites Mal belegen.
+ * Gibt eine Fehlermeldung zurück (Verschieben wird abgelehnt) oder null.
+ * Endzustände (abgelehnt/zurückgezogen) belegen nie Bestand und sind frei.
+ */
+export async function loanCardMoveError(tx: Tx, cardId: number, targetStatusId: number): Promise<string | null> {
+  const [loan] = await tx
+    .select({ id: inventoryLoans.id, itemId: inventoryLoans.itemId, status: inventoryLoans.status })
+    .from(inventoryLoans)
+    .where(trashAnd(activeRows.inventoryLoans, eq(inventoryLoans.cardId, cardId)))
+    .limit(1);
+  if (!loan || loan.status === "rejected" || loan.status === "withdrawn") return null;
+  const [cfg] = await tx
+    .select({ activeId: inventoryBoards.loanActiveStatusId })
+    .from(inventoryItems)
+    .innerJoin(inventoryBoards, trashAnd(activeRows.inventoryBoards, eq(inventoryBoards.id, inventoryItems.boardId)))
+    .where(trashAnd(activeRows.inventoryItems, eq(inventoryItems.id, loan.itemId)))
+    .limit(1);
+  if (cfg?.activeId == null || cfg.activeId !== targetStatusId) return null;
+  const [card] = await tx.select({ statusId: cards.statusId }).from(cards).where(eq(cards.id, cardId)).limit(1);
+  if (card?.statusId === cfg.activeId) return null; // zählt bereits als verliehen
+  return (await lockAndCheckLoanCapacity(tx, loan.id))
+    ? null
+    : "Nicht genug freier Bestand: Mindestens ein Stück dieses Vorgangs ist bereits verliehen oder nicht entleihbar.";
 }
 
 /** Anfrage ablehnen (jederzeit vor der Annahme möglich). */
@@ -1236,8 +1330,12 @@ export async function getActiveLoanMap(
           ? ne(inventoryLoans.id, opts.excludeLoanId)
           : undefined,
         or(
-          // Kartengeführt: Karte liegt in der „ausgeliehen"-Spalte (und der
-          // Vorgang ist nicht bereits zurückgegeben).
+          // Kartengeführt: Karte liegt in der „ausgeliehen"-Spalte. Allein die
+          // Kartenposition zählt — auch wenn `returnedAt` noch gesetzt ist: Wird
+          // die Karte aus „Zurückgegeben" zurückgezogen, löscht `syncLoanFromCard`
+          // `returnedAt` erst in einer eigenen Transaktion nach dem Commit der
+          // Verschiebung. Dazwischen (Sperren bereits frei) dürfte sonst ein
+          // zweiter Vorgang denselben Bestand belegen.
           //
           // Die Endzustände `rejected`/`withdrawn` sind ausgenommen: Sie
           // erreicht `syncLoanFromCard` nicht mehr (sein UPDATE ist auf
@@ -1250,7 +1348,6 @@ export async function getActiveLoanMap(
             isNotNull(inventoryBoards.loanActiveStatusId),
             isNotNull(inventoryLoans.cardId),
             eq(cards.statusId, inventoryBoards.loanActiveStatusId),
-            isNull(inventoryLoans.returnedAt),
             notInArray(inventoryLoans.status, ["rejected", "withdrawn"]),
           ),
           // Fallback: klassischer aktiver Vorgang ohne Karten-Trigger.
@@ -1365,7 +1462,7 @@ export async function listDefects(itemId: number): Promise<DefectView[]> {
 export async function getDefectById(
   defectId: number,
 ): Promise<InventoryDefect | undefined> {
-  if (!Number.isInteger(defectId)) return undefined;
+  if (!isDbId(defectId)) return undefined;
   const [row] = await db
     .select()
     .from(inventoryDefects)

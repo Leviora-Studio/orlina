@@ -28,7 +28,7 @@ export default async function SealPage() {
     <section className="card mt-6 space-y-4 p-6">
       <h2 className="text-lg font-semibold">Antrag prüfen</h2>
       <p className="text-sm text-secondary">Lade einen Antrag oder einen Antragsbescheid als PDF hoch. Orlina vergleicht ihn mit den gespeicherten Prüfsummen.</p>
-      <VerifyForm action={verifyPublicDocumentAction} guard={await makeFormGuard()} />
+      <VerifyForm action={verifyPublicDocumentAction} guard={await makeFormGuard("document-verify")} />
     </section>
   </main>;
 }

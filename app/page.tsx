@@ -28,7 +28,7 @@ export default async function Home() {
     .select({ id: formDocuments.id, filename: formDocuments.filename })
     .from(formDocuments)
     .orderBy(asc(formDocuments.position), asc(formDocuments.id));
-  const guard = await makeFormGuard();
+  const guard = await makeFormGuard("application");
 
   return (
     <main className="mx-auto max-w-5xl px-4 pb-16 pt-8 sm:pt-10">

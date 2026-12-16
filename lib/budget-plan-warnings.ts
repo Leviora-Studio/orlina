@@ -8,7 +8,7 @@
 // unverändert maßgeblich, REST/MCP prüfen nicht).
 import { and as trashAnd, eq, inArray } from "drizzle-orm";
 import { db } from "@/lib/db";
-import { accounts, boards, cardBudgetPlans, cardBudgetPositions, cards, financePlanItems, type User } from "@/lib/db/schema";
+import { accounts, boardAccounts, boards, cardBudgetPlans, cardBudgetPositions, cards, financePlanItems, type User } from "@/lib/db/schema";
 import { activeRows } from "@/lib/trash-visibility";
 import { canEditBoard } from "@/lib/authz";
 import { noForecastStatusIds } from "@/lib/application-board-roles";
@@ -16,6 +16,7 @@ import { parseBudgetPlan, type BudgetPlanAllocation } from "@/lib/card-budget-pl
 import { currentVersion, versionItems } from "@/lib/application-portal/versions";
 import { normalizeItemAllocations } from "@/lib/application-portal/item-plan";
 import { accountFinanceBoardId, cardPlanYear } from "@/lib/finance-accounts";
+import { yearAccountIds } from "@/lib/fiscal-years";
 import { accountFinanceProjection } from "@/lib/finance-account-data";
 import { canAccessFinanceBoard, getFinanceBoardById } from "@/lib/finance";
 import { effectivePlannedAmount } from "@/lib/finance-plan";
@@ -85,9 +86,15 @@ export async function budgetPlanWarnings(user: User, cardId: number, input: unkn
     : [{ amount: card.approvedAmount ?? 0, budgetTitle: card.budgetTitle ?? "", accountId: card.accountId }];
 
   const year = await cardPlanYear(cardId);
-  const accountIds = [...new Set(next.flatMap(row => row.accountId ? [row.accountId] : []))];
-  if (!accountIds.length) return [];
-  const accountNames = new Map((await db.select({ id: accounts.id, name: accounts.name }).from(accounts).where(inArray(accounts.id, accountIds))).map(row => [row.id, row.name]));
+  // Only accounts the shared writer would accept for this board (writeBudgetPlan): board selection,
+  // otherwise the fiscal year's accounts, otherwise all; accounts already stored on the plan stay valid.
+  const boardAllowed = (await db.select({ accountId: boardAccounts.accountId }).from(boardAccounts).where(eq(boardAccounts.boardId, board.id))).map(row => row.accountId);
+  const allowed = boardAllowed.length ? boardAllowed : (await yearAccountIds(board)) ?? [];
+  const permitted = (accountId: number) => !allowed.length || allowed.includes(accountId) || before.some(row => row.accountId === accountId);
+  const requested = [...new Set(next.flatMap(row => row.accountId && permitted(row.accountId) ? [row.accountId] : []))];
+  if (!requested.length) return [];
+  const accountNames = new Map((await db.select({ id: accounts.id, name: accounts.name }).from(accounts).where(trashAnd(activeRows.accounts, inArray(accounts.id, requested)))).map(row => [row.id, row.name]));
+  const accountIds = requested.filter(id => accountNames.has(id));
   const warnings: BudgetPlanWarning[] = [];
   for (const accountId of accountIds) {
     const financeBoardId = await accountFinanceBoardId(accountId, year);

@@ -45,3 +45,20 @@ export const STUDENT_CARD_MIME = [
 /** `accept`-Wert des Datei-Inputs für den Studierendenausweis. */
 export const STUDENT_CARD_ACCEPT =
   "application/pdf,image/png,image/jpeg,.pdf,.png,.jpg,.jpeg";
+
+/**
+ * Für Client-Komponenten projizierte Inventardatei — ohne Speicherpfad und
+ * sonstige interne Spalten. Server-Seiten übergeben nur diese Form.
+ */
+export type ClientInventoryAttachment = {
+  id: number;
+  kind: string;
+  filename: string;
+  mime: string;
+  uploadedAt: Date;
+  uploadedBy: number | null;
+};
+
+export function toClientInventoryAttachment(a: ClientInventoryAttachment): ClientInventoryAttachment {
+  return { id: a.id, kind: a.kind, filename: a.filename, mime: a.mime, uploadedAt: a.uploadedAt, uploadedBy: a.uploadedBy };
+}

@@ -3,13 +3,15 @@
 
 import { activeRows } from "@/lib/trash-visibility";
 import { and as trashAnd } from "drizzle-orm";
-import { and, asc, eq, gte } from "drizzle-orm";
+import { and, asc, eq, gte, inArray } from "drizzle-orm";
 import { db } from "@/lib/db";
 import {
+  inventoryBoardFields,
   inventoryBoards,
   inventoryItems,
   inventoryOverviewConfig,
 } from "@/lib/db/schema";
+import { maskHiddenInventoryFields } from "@/lib/inventory-field-projection";
 
 /** Singleton-Konfiguration (Mindestpreis in Cent); legt sie bei Bedarf an. */
 export async function getOverviewMinPrice(): Promise<number> {
@@ -62,10 +64,14 @@ export type OverviewItem = {
 /**
  * Alle Artikel (einzeln, ohne Summe zwischendrin) aus den einbezogenen Boards
  * mit Preis ≥ Mindestpreis. Für das Anlagenverzeichnis (gesetzliche Nachweise).
+ * Am jeweiligen Inventar ausgeblendete Felder (Nummer, Seriennummer, Preis,
+ * Kaufdatum, Händler) werden wie in der Board-Ansicht maskiert; der Gesamtwert
+ * summiert nur sichtbare Preise (`hiddenPrices` = Anzahl ohne sichtbaren Preis).
  */
 export async function getOverviewItems(): Promise<{
   items: OverviewItem[];
   total: number;
+  hiddenPrices: number;
   minPrice: number;
 }> {
   const minPrice = await getOverviewMinPrice();
@@ -95,6 +101,17 @@ export async function getOverviewItems(): Promise<{
     )
     .orderBy(asc(inventoryBoards.name), asc(inventoryItems.name));
 
-  const total = rows.reduce((s, r) => s + (r.price ?? 0), 0);
-  return { items: rows, total, minPrice };
+  const boardIds = [...new Set(rows.map((r) => r.boardId))];
+  const fieldRows = boardIds.length
+    ? await db
+        .select({ boardId: inventoryBoardFields.boardId, fieldKey: inventoryBoardFields.fieldKey })
+        .from(inventoryBoardFields)
+        .where(and(inArray(inventoryBoardFields.boardId, boardIds), eq(inventoryBoardFields.visible, true)))
+    : [];
+  const visible = new Map<number, Set<string>>(boardIds.map((id) => [id, new Set<string>()]));
+  for (const f of fieldRows) visible.get(f.boardId)?.add(f.fieldKey);
+  const items = rows.map((r) => maskHiddenInventoryFields(r, visible.get(r.boardId) ?? new Set<string>()));
+  const total = items.reduce((s, r) => s + (r.price ?? 0), 0);
+  const hiddenPrices = items.filter((r) => !visible.get(r.boardId)?.has("price")).length;
+  return { items, total, hiddenPrices, minPrice };
 }

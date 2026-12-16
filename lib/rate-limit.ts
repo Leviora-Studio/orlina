@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Leviora Studio
 
-import { clientIpHmac } from "@/lib/client-ip";
+import { createHmac } from "node:crypto";
+import { clientIpFromHeaders, clientIpHmac } from "@/lib/client-ip";
 import { deriveKey } from "@/lib/crypto";
 
 // Zweckgebundener HMAC-Schlüssel (nicht das rohe AUTH_SECRET) zur IP-Pseudonymisierung.
@@ -51,6 +52,18 @@ const FAMILY_CAPS: Record<string, number> = {
   "inventory-request": 5_000,
   "inventory-contract": 5_000,
   "oidc-login": 5_000,
+  // Live-Streams öffentlicher Statusseiten/Inventare (Verbindungsversuche je IP)
+  "sse-public": 10_000,
+  "status-attachment": 5_000,
+  // Bearer-API: Vorab-Limit je IP vor der Token-Abfrage, danach je Token
+  "api-v1-ip": 5_000,
+  "api-v1-token": 5_000,
+  // MCP/OAuth (anonyme Erstkontakte und Agenten von vielen IPs)
+  "mcp-register": 5_000,
+  "mcp-token": 5_000,
+  "mcp-revoke": 5_000,
+  "mcp-requests": 5_000,
+  "mcp-attachment-download": 5_000,
 };
 /** Interne, meist pro Nutzer gezählte Familien (pdf-save, cert-upload, …). */
 const DEFAULT_FAMILY_CAP = 2_000;
@@ -155,6 +168,18 @@ export function rateLimit(key: string, limit: number, windowMs: number): boolean
  */
 export async function clientKey(scope: string): Promise<string> {
   return `${scope}:${await clientIpHmac(IP_HMAC_KEY)}`;
+}
+
+/**
+ * Wie `clientKey`, aber aus den Headern eines Route-Handler-`Request` (gleiche
+ * IP-Herleitung, gleicher Schlüssel) — ohne `next/headers`-Kontext nutzbar.
+ */
+export function requestClientKey(scope: string, req: Request): string {
+  const hmac = createHmac("sha256", IP_HMAC_KEY)
+    .update(clientIpFromHeaders(req.headers))
+    .digest("hex")
+    .slice(0, 24);
+  return `${scope}:${hmac}`;
 }
 
 /**

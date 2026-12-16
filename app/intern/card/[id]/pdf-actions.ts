@@ -20,7 +20,7 @@ import {
 } from "@/lib/attachments";
 import { allowRequest } from "@/lib/rate-limit";
 import { applyEditsAndSign, type EditSignInput } from "@/lib/pdf-apply";
-import { MAX_UPLOAD_BYTES } from "@/lib/constants";
+import { MAX_UPLOAD_BYTES, PUBLIC_ATTACHMENT_KINDS } from "@/lib/constants";
 import { cardFileFields, logFileEvent, prehashStoredFile, userActor } from "@/lib/file-audit";
 import { describeCardFile, formatFileSize } from "@/lib/file-audit-display";
 import { getVisibleFieldKeys } from "@/lib/board-fields";
@@ -68,37 +68,41 @@ export async function savePdfEditsAction(
   }
   const mode = input.mode;
 
+  // Erst Existenz und Schreibrecht (einheitliche Meldung), dann Dateityp, Sperre
+  // und Feld: Sonst verrieten die Meldungen Eigenschaften fremder Anhänge.
+  const notFound = { ok: false as const, error: "Anhang nicht gefunden." };
   const [att] = await db
     .select()
     .from(attachments)
     .where(trashAnd(activeRows.attachments, eq(attachments.id, input.attachmentId)))
     .limit(1);
-  if (!att) return { ok: false, error: "Anhang nicht gefunden." };
-  if (att.mime !== "application/pdf") {
-    return { ok: false, error: "Nur PDF-Dateien können bearbeitet werden." };
-  }
-
+  if (!att) return notFound;
   const [card] = await db
     .select()
     .from(cards)
     .where(trashAnd(activeRows.cards, eq(cards.id, att.cardId)))
     .limit(1);
-  if (!card) return { ok: false, error: "Karte nicht gefunden." };
-  if (card.lockedAt) return { ok: false, error: "Diese Karte ist dauerhaft gesperrt." };
-  const board = await getBoardById(card.boardId);
-  if (!board || !(await canEditBoard(user, board))) {
-    return { ok: false, error: "Kein Zugriff auf dieses Board." };
-  }
+  const board = card ? await getBoardById(card.boardId) : null;
+  if (!card || !board || !(await canEditBoard(user, board))) return notFound;
   const visible = await getVisibleFieldKeys(board.id);
-  if (!isCardAttachmentVisible(att, visible)) {
-    return { ok: false, error: "Dieses Dateifeld ist auf dem Board nicht aktiviert." };
+  if (!isCardAttachmentVisible(att, visible)) return notFound;
+  if (att.mime !== "application/pdf") {
+    return { ok: false, error: "Nur PDF-Dateien können bearbeitet werden." };
   }
+  if (card.lockedAt) return { ok: false, error: "Diese Karte ist dauerhaft gesperrt." };
+  // Der Studierendenausweis bleibt intern: Eine bearbeitete Kopie landete sonst als
+  // „weitere Datei" im öffentlich abrufbaren Bereich.
+  if (att.kind === "student_card") return { ok: false, error: "Der Studierendenausweis kann nicht bearbeitet werden." };
   // Antragsportal: das eingereichte Antrags-PDF ist unveränderlich, der
   // Antragsbescheid kann ausschließlich signiert werden (docs/ANTRAGSPORTAL_PLAN.md).
   if (await isPortalApplicationPdf(att.id)) return { ok: false, error: "Das eingereichte Antrags-PDF ist gesiegelt und kann nicht bearbeitet werden." };
   if (att.kind === "decision") {
     if (mode !== "replace" || !input.signature || input.edits?.texts?.length || input.edits?.fields?.length)
       return { ok: false, error: "Der Antragsbescheid kann nur signiert, nicht bearbeitet werden." };
+  }
+  // Kopien werden zu „weiteren Dateien" (über den Status-Link öffentlich): nie aus internen Bereichen.
+  if (mode === "new" && !(PUBLIC_ATTACHMENT_KINDS as readonly string[]).includes(att.kind)) {
+    return { ok: false, error: "Aus diesem Dateibereich kann keine Kopie erstellt werden." };
   }
   if (mode === "new" && !visible.has("other_pdfs")) {
     return {

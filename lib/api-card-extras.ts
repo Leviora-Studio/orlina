@@ -34,7 +34,7 @@ import {
   contentDisposition,
   deleteStoredFile,
   saveAntragFile,
-  validateUpload,
+  validateUploadContent,
   nextReceiptIndex,
   receiptFileName,
 } from "@/lib/attachments";
@@ -50,6 +50,7 @@ import {
 } from "@/lib/constants";
 
 import { CardFrozenError, requireMutableCard } from "@/lib/card-freeze";
+import { isPortalCard, PORTAL_FINANCE_REQUEST_MESSAGE, PortalFinanceRequestError } from "@/lib/application-portal/locked-fields";
 
 export async function apiJson(req: Request, max = 1000000): Promise<unknown> {
   const result = await readLimitedBody(req, max);
@@ -279,10 +280,12 @@ export async function storeApiAttachment(
       if (!card) throw new Error("Card removed");
       if (card.lockedAt && purpose !== "receipt") throw new CardFrozenError();
       if (purpose === "receipt" && kind !== "other") throw new Error("Receipt requires other slot");
+      // Portal-Karten: Den Finanzantrag-Slot belegt nur das erzeugte Antrags-PDF (auch während es noch entsteht).
+      if (kind === "finance_request" && await isPortalCard(cardId, tx)) throw new PortalFinanceRequestError();
       let filename = saved.filename;
       if (purpose === "receipt") {
         const existing = await tx.select({ filename: attachments.filename }).from(attachments).where(trashAnd(activeRows.attachments, eq(attachments.cardId, cardId)));
-        filename = receiptFileName(card.number, nextReceiptIndex(card.number, existing.map(a => a.filename)), saved.filename);
+        filename = receiptFileName(card.number, nextReceiptIndex(card.number, existing.map(a => a.filename)), saved.filename, saved.mime);
       }
       let folderId: number | null = null;
       const replaced: Record<string, unknown>[] = [];
@@ -413,11 +416,12 @@ export async function attachmentsApi(
       return apiError(400, "Ungültige Datei oder Kategorie.");
     if (!visible.has(purpose === "receipt" ? "receipts" : CARD_ATTACHMENT_FIELD[kind.data]))
       return apiError(400, "Anhangfeld ist deaktiviert.");
-    const error = validateUpload(
+    const error = await validateUploadContent(
       file,
       kind.data === "student_card" ? AUSWEIS_MIME : PDF_MIME,
     );
     if (error) return apiError(400, error);
+    if (kind.data === "finance_request" && await isPortalCard(r.card.id)) return apiError(409, PORTAL_FINANCE_REQUEST_MESSAGE);
     try {
       return NextResponse.json(
         {
@@ -427,10 +431,10 @@ export async function attachmentsApi(
         },
         { status: 201 },
       );
-    } catch {
+    } catch (error) {
       return apiError(
         409,
-        "Upload konnte nicht gespeichert werden. Karte erneut laden.",
+        error instanceof PortalFinanceRequestError ? error.message : "Upload konnte nicht gespeichert werden. Karte erneut laden.",
       );
     }
   }

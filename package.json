@@ -51,14 +51,15 @@
   },
   "overrides": {
     "@typescript-eslint/typescript-estree": {
-      "minimatch": "^11.0.1"
+      "minimatch": "^11.0.13"
     },
     "webdav": {
-      "minimatch": "^11.0.1"
+      "minimatch": "^11.0.13"
     },
     "postcss": "^8.5.25",
     "sharp": "^0.35.5",
     "brace-expansion": "^2.0.2",
+    "cross-spawn": "^7.1.2",
     "@esbuild-kit/core-utils": {
       "esbuild": "^0.25.12"
     }

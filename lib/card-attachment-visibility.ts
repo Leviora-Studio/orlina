@@ -14,6 +14,18 @@ export const CARD_ATTACHMENT_FIELD: Record<AttachmentKind, string> = {
   previous_version: "finance_request",
 };
 
+/**
+ * Dateibereiche, die Board-Schreibende selbst hochladen dürfen. Antragsbescheid
+ * und frühere Fassungen entstehen ausschließlich im Antragsportal-Ablauf
+ * (Bescheid erzeugen/signieren, neue Fassung) und sind weder hochlad- noch
+ * lösch-, organisier- oder wiederherstellbar.
+ */
+export const USER_UPLOAD_KINDS = ["finance_request", "annex_a", "annex_b", "student_card", "other"] as const satisfies readonly AttachmentKind[];
+
+export function isUserManagedAttachment(attachment: { kind: string }): boolean {
+  return (USER_UPLOAD_KINDS as readonly string[]).includes(attachment.kind);
+}
+
 type CardAttachmentVisibility = {
   kind: string;
   uploadPurpose?: string | null;

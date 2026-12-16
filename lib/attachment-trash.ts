@@ -8,7 +8,7 @@ import { db, pool } from "@/lib/db";
 import { attachments, cards, cardActivity, trashEntries, users, type User } from "@/lib/db/schema";
 import { canAccessBoard, getBoardById } from "@/lib/authz";
 import { getVisibleFieldKeys } from "@/lib/board-fields";
-import { isCardAttachmentVisible } from "@/lib/card-attachment-visibility";
+import { isCardAttachmentVisible, isUserManagedAttachment } from "@/lib/card-attachment-visibility";
 import { requireMutableCard } from "@/lib/card-freeze";
 import { absPath } from "@/lib/attachments";
 import { TrashError } from "@/lib/trash-error";
@@ -18,6 +18,8 @@ import { activeRows } from "@/lib/trash-visibility";
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 type Attachment = typeof attachments.$inferSelect;
+// Ein wiederhergestellter alter Bescheid erschiene sonst als aktueller, prüfbarer Antragsbescheid.
+const PORTAL_ONLY_RESTORE_MESSAGE = "Antragsbescheide und frühere Antragsfassungen können nicht wiederhergestellt werden. Bitte den Bescheid neu erzeugen.";
 export type AttachmentTrashContext = {
   boardId: number; cardId: number; cardTitle: string; cardNumber: string | null;
   attachment: Omit<Attachment, "uploadedAt"> & { uploadedAt: string };
@@ -88,7 +90,7 @@ export async function boardAttachmentTrash(user: User, boardId: number) {
       state: entry.state, lastError: entry.lastError, deletedBy: name || username || "Nicht mehr verfügbar",
       cardId: card?.id ?? null, cardTitle: card?.title ?? context.cardTitle,
       cardNumber: visible.has("number") ? card ? card.number : context.cardNumber : null,
-      locked: !!card?.lockedAt, restorable: !!card && !card.lockedAt && entry.state === "trashed" && entry.expiresAt > new Date(),
+      locked: !!card?.lockedAt, restorable: !!card && !card.lockedAt && isUserManagedAttachment(context.attachment) && entry.state === "trashed" && entry.expiresAt > new Date(),
     });
   }
   return result;
@@ -102,6 +104,7 @@ export async function restoreBoardAttachment(user: User, boardId: number, id: nu
   const [candidate] = await db.select().from(trashEntries).where(and(eq(trashEntries.id, id), eq(trashEntries.kind, "attachment")));
   if (!candidate) throw new TrashError("Die Datei liegt nicht mehr im Papierkorb.");
   const initial = attachmentTrashContext(candidate.context);
+  if (!isUserManagedAttachment(initial.attachment)) throw new TrashError(PORTAL_ONLY_RESTORE_MESSAGE);
   const board = await getBoardById(boardId);
   if (initial.boardId !== boardId || !board || !await canAccessBoard(user, board, "write") || !isCardAttachmentVisible(initial.attachment, await getVisibleFieldKeys(boardId))) throw new TrashError("Kein Zugriff auf diese Datei.");
   try { await access(absPath(initial.attachment.path)); } catch { throw new TrashError("Die gespeicherte Datei fehlt. Wiederherstellung nicht möglich."); }
@@ -117,6 +120,7 @@ export async function restoreBoardAttachment(user: User, boardId: number, id: nu
     if (!card) throw new TrashError("Die ursprüngliche Karte wurde gelöscht. Die Datei kann nicht wiederhergestellt werden.");
     if (card.locked_at) throw new TrashError("Die ursprüngliche Karte ist dauerhaft gesperrt. Eine Wiederherstellung würde ihre eingefrorenen Inhalte verändern.");
     const file = context.attachment;
+    if (!isUserManagedAttachment(file)) throw new TrashError(PORTAL_ONLY_RESTORE_MESSAGE);
     if (file.kind !== "other" && (await client.query("select 1 from attachments where card_id=$1 and kind=$2", [card.id, file.kind])).rowCount) throw new TrashError("Dieser Dateibereich ist bereits belegt. Bitte die aktuelle Datei zuerst in den Papierkorb verschieben; es wird nichts überschrieben.");
     // Deleted folders are not recreated implicitly; restore at the card root.
     const folder = file.folderId == null ? null : (await client.query("select id from attachment_folders where id=$1 and card_id=$2", [file.folderId, card.id])).rows[0];

@@ -97,7 +97,7 @@ test("limited board managers need live write access, can change only delegated s
     assert.ok((await api.settings.setCardFieldsAction(board.id, {}, form({ field_notes: "on", field_applicant: "on", field_submitter_email: "on", field_event_date: "on", field_requested_amount: "on" }))).success);
     assert.deepEqual((await db.select().from(s.boardCardFields).where(and(eq(s.boardCardFields.boardId, board.id), eq(s.boardCardFields.visible, true)))).map(row => row.fieldKey).filter(key => ["applicant", "submitter_email", "event_date", "requested_amount"].includes(key)).sort(), ["applicant", "event_date", "requested_amount", "submitter_email"]);
     assert.ok((await api.settings.setBoardNumberingAction(board.id, {}, form({ enabled: "on", prefix: "D", next: "7" }))).success);
-    assert.ok((await api.settings.setDefaultAccountAction(board.id, {}, form())).success);
+    assert.match((await api.settings.setDefaultAccountAction(board.id, {}, form())).error ?? "", /Konten/, "application boards set their default account under Konten");
     assert.ok((await api.settings.setArchiveConfigAction(board.id, {}, form())).success);
     assert.match((await api.settings.testArchiveAction(board.id, {}, form())).error, /Verbindung speichern/);
     for (const action of ["setResubmitStatusAction", "setArchiveTriggerAction"]) {

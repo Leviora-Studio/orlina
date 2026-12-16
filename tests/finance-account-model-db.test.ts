@@ -13,6 +13,7 @@ import {getCashbookBudgetTitles,validateCashbookBudgetTitle} from "../lib/budget
 import {cardPlanYear} from "../lib/finance-accounts";
 import {accountApplicationCardIds,cashbookCardAllowed} from "../lib/cashbook/eligibility";
 import {cashbookCandidates} from "../lib/cashbook/projection";
+import {systemUserId} from "../lib/system-user";
 after(()=>pool.end());
 
 test("account-based finance overviews collect plans and bookings of one account and year from every board",async()=>{
@@ -39,6 +40,7 @@ test("account-based finance overviews collect plans and bookings of one account 
  await db.update(s.boards).set({defaultAccountId:site.id}).where(eq(s.boards.id,committee.id));
  await db.insert(s.boardAccounts).values([{boardId:siteBoard.id,accountId:site.id},{boardId:committee.id,accountId:site.id},{boardId:committee.id,accountId:other.id}]);
  await db.insert(s.boardAccess).values([{boardId:siteBoard.id,userId:writer.id,accessLevel:"write"},{boardId:committee.id,userId:writer.id,accessLevel:"write"}]);
+ await db.insert(s.boardCardFields).values([siteBoard.id,committee.id].flatMap(boardId=>["number","applicant"].map(fieldKey=>({boardId,fieldKey,visible:true}))));
  const card=(boardId:number,statusId:number,number:string,createdAt=new Date("2026-03-01T10:00Z"))=>({boardId,statusId,title:number,applicant:"Synthetic",token:randomUUID(),number,createdAt});
  const [local,shared,later,overpaid,lapsed]=await db.insert(s.cards).values([
   card(siteBoard.id,open.id,"S-1"),card(committee.id,cOpen.id,"G-1"),card(siteBoard.id,open.id,"S-2"),card(siteBoard.id,open.id,"S-3"),card(siteBoard.id,expired.id,"S-4"),
@@ -90,6 +92,12 @@ test("account-based finance overviews collect plans and bookings of one account 
  const data=await loadFinanceData((await db.select().from(s.financeBoards).where(eq(s.financeBoards.id,site2026.id)))[0]);
  // Cashbook selection: exactly the locked applications of the list, regardless of personal board rights.
  const [bookkeeper]=await db.insert(s.users).values({username:`account-model-bookkeeper-${suffix}`,role:"user" as const}).returning();
+ const [personalBook]=await db.select().from(s.cashbooks).where(eq(s.cashbooks.id,book2026));
+ const [personalShared]=await db.select().from(s.cards).where(eq(s.cards.id,shared.id));
+ assert.equal(await cashbookCardAllowed(bookkeeper,personalBook,personalShared,committee),false,"person-owned account cashbooks keep the board-access requirement");
+ assert.deepEqual(await cashbookCandidates(bookkeeper,personalBook),[],"person-owned account cashbooks list no inaccessible applications");
+ // Fiscal-year cashbooks belong to the system; only they bypass the person's own board rights.
+ await db.update(s.cashbooks).set({ownerId:await systemUserId()}).where(inArray(s.cashbooks.id,[book2026,book2027]));
  const [bookRow2026]=await db.select().from(s.cashbooks).where(eq(s.cashbooks.id,book2026));
  assert.deepEqual([...await accountApplicationCardIds(site.id,2026)].sort((a,b)=>a-b),[local.id,shared.id,overpaid.id,lapsed.id].sort((a,b)=>a-b),"2027 card S-2 is not in the 2026 list");
  assert.deepEqual((await cashbookCandidates(bookkeeper,bookRow2026)).map(row=>row.number).sort(),["G-1","S-1","S-3","S-4"]);

@@ -185,7 +185,7 @@ export function AttachmentSlot({
               filename={current.filename}
               mime={current.mime}
               src={`/api/attachment/${current.id}`}
-              editable={canEdit}
+              editable={canEdit && kind !== "student_card"}
               hasCert={hasCert}
               className="min-w-0 truncate text-sm text-brand-600 hover:underline"
             />

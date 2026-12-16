@@ -9,14 +9,14 @@ import type { Card } from "@/lib/db/schema";
 
 const day = (value: string) => value ? value.split("-").reverse().join(".") : "—";
 
-/** Faktenzeilen des Antragsdeckblatts, null für Karten ohne Portal-Antrag. */
-export async function portalCoverRows(card: Pick<Card, "id" | "number" | "title" | "lockedAt" | "applicationDecision" | "decidedAt" | "withdrawnAt">): Promise<[string, string][] | null> {
+/** Faktenzeilen des Antragsdeckblatts, null für Karten ohne Portal-Antrag. `visible`: aktivierte Kartenfelder des Boards. */
+export async function portalCoverRows(card: Pick<Card, "id" | "number" | "title" | "lockedAt" | "applicationDecision" | "decidedAt" | "withdrawnAt">, visible: ReadonlySet<string>): Promise<[string, string][] | null> {
   const version = await currentVersion(card.id);
   if (!version) return null;
   const payload = versionPayload(version), totals = itemTotals(await versionItems(version.id));
   const decision = card.applicationDecision === "approved" ? "Angenommen" : card.applicationDecision === "rejected" ? "Abgelehnt" : "Noch nicht entschieden";
   return [
-    ["Antragsnummer", card.number ?? "Ohne Antragsnummer"],
+    ["Antragsnummer", !visible.has("number") ? "Nicht freigegeben" : card.number ?? "Ohne Antragsnummer"],
     ["Fassung", `${version.version} vom ${version.submittedAt.toLocaleDateString("de-DE", { timeZone: "Europe/Berlin" })}`],
     ["Titel", card.title],
     ["Antragsteller/in", payload.applicant.name],

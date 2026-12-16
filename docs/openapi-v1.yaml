@@ -33,6 +33,11 @@ info:
     erweitern. Nicht erlaubte Boards verhalten sich wie nicht vorhanden (`404`).
 
 
+    **Anfragegrenzen**: höchstens 1200 Anfragen pro Minute je Client-IP (vor der Tokenprüfung) und
+    600 pro Minute je Token. Darüber antwortet jeder Endpunkt mit `429` und `Retry-After`
+    (Sekunden). Einzelne Endpunkte haben zusätzliche, engere Grenzen.
+
+
     **Diese Dokumentation und die Spezifikation sind selbst anmeldepflichtig** (Orlina-Web-Session).
     Die Anmeldung dient nur dem Öffnen der Doku — für „Try it out" wird zusätzlich ein API-Token
     über **Authorize** benötigt, und die aufgerufene Route prüft ihn unabhängig davon erneut.
@@ -51,6 +56,10 @@ tags:
     description: Zugängliche Boards, Spalten und Feldkonfiguration.
   - name: Karten
     description: Karten lesen, anlegen, ändern, verschieben und löschen.
+  - name: Kommentare
+    description: Kommentare an Karten lesen, anlegen, bearbeiten und löschen.
+  - name: Anhänge
+    description: Sichtbare Kartenanhänge auflisten, herunterladen, hochladen und als Text lesen.
 security:
   - BearerAuth: []
 paths:
@@ -113,6 +122,27 @@ paths:
         "403": *a2
         "404": *a2
         "409": *a2
+        "413": &a5
+          description: Request-Body größer als 1 MB (beim Lesen geprüft, auch ohne Content-Length).
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "429": &a3
+          description: Zu viele Anfragen (Grenze je Client-IP bzw. je Token oder eine engere Grenze des
+            Endpunkts). `Retry-After` nennt die Wartezeit in Sekunden.
+          headers:
+            Retry-After:
+              description: Wartezeit in Sekunden.
+              schema:
+                type: integer
+                minimum: 1
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                error: Zu viele Anfragen. Bitte später erneut versuchen.
   /api/v1/cards/{id}/budget-plan:
     get:
       tags:
@@ -131,7 +161,7 @@ paths:
           description: Erfolgreich.
           content:
             application/json:
-              schema: &a3
+              schema: &a4
                 type: object
                 additionalProperties: false
                 required:
@@ -141,25 +171,6 @@ paths:
                   revision:
                     type: integer
                     minimum: 0
-                    maximum: 2147483646
-                  confirmAccountChange:
-                    type: boolean
-                    const: true
-                    description: Explicit confirmation of account changes.
-                  correction:
-                    type: object
-                    additionalProperties: false
-                    required:
-                      - reason
-                      - confirmation
-                    properties:
-                      reason:
-                        type: string
-                        minLength: 1
-                        maxLength: 4000
-                      confirmation:
-                        type: string
-                        const: BESTÄTIGEN
                   allocations:
                     type: array
                     maxItems: 100
@@ -169,6 +180,7 @@ paths:
                       required:
                         - amountCents
                         - budgetTitle
+                        - accountId
                       properties:
                         accountId:
                           type:
@@ -182,13 +194,12 @@ paths:
                           maximum: 2000000000
                         budgetTitle:
                           type: string
-                          minLength: 1
-                          maxLength: 200
         "400": *a2
         "401": *a2
         "403": *a2
         "404": *a2
         "409": *a2
+        "429": *a3
     patch:
       tags:
         - Karten
@@ -210,18 +221,72 @@ paths:
         required: true
         content:
           application/json:
-            schema: *a3
+            schema:
+              type: object
+              additionalProperties: false
+              required:
+                - revision
+                - allocations
+              properties:
+                revision:
+                  type: integer
+                  minimum: 0
+                  maximum: 2147483646
+                confirmAccountChange:
+                  type: boolean
+                  const: true
+                  description: Explicit confirmation of account changes.
+                correction:
+                  type: object
+                  additionalProperties: false
+                  required:
+                    - reason
+                    - confirmation
+                  properties:
+                    reason:
+                      type: string
+                      minLength: 1
+                      maxLength: 4000
+                    confirmation:
+                      type: string
+                      const: BESTÄTIGEN
+                allocations:
+                  type: array
+                  maxItems: 100
+                  items:
+                    type: object
+                    additionalProperties: false
+                    required:
+                      - amountCents
+                      - budgetTitle
+                    properties:
+                      accountId:
+                        type:
+                          - integer
+                          - "null"
+                        minimum: 1
+                        maximum: 2147483647
+                      amountCents:
+                        type: integer
+                        minimum: 0
+                        maximum: 2000000000
+                      budgetTitle:
+                        type: string
+                        minLength: 1
+                        maxLength: 200
       responses:
         "200":
           description: Erfolgreich.
           content:
             application/json:
-              schema: *a3
+              schema: *a4
         "400": *a2
         "401": *a2
         "403": *a2
         "404": *a2
         "409": *a2
+        "413": *a5
+        "429": *a3
   /api/v1/cards:
     get:
       tags:
@@ -231,8 +296,8 @@ paths:
       description: Only live accessible and token-allowed boards. Always paginated. Hidden fields cannot
         match searches, filters or deadline sorting. accountId also matches budget positions.
         Unknown query parameters return 400.
-      parameters: &a22
-        - &a4
+      parameters: &a24
+        - &a6
           name: limit
           in: query
           required: false
@@ -241,7 +306,7 @@ paths:
             minimum: 1
             maximum: 100
             default: 50
-        - &a5
+        - &a7
           name: offset
           in: query
           required: false
@@ -250,7 +315,7 @@ paths:
             minimum: 0
             maximum: 1000000
             default: 0
-        - &a9
+        - &a11
           name: q
           in: query
           required: false
@@ -259,7 +324,7 @@ paths:
             maxLength: 200
           description: Literal substring search (case-insensitive) in title and visible number, applicant,
             notes and budget title; % and _ are literal.
-        - &a10
+        - &a12
           name: boardId
           in: query
           required: false
@@ -268,17 +333,17 @@ paths:
           in: query
           required: false
           schema: *a1
-        - &a11
+        - &a13
           name: priorityId
           in: query
           required: false
           schema: *a1
-        - &a12
+        - &a14
           name: accountId
           in: query
           required: false
           schema: *a1
-        - &a13
+        - &a15
           name: assigneeUserId
           in: query
           required: false
@@ -293,13 +358,13 @@ paths:
               - "true"
               - all
             default: "false"
-        - &a14
+        - &a16
           name: unassigned
           in: query
           required: false
           schema:
             type: boolean
-        - &a15
+        - &a17
           name: overdue
           in: query
           required: false
@@ -307,7 +372,7 @@ paths:
             type: boolean
           description: Deadline before today's date in Europe/Berlin, not in the board's done column and not
             archived. Hidden deadlines never match.
-        - &a16
+        - &a18
           name: deadlineBefore
           in: query
           required: false
@@ -315,7 +380,7 @@ paths:
             type: string
             format: date
           description: Exclusive upper bound.
-        - &a17
+        - &a19
           name: deadlineAfter
           in: query
           required: false
@@ -323,7 +388,7 @@ paths:
             type: string
             format: date
           description: Exclusive lower bound.
-        - &a18
+        - &a20
           name: sort
           in: query
           required: false
@@ -348,6 +413,7 @@ paths:
         "403": *a2
         "404": *a2
         "409": *a2
+        "429": *a3
   /api/v1/boards/{id}/users:
     get:
       tags:
@@ -361,8 +427,8 @@ paths:
           in: path
           required: true
           schema: *a1
-        - *a4
-        - *a5
+        - *a6
+        - *a7
         - name: q
           in: query
           required: false
@@ -396,7 +462,7 @@ paths:
                           type:
                             - string
                             - "null"
-                  pagination: &a6
+                  pagination: &a8
                     type: object
                     required:
                       - limit
@@ -414,6 +480,7 @@ paths:
         "403": *a2
         "404": *a2
         "409": *a2
+        "429": *a3
   /api/v1/boards/{id}/accounts:
     get:
       tags:
@@ -452,6 +519,7 @@ paths:
         "403": *a2
         "404": *a2
         "409": *a2
+        "429": *a3
   /api/v1/boards/{id}/priorities:
     get:
       tags:
@@ -491,6 +559,7 @@ paths:
         "403": *a2
         "404": *a2
         "409": *a2
+        "429": *a3
   /api/v1/cards/{id}/comments:
     get:
       tags:
@@ -502,8 +571,8 @@ paths:
           in: path
           required: true
           schema: *a1
-        - *a4
-        - *a5
+        - *a6
+        - *a7
       responses:
         "200":
           description: Erfolgreich.
@@ -519,12 +588,13 @@ paths:
                     type: array
                     items:
                       $ref: "#/components/schemas/Comment"
-                  pagination: *a6
+                  pagination: *a8
         "400": *a2
         "401": *a2
         "403": *a2
         "404": *a2
         "409": *a2
+        "429": *a3
     post:
       tags:
         - Kommentare
@@ -539,7 +609,7 @@ paths:
         required: true
         content:
           application/json:
-            schema: &a7
+            schema: &a9
               type: object
               additionalProperties: false
               required:
@@ -566,6 +636,7 @@ paths:
         "403": *a2
         "404": *a2
         "409": *a2
+        "429": *a3
   /api/v1/cards/{id}/comments/{commentId}:
     patch:
       tags:
@@ -587,7 +658,7 @@ paths:
         required: true
         content:
           application/json:
-            schema: *a7
+            schema: *a9
       responses:
         "200":
           description: Erfolgreich.
@@ -605,6 +676,7 @@ paths:
         "403": *a2
         "404": *a2
         "409": *a2
+        "429": *a3
     delete:
       tags:
         - Kommentare
@@ -635,6 +707,7 @@ paths:
         "403": *a2
         "404": *a2
         "409": *a2
+        "429": *a3
   /api/v1/cards/{id}/activity:
     get:
       tags:
@@ -648,8 +721,8 @@ paths:
           in: path
           required: true
           schema: *a1
-        - *a4
-        - *a5
+        - *a6
+        - *a7
       responses:
         "200":
           description: Erfolgreich.
@@ -665,12 +738,13 @@ paths:
                     type: array
                     items:
                       $ref: "#/components/schemas/Activity"
-                  pagination: *a6
+                  pagination: *a8
         "400": *a2
         "401": *a2
         "403": *a2
         "404": *a2
         "409": *a2
+        "429": *a3
   /api/v1/cards/{id}/attachments:
     get:
       tags:
@@ -682,8 +756,8 @@ paths:
           in: path
           required: true
           schema: *a1
-        - *a4
-        - *a5
+        - *a6
+        - *a7
       responses:
         "200":
           description: Erfolgreich.
@@ -699,24 +773,28 @@ paths:
                     type: array
                     items:
                       $ref: "#/components/schemas/Attachment"
-                  pagination: *a6
+                  pagination: *a8
         "400": *a2
         "401": *a2
         "403": *a2
         "404": *a2
         "409": *a2
+        "429": *a3
     post:
       tags:
         - Anhänge
       operationId: uploadCardAttachment
       summary: Anhang hochladen
-      description: Write scope; enabled attachment field. Exactly one file and kind, optionally
+      description: "Write scope; enabled attachment field. Exactly one file and kind, optionally
         uploadPurpose=receipt with kind=other for automatically numbered receipts. Locked cards
         accept only new receipts, never replacements. Max 25 MiB, PDF except student_card also
-        PNG/JPEG. Named slots replace existing files; previous versions enter the board file recycle
-        bin for 30 days. Other appends. Restore and permanent deletion are session-only board
-        actions. Storage and rollback cleanup follow the card lock. Inventory system boards are
-        read-only.
+        PNG/JPEG; the first bytes must match the type (PDF header, PNG/JPEG signature, otherwise
+        400) and the stored filename always ends with a matching extension. Portal application cards
+        (with an application version) reject kind=finance_request with 409: their sealed application
+        PDF is generated by Orlina. Named slots replace existing files; previous versions enter the
+        board file recycle bin for 30 days. Other appends. Restore and permanent deletion are
+        session-only board actions. Storage and rollback cleanup follow the card lock. Inventory
+        system boards are read-only."
       parameters:
         - name: id
           in: path
@@ -766,6 +844,7 @@ paths:
         "404": *a2
         "409": *a2
         "413": *a2
+        "429": *a3
   /api/v1/cards/{id}/attachments/{attachmentId}:
     get:
       tags:
@@ -799,6 +878,7 @@ paths:
                 format: binary
         "401": *a2
         "404": *a2
+        "429": *a3
   /api/v1/cards/{id}/attachments/{attachmentId}/text:
     get:
       tags:
@@ -808,8 +888,9 @@ paths:
       description: Reads stored PDF bytes locally without modifying the file. No OCR. Default 10, maximum
         20 pages; follow nextPage. At most 200,000 extracted characters and 500 fields per page;
         truncation is explicit. Password-protected, pure XFA or unreadable PDFs return 422.
-        Processing is limited to 15 seconds, two concurrent extractions per process and 30 requests
-        per user per minute.
+        Processing is limited to 15 seconds, two concurrent extractions per process, one concurrent
+        extraction per user and 30 requests per user per minute; busy slots return 429 before the
+        file is read.
       parameters:
         - name: id
           in: path
@@ -870,7 +951,7 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ApiInfo"
-        "401": &a8
+        "401": &a10
           description: "Kein oder ungültiger API-Token. Der Header `Authorization: Bearer …` fehlt, ist
             fehlerhaft, der Token wurde widerrufen oder das Konto ist deaktiviert."
           content:
@@ -880,6 +961,7 @@ paths:
               example:
                 error: Ungültiger oder fehlender API-Token.
                 hint: "Header 'Authorization: Bearer orl_…' setzen."
+        "429": *a3
   /api/v1/boards:
     get:
       tags:
@@ -907,7 +989,8 @@ paths:
                     type: array
                     items:
                       $ref: "#/components/schemas/Board"
-        "401": *a8
+        "401": *a10
+        "429": *a3
   /api/v1/boards/{id}:
     get:
       tags:
@@ -941,17 +1024,18 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/BoardDetail"
-        "401": *a8
-        "404": &a19
+        "401": *a10
+        "404": &a21
           description: Board nicht gefunden — **oder** der Nutzer hat keinen Zugriff darauf, **oder** der
             Token ist auf andere Boards beschränkt. Bewusst identisch, damit die Existenz fremder
             Boards nicht preisgegeben wird.
-          content:
+          content: &a25
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
               example:
                 error: Board nicht gefunden.
+        "429": *a3
   /api/v1/boards/{id}/cards:
     get:
       tags:
@@ -993,10 +1077,8 @@ paths:
               - "false"
               - "true"
               - all
-        - *a4
-        - *a5
-        - *a9
-        - *a10
+        - *a6
+        - *a7
         - *a11
         - *a12
         - *a13
@@ -1005,6 +1087,8 @@ paths:
         - *a16
         - *a17
         - *a18
+        - *a19
+        - *a20
       responses:
         "200":
           description: Karten des Boards.
@@ -1029,12 +1113,12 @@ paths:
                     applicant: Max Mustermann
                     number: A_0042_2026
                     priorityId: 3
-                    assigneeUserIds: &a20
+                    assigneeUserIds: &a22
                       - 7
                     deadline: 2026-02-01
                     approvedAmountCents: 25000
                     notes: null
-        "400": &a21
+        "400": &a23
           description: "Ungültige Eingabe: kaputtes JSON, unbekanntes Body-Feld, Schema-Verstoß, ein am Board
             **deaktiviertes** Feld, eine nicht zum Board gehörende `statusId`, eine unbekannte
             `priorityId`/`accountId`, ein Nutzer ohne Board-Zugriff oder `archived: true` (manuelles
@@ -1055,13 +1139,23 @@ paths:
                   summary: Feld am Board deaktiviert
                   value:
                     error: Feld 'budgetTitle' ist auf diesem Board nicht aktiviert.
-        "401": *a8
-        "404": *a19
+        "401": *a10
+        "404": *a21
+        "429": *a3
     post:
       tags:
         - Karten
       operationId: createCard
       summary: Karte auf einem Board anlegen
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: Board-ID.
+          schema:
+            type: integer
+            format: int32
+            minimum: 1
       description: >-
         Legt eine Karte an. Pflichtfeld ist `title`. Ohne `statusId` landet sie in der **ersten**
         Spalte, ohne `position` am Ende der Spalte. Ist die Board-Nummerierung aktiv, wird
@@ -1098,7 +1192,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/CardEnvelope"
               example:
-                card: &a23
+                card: &a26
                   id: 42
                   budgetMode: single
                   budgetRevision: 0
@@ -1113,14 +1207,14 @@ paths:
                   applicant: Max Mustermann
                   number: A_0042_2026
                   priorityId: 3
-                  assigneeUserIds: *a20
+                  assigneeUserIds: *a22
                   deadline: 2026-02-01
                   approvedAmountCents: 25000
                   notes: null
                 budgetPositions: []
-        "400": *a21
-        "401": *a8
-        "403": &a24
+        "400": *a23
+        "401": *a10
+        "403": &a27
           description: "Schreibzugriff verweigert: Der Token hat nur Lese-Rechte (`scope=read`) oder dem
             Nutzer fehlt live das Board-Schreibrecht."
           content:
@@ -1132,8 +1226,8 @@ paths:
                   summary: Token nur lesend
                   value:
                     error: Dieser Token hat nur Lese-Rechte (scope=read).
-        "404": *a19
-        "409": &a26
+        "404": *a21
+        "409":
           description: "Leihvorgang-Board: Dessen Karten werden ausschließlich über das Inventar verwaltet,
             die API ist dort nur lesend."
           content:
@@ -1142,7 +1236,7 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
               example:
                 error: "Leihvorgang-Board: Karten werden über das Inventar verwaltet (API nur lesend)."
-        "413": &a27
+        "413": &a29
           description: Request-Body größer als 1 MB (1.000.000 Byte). Die Grenze gilt beim Lesen, auch ohne
             `Content-Length` (chunked/HTTP-2).
           content:
@@ -1151,6 +1245,7 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
               example:
                 error: Request-Body zu groß.
+        "429": *a3
   /api/v1/me/cards:
     get:
       tags:
@@ -1165,7 +1260,7 @@ paths:
 
         **Berechtigung:** jeder gültige Token; die Ergebnismenge folgt den Board-Zugriffen des
         Nutzers.
-      parameters: *a22
+      parameters: *a24
       responses:
         "200":
           description: Zugewiesene Karten.
@@ -1190,13 +1285,18 @@ paths:
                     applicant: Max Mustermann
                     number: A_0042_2026
                     priorityId: 3
-                    assigneeUserIds: *a20
+                    assigneeUserIds: *a22
                     deadline: 2026-02-01
                     approvedAmountCents: 25000
                     notes: null
                     boardName: Antragsboard
-        "400": *a21
-        "401": *a8
+        "400": *a23
+        "401": *a10
+        "404":
+          description: Der Filter `boardId` verweist auf ein Board, das nicht existiert, für den Nutzer nicht
+            zugänglich ist oder vom Token ausgeschlossen wird.
+          content: *a25
+        "429": *a3
   /api/v1/cards/{id}:
     get:
       tags:
@@ -1240,14 +1340,14 @@ paths:
                   applicant: Max Mustermann
                   number: A_0042_2026
                   priorityId: 3
-                  assigneeUserIds: *a20
+                  assigneeUserIds: *a22
                   deadline: 2026-02-01
                   approvedAmountCents: 25000
                   notes: null
                   boardName: Antragsboard
                 budgetPositions: []
-        "401": *a8
-        "404": &a25
+        "401": *a10
+        "404": &a28
           description: Karte nicht gefunden — **oder** kein Zugriff auf ihr Board, **oder** der Token ist auf
             andere Boards beschränkt.
           content:
@@ -1256,6 +1356,7 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
               example:
                 error: Karte nicht gefunden.
+        "429": *a3
     patch:
       tags:
         - Karten
@@ -1321,14 +1422,26 @@ paths:
               schema:
                 $ref: "#/components/schemas/CardEnvelope"
               example:
-                card: *a23
+                card: *a26
                 budgetPositions: []
-        "400": *a21
-        "401": *a8
-        "403": *a24
-        "404": *a25
-        "409": *a26
-        "413": *a27
+        "400": *a23
+        "401": *a10
+        "403": *a27
+        "404": *a28
+        "409":
+          description: "Konflikt: Leihvorgang-Board (Karten werden über das Inventar verwaltet, API nur
+            lesend), die Karte ist dauerhaft gesperrt (nur `statusId`/`position` bleiben änderbar),
+            die Felder eines Antragsportal-Antrags stammen aus dem Antrag selbst, oder eine Karte
+            mit verbindlichen Kassenbuchbuchungen soll nach „Verfallen“, „Abgelehnt“ oder
+            „Zurückgezogen“ verschoben werden."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                error: "Leihvorgang-Board: Karten werden über das Inventar verwaltet (API nur lesend)."
+        "413": *a29
+        "429": *a3
     delete:
       tags:
         - Karten
@@ -1382,11 +1495,22 @@ paths:
                     const: true
               example:
                 ok: true
-        "400": *a21
-        "401": *a8
-        "403": *a24
-        "404": *a25
-        "409": *a26
+        "400": *a23
+        "401": *a10
+        "403": *a27
+        "404": *a28
+        "409":
+          description: "Konflikt: Leihvorgang-Board (Karten werden über das Inventar verwaltet, API nur
+            lesend), die Karte ist dauerhaft gesperrt und nicht löschbar, oder der Papierkorb lehnt
+            das Verschieben mit einer Meldung ab."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                error: Diese Karte ist dauerhaft gesperrt.
+        "413": *a29
+        "429": *a3
 components:
   securitySchemes:
     BearerAuth:
@@ -1468,7 +1592,7 @@ components:
                         - checkbox
                     value:
                       type: string
-    Pagination: *a6
+    Pagination: *a8
     Comment:
       type: object
       required:
@@ -1550,7 +1674,10 @@ components:
             - general
             - resubmission
             - receipt
+            - instruction
             - null
+          description: "Zweck des Uploads: allgemein, Nachreichung, Quittung oder erzeugte Anweisung; null bei
+            Altdateien und internen Uploads."
         filename:
           type: string
         mime:
@@ -2033,7 +2160,7 @@ components:
           type: array
           items:
             $ref: "#/components/schemas/Card"
-        pagination: *a6
+        pagination: *a8
     BudgetPositionWrite:
       type: object
       additionalProperties: false

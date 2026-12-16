@@ -6,7 +6,7 @@
 import { revalidatePath } from "next/cache";
 import { allowFormRequest } from "@/lib/rate-limit";
 import { AUSWEIS_MIME } from "@/lib/constants";
-import { validateUpload } from "@/lib/attachments";
+import { validateUploadContent } from "@/lib/attachments";
 import {
   getLoanByToken,
   submitLoanContract,
@@ -50,7 +50,7 @@ export async function uploadSignedContractAction(
   const file = formData.get("file");
   if (!(file instanceof File)) return { error: "Keine Datei ausgewählt." };
   // Unterschriebener Vertrag als PDF oder Scan/Foto (PNG/JPG).
-  const err = validateUpload(file, AUSWEIS_MIME);
+  const err = await validateUploadContent(file, AUSWEIS_MIME);
   if (err) return { error: err };
 
   const existing = await listLoanAttachments(loan.id);

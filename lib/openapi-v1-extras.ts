@@ -119,6 +119,21 @@ const budgetPlan = {
     } },
   },
 };
+// Antwort von GET/PATCH: nur gespeicherte Werte, ohne schreibende Bestätigungsfelder.
+const budgetPlanRead = {
+  type: "object", additionalProperties: false, required: ["revision", "allocations"],
+  properties: {
+    revision: { type: "integer", minimum: 0 },
+    allocations: { type: "array", maxItems: 100, items: {
+      type: "object", additionalProperties: false, required: ["amountCents", "budgetTitle", "accountId"],
+      properties: { accountId: { type:["integer","null"], minimum:1, maximum:2147483647 }, amountCents: { type: "integer", minimum: 0, maximum: MAX_AMOUNT_CENTS }, budgetTitle: { type: "string" } },
+    } },
+  },
+};
+const payloadTooLarge = json(
+  { $ref: "#/components/schemas/ErrorResponse" },
+  "Request-Body größer als 1 MB (beim Lesen geprüft, auch ohne Content-Length).",
+);
 const commentWrite = {
   type: "object",
   additionalProperties: false,
@@ -199,7 +214,7 @@ export const extraSchemas = {
           "other",
         ],
       },
-      uploadPurpose: { type: ["string", "null"], enum: ["general", "resubmission", "receipt", null] },
+      uploadPurpose: { type: ["string", "null"], enum: ["general", "resubmission", "receipt", "instruction", null], description: "Zweck des Uploads: allgemein, Nachreichung, Quittung oder erzeugte Anweisung; null bei Altdateien und internen Uploads." },
       filename: { type: "string" },
       mime: { type: "string" },
       size: { type: "integer" },
@@ -219,19 +234,19 @@ export const extraPaths = {
       tags: ["Karten"], operationId: "lockApplicationCard", summary: "Antrag dauerhaft sperren",
       description: "Irreversible. Requires write scope, live board write access, active application board and the current lock column. No unlock operation exists. A configured Nextcloud archive trigger runs only once the status is published, after the lock transaction commits. After locking, only column/position changes and new receipts are allowed. Cashbook functions are not exposed.",
       parameters: [pathId()], requestBody: body({ type: "object", additionalProperties: false, required: ["confirm", "expectedStatusId"], properties: { confirm: { const: true }, expectedStatusId: integerId, acknowledgeUnsigned: { const: true, description: "Antragsportal: Sperren trotz noch nicht signiertem Antragsbescheid ausdrücklich bestätigen." } } }),
-      responses: responses({ type: "object", required: ["ok"], properties: { ok: { const: true } } }),
+      responses: { ...responses({ type: "object", required: ["ok"], properties: { ok: { const: true } } }), 413: payloadTooLarge },
     },
   },
   "/api/v1/cards/{id}/budget-plan": {
     get: {
       tags: ["Karten"], operationId: "getBudgetPlan", summary: "Haushaltstitel-Einplanung lesen",
       description: "Application boards only. Independent from accounting budgetPositions. No cashbook records or payment details.",
-      parameters: [pathId()], responses: responses(budgetPlan),
+      parameters: [pathId()], responses: responses(budgetPlanRead),
     },
     patch: {
       tags: ["Karten"], operationId: "updateBudgetPlan", summary: "Haushaltstitel-Einplanung ersetzen",
       description: "Write scope and live board write access. Full replacement with current revision; empty allocations clears the plan. Account changes require confirmAccountChange:true. New account/title pairs must belong to the expense plan assigned to the account; existing historical pairs may be retained but not multiplied. Missing mappings or out-of-catalog titles return 409. Locked cards require correction.reason and correction.confirmation=BESTÄTIGEN. Invalid or stale writes return 409 without changes. Each allocation contains amount in integer cents, accountId and budgetTitle.",
-      parameters: [pathId()], requestBody: body(budgetPlan), responses: responses(budgetPlan),
+      parameters: [pathId()], requestBody: body(budgetPlan), responses: { ...responses(budgetPlanRead), 413: payloadTooLarge },
     },
   },
   "/api/v1/cards": {
@@ -380,7 +395,7 @@ export const extraPaths = {
       operationId: "uploadCardAttachment",
       summary: "Anhang hochladen",
       description:
-        "Write scope; enabled attachment field. Exactly one file and kind, optionally uploadPurpose=receipt with kind=other for automatically numbered receipts. Locked cards accept only new receipts, never replacements. Max 25 MiB, PDF except student_card also PNG/JPEG. Named slots replace existing files; previous versions enter the board file recycle bin for 30 days. Other appends. Restore and permanent deletion are session-only board actions. Storage and rollback cleanup follow the card lock. Inventory system boards are read-only.",
+        "Write scope; enabled attachment field. Exactly one file and kind, optionally uploadPurpose=receipt with kind=other for automatically numbered receipts. Locked cards accept only new receipts, never replacements. Max 25 MiB, PDF except student_card also PNG/JPEG; the first bytes must match the type (PDF header, PNG/JPEG signature, otherwise 400) and the stored filename always ends with a matching extension. Portal application cards (with an application version) reject kind=finance_request with 409: their sealed application PDF is generated by Orlina. Named slots replace existing files; previous versions enter the board file recycle bin for 30 days. Other appends. Restore and permanent deletion are session-only board actions. Storage and rollback cleanup follow the card lock. Inventory system boards are read-only.",
       parameters: [pathId()],
       requestBody: {
         required: true,
@@ -439,7 +454,7 @@ export const extraPaths = {
   "/api/v1/cards/{id}/attachments/{attachmentId}/text": {
     get: {
       tags: ["Anhänge"], operationId: "readCardAttachmentText", summary: "PDF-Text einschließlich Formularwerten lesen",
-      description: "Reads stored PDF bytes locally without modifying the file. No OCR. Default 10, maximum 20 pages; follow nextPage. At most 200,000 extracted characters and 500 fields per page; truncation is explicit. Password-protected, pure XFA or unreadable PDFs return 422. Processing is limited to 15 seconds, two concurrent extractions per process and 30 requests per user per minute.",
+      description: "Reads stored PDF bytes locally without modifying the file. No OCR. Default 10, maximum 20 pages; follow nextPage. At most 200,000 extracted characters and 500 fields per page; truncation is explicit. Password-protected, pure XFA or unreadable PDFs return 422. Processing is limited to 15 seconds, two concurrent extractions per process, one concurrent extraction per user and 30 requests per user per minute; busy slots return 429 before the file is read.",
       parameters: [pathId(), pathId("attachmentId"), query("startPage", { type: "integer", minimum: 1, maximum: 1000000, default: 1 }), query("pageLimit", { type: "integer", minimum: 1, maximum: 20, default: 10 })],
       responses: { ...responses(ref("AttachmentText")), 413: error, 415: error, 422: error, 429: error },
     },

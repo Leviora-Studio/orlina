@@ -4,6 +4,7 @@
 // Datenmodell des Antragsassistenten (docs/ANTRAGSPORTAL_PLAN.md). Client-tauglich:
 // dieselben Prüfungen laufen im Browser als Hinweis und auf dem Server verbindlich.
 import { validDate, validIban } from "@/lib/cashbook/validation";
+import { emailAddressSchema } from "@/lib/email-validation";
 import { formatCents } from "@/lib/money";
 import { sanitizeMultiLine, sanitizeSingleLine } from "@/lib/text";
 
@@ -145,13 +146,20 @@ export function visibleSteps(data: DraftData): StepKey[] {
 export const offersRequired = (item: DraftItem, thresholdCents: number) => item.invoice && (item.amountCents ?? 0) >= thresholdCents;
 export const cheaperOffer = (item: DraftItem) => item.offers.some((offer) => offer.priceCents != null && item.amountCents != null && offer.priceCents < item.amountCents);
 
-function validUrl(value: string): boolean {
-  if (!value || value.length > MAX_URL) return false;
-  try { const url = new URL(value); return (url.protocol === "https:" || url.protocol === "http:") && !url.username && !url.password && !!url.hostname; }
-  catch { return false; }
+/**
+ * Link aus dem Antrag (Produkt, Vergleichsangebot) als sicheres Linkziel: nur http(s)
+ * ohne Zugangsdaten, sonst null (dann als reiner Text anzeigen, nie als href).
+ */
+export function safeHttpUrl(value: string | null | undefined): string | null {
+  if (!value || value.length > MAX_URL) return null;
+  try {
+    const url = new URL(value);
+    return (url.protocol === "https:" || url.protocol === "http:") && !url.username && !url.password && !!url.hostname ? url.href : null;
+  } catch { return null; }
 }
-
-const EMAIL = /^[^\s@<>()[\]\\,;:"]+@[^\s@<>()[\]\\,;:"]+\.[^\s@<>()[\]\\,;:"]+$/;
+const validUrl = (value: string) => safeHttpUrl(value) != null;
+/** Vergleichsform für die Prüfung auf verschiedene Links (normalisiert, ohne Groß-/Kleinschreibung). */
+const comparableUrl = (value: string) => (safeHttpUrl(value) ?? value).toLowerCase();
 
 export type DraftContext = { hasStudentCard: boolean; locationValid: boolean; thresholdCents: number };
 
@@ -161,7 +169,7 @@ export function stepIssues(data: DraftData, context: DraftContext): Record<StepK
   if (!context.hasStudentCard) issues.student_card.push("Bitte lade deinen Studierendenausweis hoch.");
   const { applicant, event, payee } = data;
   if (!applicant.name.trim()) issues.person.push("Bitte gib deinen Namen an.");
-  if (!EMAIL.test(applicant.email)) issues.person.push("Bitte gib eine gültige E-Mail-Adresse an.");
+  if (!emailAddressSchema.safeParse(applicant.email).success) issues.person.push("Bitte gib eine gültige E-Mail-Adresse an.");
   if (!context.locationValid) issues.person.push("Bitte wähle einen Standort.");
   if (!event.title.trim()) issues.event.push("Bitte gib einen Veranstaltungstitel an.");
   if (!validDate(event.date)) issues.event.push("Bitte gib das Datum der Veranstaltung an.");
@@ -180,7 +188,7 @@ export function stepIssues(data: DraftData, context: DraftContext): Record<StepK
       const offers = item.offers.slice(0, 2);
       if (offers.length < 2 || offers.some((offer) => !validUrl(offer.url) || offer.priceCents == null || offer.priceCents < 1))
         issues.annex_a.push(`${name}: Ab ${formatCents(context.thresholdCents)} brauchst du zwei Vergleichsangebote mit Link und Preis.`);
-      const urls = [item.productUrl, ...offers.map((offer) => offer.url)].filter(Boolean).map((url) => url.toLowerCase());
+      const urls = [item.productUrl, ...offers.map((offer) => offer.url)].filter(Boolean).map(comparableUrl);
       if (new Set(urls).size !== urls.length) issues.annex_a.push(`${name}: Produktlink und Vergleichsangebote müssen verschiedene Links sein.`);
       if (cheaperOffer(item) && !item.offerReason.trim()) issues.annex_a.push(`${name}: Ein Vergleichsangebot ist günstiger. Bitte begründe kurz, warum du das gewählte Produkt nimmst.`);
     }

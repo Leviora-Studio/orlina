@@ -52,6 +52,12 @@ export async function writeBudgetPositions(tx: Tx, card: Card, input: unknown, r
   const parsed = budgetPositionsInputSchema.safeParse(input);
   if (!parsed.success) throw new BudgetValidationError(parsed.error.issues[0]?.message ?? "Ungültige Positionen. Jede Position benötigt ein Konto.");
   if (!visible.has("budget_title") || !visible.has("account")) throw new BudgetValidationError("Haushaltstitel und Konto müssen auf dem Board aktiviert sein.");
+  // Ausgeblendete Beträge dürfen gar nicht mitgeschickt werden – auch nicht mit
+  // dem gespeicherten Wert. Sonst verriete die Antwort per Vergleich den Wert.
+  for (const row of parsed.data) {
+    const hidden = AMOUNT_KEYS.find((key) => !visible.has(BUDGET_FIELDS[key]) && row[key] !== undefined);
+    if (hidden) throw new BudgetValidationError(`Feld '${BUDGET_FIELDS[hidden]}' ist auf diesem Board nicht aktiviert.`);
+  }
   const old = await loadBudgetPositions(card.id, tx);
   const existing = new Map(old.map((r) => [r.id, r]));
   const rows: BudgetPosition[] = parsed.data.map((row, index) => {

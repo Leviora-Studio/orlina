@@ -68,6 +68,11 @@ export const users = pgTable(
       "users_role_check",
       sql`${t.role} in ('admin','template_manager','user')`,
     ),
+    // Das Systemkonto ist nie anmeldbar und nie Admin (Migration 0138).
+    systemInactiveCheck: check(
+      "users_system_inactive_check",
+      sql`NOT ${t.isSystem} OR (${t.role} = 'user' AND NOT ${t.isActive})`,
+    ),
   }),
 );
 

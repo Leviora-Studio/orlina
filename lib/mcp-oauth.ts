@@ -44,7 +44,9 @@ export function validRedirect(value: string): boolean {
     return (
       !u.username &&
       !u.password &&
-      !u.hash &&
+      // URL.hash ist bei einem leeren Fragment („…/cb#“) ebenfalls "" —
+      // RFC 6749 §3.1.2 verbietet jedes Fragment.
+      !value.includes("#") &&
       (u.protocol === "https:" ||
         (u.protocol === "http:" &&
           ["127.0.0.1", "[::1]", "localhost"].includes(u.hostname)))
@@ -236,7 +238,6 @@ export async function exchangeMcpToken(p: URLSearchParams) {
         .for("update");
       if (
         !code ||
-        code.expiresAt <= new Date() ||
         code.resource !== p.get("resource") ||
         code.redirectUri !== p.get("redirect_uri")
       )
@@ -248,6 +249,8 @@ export async function exchangeMcpToken(p: URLSearchParams) {
         .digest("base64url");
       if (!timingSafeEqual(Buffer.from(challenge), Buffer.from(code.challenge)))
         return null;
+      // Wiederverwendung widerruft die Verbindung — auch nach Ablauf der
+      // 5 Minuten (verbrauchte Codes bleiben 24 h zur Erkennung erhalten).
       if (code.consumedAt) {
         await tx
           .update(mcpGrants)
@@ -255,6 +258,7 @@ export async function exchangeMcpToken(p: URLSearchParams) {
           .where(eq(mcpGrants.id, grant.id));
         return null;
       }
+      if (code.expiresAt <= new Date()) return null;
       await tx
         .update(mcpCodes)
         .set({ consumedAt: new Date() })
@@ -371,6 +375,17 @@ export async function pruneMcpCredentials() {
   await db
     .delete(mcpCodes)
     .where(lt(mcpCodes.expiresAt, new Date(Date.now() - 86400_000)));
+  // Unbenutzte dynamische Registrierungen (nie eine Freigabe) nach 24 h
+  // entfernen, sonst füllten anonyme Registrierungen den globalen Deckel
+  // (/oauth/register) dauerhaft und sperrten neue MCP-Verbindungen aus.
+  await db
+    .delete(mcpClients)
+    .where(
+      and(
+        lt(mcpClients.createdAt, new Date(Date.now() - 86400_000)),
+        sql`not exists (select 1 from ${mcpGrants} where ${mcpGrants.clientId} = ${mcpClients.id})`,
+      ),
+    );
 }
 
 export function startMcpCredentialSweeper() {

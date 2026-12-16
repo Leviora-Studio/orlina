@@ -17,14 +17,18 @@ import { headers } from "next/headers";
  * `X-Real-IP` (= `$remote_addr`) bzw. der LETZTE `X-Forwarded-For`-Eintrag (den
  * nginx anhängt) — NICHT der erste, den der Client selbst fälschen könnte.
  */
-export async function clientIp(): Promise<string> {
-  const h = await headers();
+export function clientIpFromHeaders(h: Pick<Headers, "get">): string {
   const realIp = h.get("x-real-ip")?.trim();
   const hops = (h.get("x-forwarded-for") ?? "")
     .split(",")
     .map((s) => s.trim())
     .filter(Boolean);
   return realIp || hops[hops.length - 1] || "unknown";
+}
+
+/** Wie `clientIpFromHeaders`, für Server Actions/RSC über `next/headers`. */
+export async function clientIp(): Promise<string> {
+  return clientIpFromHeaders(await headers());
 }
 
 /**

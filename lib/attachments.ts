@@ -32,10 +32,41 @@ function extensionOf(name: string): string {
   return /^\.[a-z0-9]{1,8}$/.test(ext) ? ext : "";
 }
 
+// Kartenanhänge sind ausschließlich PDF, PNG oder JPEG. Gespeicherte Anzeigenamen
+// tragen deshalb nur eine dazu passende Endung: Karten-ZIP und Nextcloud-Archiv
+// übernehmen den Anzeigenamen, eine Endung wie „.html" oder „.exe" darf dort nie
+// ankommen (der Inhalt wird außerhalb von Orlina nach der Endung geöffnet).
+const UPLOAD_EXTENSIONS: Record<string, readonly string[]> = {
+  "application/pdf": [".pdf"],
+  "image/png": [".png"],
+  "image/jpeg": [".jpg", ".jpeg"],
+};
+
+/** Zum geprüften Typ passende Endung; ohne bekannten Typ nur eine harmlose Original-Endung. */
+function uploadExtension(originalName: string, mime?: string): string {
+  const ext = extensionOf(originalName);
+  const allowed = mime ? UPLOAD_EXTENSIONS[mime] : Object.values(UPLOAD_EXTENSIONS).flat();
+  if (!allowed) return "";
+  if (allowed.includes(ext)) return ext;
+  return mime ? allowed[0] : "";
+}
+
+/**
+ * Anzeigename eines hochgeladenen Kartenanhangs: Originalname, aber mit einer
+ * zum geprüften Typ passenden Endung. Eine abweichende Endung bleibt als Teil
+ * des Namens erhalten („bericht.html" → „bericht.html.pdf").
+ */
+export function canonicalUploadName(name: string, mime: string): string {
+  const allowed = UPLOAD_EXTENSIONS[mime];
+  if (!allowed || allowed.includes(extensionOf(name))) return name;
+  return displayFileName(`${name}${allowed[0]}`);
+}
+
 /**
  * Anzeigename eines benannten Slot-Anhangs: `<Antragsnummer>_<Label><ext>`
- * (z. B. „A03_2026_KÖT_Finanzantrag.pdf"). Die Endung wird aus dem hoch-
- * geladenen Original übernommen (Ausweis kann PNG/JPG sein). Ohne Antrags-
+ * (z. B. „A03_2026_KÖT_Finanzantrag.pdf"). Die Endung folgt dem geprüften Typ
+ * (`mime`, Ausweis kann PNG/JPG sein), ersatzweise einer harmlosen Endung des
+ * Originals. Ohne Antrags-
  * nummer entfällt der Präfix (nur `<Label><ext>`). Für 'other' bleibt der
  * Originalname unverändert. Umlaute bleiben erhalten; nur pfad-/header-
  * unsichere Zeichen werden entschärft.
@@ -44,26 +75,29 @@ export function slotFileName(
   kind: AttachmentKind,
   originalName: string,
   cardNumber: string | null,
+  mime?: string,
 ): string {
   const label = SLOT_LABEL[kind];
   if (!label) return originalName; // 'other' unverändert
   const num = cardNumber?.trim();
   const base = num ? `${num}_${label}` : label;
-  return `${base.replace(/[\\/\r\n"]+/g, "_")}${extensionOf(originalName)}`;
+  return `${base.replace(/[\\/\r\n"]+/g, "_")}${uploadExtension(originalName, mime)}`;
 }
 
 /**
  * Anzeigename einer nachgereichten Quittung: `<Antragsnummer>_Q<n><ext>`
- * (ohne Antragsnummer nur `Q<n>`). Die Endung stammt aus dem Original.
+ * (ohne Antragsnummer nur `Q<n>`). Die Endung folgt dem geprüften Typ bzw.
+ * einer harmlosen Endung des Originals.
  */
 export function receiptFileName(
   cardNumber: string | null,
   index: number,
   originalName: string,
+  mime?: string,
 ): string {
   const num = cardNumber?.trim();
   const base = num ? `${num}_Q${index}` : `Q${index}`;
-  return `${base.replace(/[\\/\r\n"]+/g, "_")}${extensionOf(originalName)}`;
+  return `${base.replace(/[\\/\r\n"]+/g, "_")}${uploadExtension(originalName, mime)}`;
 }
 
 /**
@@ -167,6 +201,32 @@ export function validateUpload(file: File, allowedMime: string[]): string | null
   return null;
 }
 
+const CONTENT_SNIFF_BYTES = 1024;
+const PNG_SIGNATURE = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a];
+
+/**
+ * Grobe Inhaltsprüfung für Kartenanhänge: Die ersten Bytes müssen zum angegebenen
+ * Typ passen (PDF-Kopf in den ersten 1 KiB, PNG-Signatur, JPEG-SOI). Kein Virenscan
+ * und keine vollständige Formatprüfung; sie verhindert nur, dass z. B. HTML als
+ * „PDF" gespeichert und später außerhalb von Orlina geöffnet wird.
+ */
+export function uploadContentError(bytes: Uint8Array, mime: string): string | null {
+  const head = Buffer.from(bytes.buffer, bytes.byteOffset, Math.min(bytes.byteLength, CONTENT_SNIFF_BYTES));
+  const matches =
+    mime === "application/pdf" ? head.includes("%PDF-")
+    : mime === "image/png" ? PNG_SIGNATURE.every((byte, index) => head[index] === byte)
+    : mime === "image/jpeg" ? head[0] === 0xff && head[1] === 0xd8 && head[2] === 0xff
+    : true;
+  return matches ? null : "Der Dateiinhalt passt nicht zum Dateityp.";
+}
+
+/** `validateUpload` plus Inhaltsprüfung der ersten Bytes (liest höchstens 1 KiB). */
+export async function validateUploadContent(file: File, allowedMime: string[]): Promise<string | null> {
+  const error = validateUpload(file, allowedMime);
+  if (error) return error;
+  return uploadContentError(new Uint8Array(await file.slice(0, CONTENT_SNIFF_BYTES).arrayBuffer()), resolveMime(file));
+}
+
 function sanitize(name: string): string {
   return name.replace(/[^\w.\- ]+/g, "_").slice(0, 120) || "datei";
 }
@@ -221,10 +281,11 @@ export async function saveAntragFile(
   const abs = absPath(rel);
   await mkdir(dirname(abs), { recursive: true });
   await writeFile(abs, buf, { flag: "wx" });
+  const mime = resolveMime(file);
   return {
     relPath: rel,
-    filename: displayFileName(file.name),
-    mime: resolveMime(file),
+    filename: canonicalUploadName(displayFileName(file.name), mime),
+    mime,
     size: buf.length,
     sha256: sha256Of(buf),
   };
@@ -240,10 +301,12 @@ export async function saveNamedFile(
   const abs = absPath(rel);
   await mkdir(dirname(abs), { recursive: true });
   await writeFile(abs, buf);
+  const mime = resolveMime(file);
   return {
     relPath: rel,
-    filename: displayFileName(file.name),
-    mime: resolveMime(file),
+    // PDF/PNG/JPEG erhalten wie Kartenanhänge eine zum Typ passende Endung.
+    filename: canonicalUploadName(displayFileName(file.name), mime),
+    mime,
     size: buf.length,
     sha256: sha256Of(buf),
   };

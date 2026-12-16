@@ -27,6 +27,9 @@ const ALPHABET =
 const nano = customAlphabet(ALPHABET, 48);
 export const API_TOKEN_PREFIX = "orl_";
 
+/** Anfragegrenzen der Bearer-API je Minute (authApi; zusätzlich zu Spezialgrenzen wie /text). */
+export const API_RATE_LIMIT = { perIp: 1200, perToken: 600, windowMs: 60_000 } as const;
+
 /** SHA-256-Hash (hex) eines Tokens. Tokens haben hohe Entropie → SHA-256 genügt. */
 export function hashToken(token: string): string {
   return createHash("sha256").update(token).digest("hex");
@@ -51,8 +54,11 @@ export async function authenticateApiToken(
   authHeader: string | null,
 ): Promise<ApiContext | null> {
   if (!authHeader) return null;
-  const m = /^Bearer\s+(.+)$/i.exec(authHeader.trim());
-  const token = (m ? m[1] : authHeader).trim();
+  // Nur das dokumentierte Bearer-Schema (RFC 6750; Schemaname ohne Groß-/
+  // Kleinschreibung). Ein nackter Token ohne Schema wird abgelehnt.
+  const m = /^Bearer[ \t]+(\S+)$/i.exec(authHeader.trim());
+  if (!m) return null;
+  const token = m[1];
   if (!token.startsWith(API_TOKEN_PREFIX)) return null;
 
   const [row] = await db

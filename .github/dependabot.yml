@@ -1,0 +1,12 @@
+# Hält die per SHA/Digest gepinnten Actions und das Basis-Image aktuell
+# (Pull Requests, kein automatisches Mergen).
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+  - package-ecosystem: docker
+    directory: /
+    schedule:
+      interval: weekly

@@ -11,6 +11,12 @@ services:
       # `docker compose up` mit klarer Meldung ab) — keine vorhersehbaren Creds.
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD muss in .env gesetzt sein}
       POSTGRES_DB: ${POSTGRES_DB:-orlina}
+    # Keine Rechteausweitung über setuid-Binaries. Capabilities bleiben, weil der
+    # Postgres-Entrypoint als root das Datenverzeichnis vorbereitet (chown) und
+    # dann per su-exec auf den Nutzer postgres wechselt.
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 512
     volumes:
       - ./pgdata:/var/lib/postgresql/data
     # Bewusst KEIN Host-Port: jeder Stack hat seine EIGENE DB, nur compose-intern
@@ -33,6 +39,15 @@ services:
     image: ghcr.io/leviora-studio/orlina:${ORLINA_TAG:-latest}
     pull_policy: always
     restart: unless-stopped
+    # Container-Härtung: Die App läuft als Nicht-root-Nutzer, braucht keine
+    # Linux-Capabilities (Port 3000, Chromium ohne Namespace-Sandbox) und darf
+    # keine Rechte über setuid-Binaries gewinnen. Das Prozesslimit lässt Raum für
+    # Chromium (PDF-Erzeugung) und die PDF-Worker.
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 1024
     # Erkennt einen hängenden Container (läuft, aber kaputt) — node bringt fetch
     # mit, /api/health antwortet ohne DB-Zugriff mit 200.
     healthcheck:

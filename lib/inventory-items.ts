@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Leviora Studio
 
+import { isDbId } from "@/lib/db-id";
 import { activeRows } from "@/lib/trash-visibility";
 import { and as trashAnd } from "drizzle-orm";
 import { and, asc, eq, inArray, ne, or, sql } from "drizzle-orm";
@@ -93,7 +94,7 @@ export async function deleteInventoryOption(optionId: number): Promise<void> {
 export async function getInventoryOptionById(
   optionId: number,
 ): Promise<InventoryOption | undefined> {
-  if (!Number.isInteger(optionId)) return undefined;
+  if (!isDbId(optionId)) return undefined;
   const [row] = await db
     .select()
     .from(inventoryOptions)
@@ -295,7 +296,7 @@ export async function countInventoryItems(
 export async function getInventoryItemById(
   id: number,
 ): Promise<InventoryItem | undefined> {
-  if (!Number.isInteger(id)) return undefined;
+  if (!isDbId(id)) return undefined;
   const [row] = await db
     .select()
     .from(inventoryItems)
@@ -367,6 +368,47 @@ export type ItemInput = {
   categoryIds: number[];
 };
 
+/** Ungültige Auswahloption (fremdes Inventar oder falsche Art). */
+export class InventoryItemInputError extends Error {}
+
+type ItemTx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+
+/**
+ * Standort und Kategorien müssen Optionen DIESES Inventars mit passender Art
+ * sein — sonst ließen sich Optionen fremder (privater) Inventare verknüpfen
+ * bzw. per FK-Fehler auf ihre Existenz prüfen. Die Optionen werden bis zum
+ * Ende der Transaktion gegen paralleles Löschen gesperrt. Kategorien werden
+ * dedupliziert (doppelte IDs verletzten sonst den Primärschlüssel).
+ */
+async function checkItemOptionsTx(
+  tx: ItemTx,
+  boardId: number,
+  locationId: number | null | undefined,
+  categoryIds: number[] | undefined,
+): Promise<number[] | undefined> {
+  if (locationId != null) {
+    const [row] = isDbId(locationId)
+      ? await tx
+          .select({ id: inventoryOptions.id })
+          .from(inventoryOptions)
+          .where(and(eq(inventoryOptions.id, locationId), eq(inventoryOptions.boardId, boardId), eq(inventoryOptions.kind, "location")))
+          .for("share")
+      : [];
+    if (!row) throw new InventoryItemInputError("Ungültiger Standort.");
+  }
+  if (categoryIds === undefined) return undefined;
+  const unique = [...new Set(categoryIds)];
+  if (!unique.length) return unique;
+  if (!unique.every(isDbId)) throw new InventoryItemInputError("Ungültige Kategorie.");
+  const rows = await tx
+    .select({ id: inventoryOptions.id })
+    .from(inventoryOptions)
+    .where(and(inArray(inventoryOptions.id, unique), eq(inventoryOptions.boardId, boardId), eq(inventoryOptions.kind, "category")))
+    .for("share");
+  if (rows.length !== unique.length) throw new InventoryItemInputError("Ungültige Kategorie.");
+  return unique;
+}
+
 /**
  * Gegenstand anlegen. Ist die Nummerierung aktiv und keine Nummer angegeben,
  * wird automatisch eine vergeben (atomar in derselben Transaktion).
@@ -377,6 +419,7 @@ export async function createInventoryItem(
   data: ItemInput,
 ): Promise<number> {
   return db.transaction(async (tx) => {
+    const categoryIds = (await checkItemOptionsTx(tx, boardId, data.locationId, data.categoryIds)) ?? [];
     const [item] = await tx
       .insert(inventoryItems)
       .values({
@@ -401,9 +444,9 @@ export async function createInventoryItem(
     if (!data.number) {
       await assignInventoryNumberTx(tx, boardId, item.id);
     }
-    if (data.categoryIds.length) {
+    if (categoryIds.length) {
       await tx.insert(inventoryItemCategories).values(
-        data.categoryIds.map((optionId) => ({ itemId: item.id, optionId })),
+        categoryIds.map((optionId) => ({ itemId: item.id, optionId })),
       );
     }
     return item.id;
@@ -420,8 +463,16 @@ export async function updateInventoryItem(
   id: number,
   patch: ItemPatch,
 ): Promise<void> {
-  const { categoryIds, ...fields } = patch;
+  const { categoryIds: rawCategoryIds, ...fields } = patch;
   await db.transaction(async (tx) => {
+    // Board eines Gegenstands ändert sich nie; Optionen vor der Item-Zeile
+    // sperren (gleiche Reihenfolge wie beim Löschen einer Option).
+    const [current] = await tx
+      .select({ boardId: inventoryItems.boardId })
+      .from(inventoryItems)
+      .where(eq(inventoryItems.id, id));
+    if (!current) throw new InventoryItemInputError("Gegenstand nicht gefunden.");
+    const categoryIds = await checkItemOptionsTx(tx, current.boardId, fields.locationId, rawCategoryIds);
     await tx
       .update(inventoryItems)
       .set({ ...fields, updatedAt: new Date() })

@@ -41,7 +41,7 @@ export async function requireCashbook(user: User, id: number, level: "read" | "w
     if (!book)
         throw new Error("Kassenbuch nicht verfügbar.");
     const permission = await cashbookPermission(user, book);
-    if (!permission || level !== "read" && book.closedAt || level === "manage" && permission !== "manage" && user.role !== "admin" || level === "write" && !["manage", "write"].includes(permission))
+    if (!permission || level !== "read" && book.closedAt || level === "manage" && permission !== "manage" || level === "write" && !["manage", "write"].includes(permission))
         throw new Error("Sie haben nicht die nötigen Rechte für dieses Kassenbuch.");
     return { book, permission };
 }

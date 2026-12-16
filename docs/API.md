@@ -35,7 +35,9 @@ Schreibobjekt enthalten sein; ausgelassene Beträge bleiben erhalten (bei neuen
 Positionen leer; bei der ersten Zeile im Wechsel vom Einzelmodus gelten die
 bisherigen Kartenbeträge). `position` ist nur Teil der Leseantwort und muss vor
 dem Zurücksenden entfernt werden; `cardId` ist kein API-Feld. Ausgeblendete Beträge
-auslassen; sie dürfen weder geändert noch durch Positionslöschung entfernt werden.
+auslassen: Jede mitgesendete ausgeblendete Betragsangabe (auch `null` oder der
+gespeicherte Wert) ergibt 400. Sie dürfen weder geändert noch durch
+Positionslöschung entfernt werden.
 
 Im Mehrfachmodus sind die drei Kartenbeträge berechnete Gesamtsummen;
 `card.accountId` und `card.budgetTitle` sind `null`. Direkte Änderungen dieser fünf
@@ -133,6 +135,13 @@ Authorization: Bearer orl_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
 - Der Klartext wird **nur einmal** bei der Erstellung angezeigt; gespeichert wird
   nur ein SHA-256-Hash.
 - Ohne/mit ungültigem Token → `401`. Widerrufene Tokens sind **sofort** ungültig.
+- Nur das Schema `Bearer` wird akzeptiert (Groß-/Kleinschreibung des Schemanamens
+  egal); ein Token ohne `Bearer `-Präfix ergibt `401`.
+- **Anfragegrenzen:** höchstens 1200 Anfragen pro Minute je Client-IP (vor der
+  Tokenprüfung, begrenzt auch Versuche mit ungültigen Tokens) und 600 pro Minute je
+  Token. Darüber folgt `429` mit `Retry-After` (Sekunden). Einzelne Endpunkte wie
+  die PDF-Textextraktion haben zusätzliche, engere Grenzen. MCP-Aufrufe zählen
+  nicht gegen diese Grenzen, sondern gegen die eigenen Grenzen von `/api/mcp`.
 
 ### Scopes (pro Token wählbar)
 
@@ -241,7 +250,9 @@ curl -X POST -H "Authorization: Bearer orl_…" \
 ### `GET /api/v1/me/cards`
 Alle dem Token-Nutzer **zugewiesenen** Karten board-übergreifend (inkl.
 `boardName`, `statusName`). Standardmäßig ohne archivierte; `?archived=true|all`
-wie oben.
+wie oben. Boards mit ausgeblendetem Feld „Zugewiesen zu“ tragen nichts bei, weil
+die Zuweisung dort nicht sichtbar ist. Ein `boardId`-Filter auf ein nicht
+zugängliches Board ergibt `404`.
 
 ### `GET /api/v1/cards/{id}`
 Einzelne Karte (inkl. `statusName`, `boardName`).
@@ -298,7 +309,9 @@ Karte und ihre Anhänge löschen. → `200 { "ok": true }`
 | 401  | Token fehlt/ungültig |
 | 403  | Token hat nur Lese-Rechte (`scope=read`) oder der Nutzer hat nur lesenden Board-Zugriff |
 | 404  | Board/Karte nicht gefunden **oder** kein Zugriff (auch Board-Scope) |
-| 409  | Leihvorgang-Board: Karten dort sind über die API nur lesbar (Anlegen/Ändern/Löschen läuft übers Inventar) |
+| 409  | Konflikt, z. B. Leihvorgang-Board (Karten dort sind über die API nur lesbar), dauerhaft gesperrte Karte, Antragsportal-Felder oder Finanzantrag-Upload auf Portal-Karten |
+| 413  | Request-Body zu groß |
+| 429  | Anfragegrenze überschritten (`Retry-After` beachten) |
 
 > Zugriffskontrolle: Wer ein Board nicht sehen darf, bekommt `404` (nicht `403`)
 > — die Existenz wird nicht preisgegeben.
@@ -321,7 +334,7 @@ Board-Beschränkungen und Feldsichtbarkeiten. Die öffentliche API bleibt unver�
 | `GET /cards/{id}/activity` | Unveränderlicher Verlauf, neueste zuerst; paginiert. |
 | `GET /cards/{id}/attachments` | Sichtbare Anhänge mit Metadaten und geschütztem `downloadPath`; paginiert. |
 | `GET /cards/{id}/attachments/{attachmentId}` | Binärdownload mit Bearer-Token, `no-store`, `nosniff` und sicherem Dateinamen. |
-| `POST /cards/{id}/attachments` | Multipart-Upload mit genau `file` und `kind`. |
+| `POST /cards/{id}/attachments` | Multipart-Upload mit genau `file` und `kind`. Die ersten Bytes müssen zum Typ passen (PDF-Kopf, PNG-/JPEG-Signatur), sonst `400`; der gespeicherte Dateiname endet immer auf eine passende Endung. Auf Antragsportal-Karten ergibt `kind=finance_request` `409` (das gesiegelte Antrags-PDF erzeugt Orlina selbst). |
 
 **Suche/Filter** gelten für `/cards`, `/boards/{id}/cards` und `/me/cards`:
 `q`, `boardId`, `statusId`, `priorityId`, `accountId`, `assigneeUserId`,
@@ -373,7 +386,9 @@ entsprechen den gespeicherten PDF-Werten, z. B. `Yes`/`Off` bei Checkboxen.
 Keine OCR oder Veränderung der Datei. Bildseiten ohne Textebene werden durch
 Warnungen gekennzeichnet; Signaturgültigkeit wird nicht geprüft. Pro Aufruf
 höchstens 200.000 Zeichen, 500 Formularfelder je Seite und 15 Sekunden; maximal
-zwei parallele Extraktionen pro Prozess und 30 Anfragen pro Nutzer/Minute.
+zwei parallele Extraktionen pro Prozess, eine gleichzeitige Extraktion pro Nutzer
+und 30 Anfragen pro Nutzer/Minute; ist kein Platz frei, folgt 429, bevor die Datei
+gelesen wird.
 Nicht-PDF: 415; Datei über 25 MiB: 413; Passwortschutz, reine XFA-Formulare oder
 unlesbares PDF: 422; ungültige Seitenauswahl: 400; Auslastung/Rate-Limit: 429.
 Bei `nextPage` weitere Seiten abrufen, `truncated` niemals als vollständige

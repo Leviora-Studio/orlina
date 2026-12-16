@@ -17,6 +17,7 @@ import {
   createInventoryItem,
   deleteInventoryItem,
   getInventoryItemById,
+  InventoryItemInputError,
   OPTION_KINDS,
   updateInventoryItem,
   type ItemInput,
@@ -25,8 +26,10 @@ import {
 } from "@/lib/inventory-items";
 import { addInventoryAttachment } from "@/lib/inventory-attachments";
 import { AUSWEIS_MIME } from "@/lib/constants";
-import { validateUpload } from "@/lib/attachments";
+import { validateUploadContent } from "@/lib/attachments";
 import { parseEuroToCents as parseEuro } from "@/lib/money";
+import { isDbId } from "@/lib/db-id";
+import type { User } from "@/lib/db/schema";
 
 export type ItemActionState = { error?: string; ok?: boolean };
 
@@ -43,8 +46,8 @@ function parseDate(raw: FormDataEntryValue | null): string | null {
 
 function parseOptionId(raw: FormDataEntryValue | null): number | null {
   if (typeof raw !== "string" || !raw.trim()) return null;
-  const n = Number.parseInt(raw, 10);
-  return Number.isInteger(n) && n > 0 ? n : null;
+  const n = Number(raw.trim());
+  return isDbId(n) ? n : null;
 }
 
 function parseText(raw: FormDataEntryValue | null): string | null {
@@ -63,8 +66,8 @@ function parseQuantity(raw: FormDataEntryValue | null): number {
 function parseCategoryIds(formData: FormData): number[] {
   return formData
     .getAll("categoryIds")
-    .map((v) => (typeof v === "string" ? Number.parseInt(v, 10) : NaN))
-    .filter((n) => Number.isInteger(n) && n > 0);
+    .map((v) => (typeof v === "string" ? Number(v.trim()) : NaN))
+    .filter(isDbId);
 }
 
 /** Aus dem Formular nur die am Board sichtbaren Felder übernehmen. */
@@ -96,26 +99,23 @@ function readFields(formData: FormData, visible: Set<string>) {
   return out;
 }
 
-async function requireAccess(boardId: number) {
-  const user = await requireUser();
+const NO_ACCESS = { error: "Kein Zugriff." } as const;
+
+/** Board mit Schreibrecht oder null. Anmeldung (`requireUser`, leitet um) wird
+ * VOR jeder Abfrage geprüft und nie abgefangen; fehlende und fremde Objekte
+ * ergeben dieselbe Meldung. */
+async function editableBoard(user: User, boardId: number) {
   const board = await getInventoryBoardById(boardId);
-  if (!board || !(await canEditInventoryBoard(user, board))) {
-    throw new Error("Kein Zugriff.");
-  }
-  return { user, board };
+  return board && (await canEditInventoryBoard(user, board)) ? board : null;
 }
 
 export async function createInventoryItemAction(
   _prev: ItemActionState,
   formData: FormData,
 ): Promise<ItemActionState> {
+  const user = await requireUser();
   const boardId = Number(formData.get("boardId"));
-  let user;
-  try {
-    ({ user } = await requireAccess(boardId));
-  } catch {
-    return { error: "Kein Zugriff." };
-  }
+  if (!(await editableBoard(user, boardId))) return NO_ACCESS;
 
   const name = parseText(formData.get("name"));
   if (!name) return { error: "Bezeichnung erforderlich." };
@@ -138,7 +138,13 @@ export async function createInventoryItemAction(
     notes: fields.notes ?? null,
     categoryIds: fields.categoryIds ?? [],
   };
-  const itemId = await createInventoryItem(boardId, user.id, data);
+  let itemId: number;
+  try {
+    itemId = await createInventoryItem(boardId, user.id, data);
+  } catch (e) {
+    if (e instanceof InventoryItemInputError) return { error: e.message };
+    throw e;
+  }
 
   // Kaufbelege, die direkt beim Anlegen hochgeladen wurden (optional, max. 10).
   const receipts = formData
@@ -146,7 +152,7 @@ export async function createInventoryItemAction(
     .filter((f): f is File => f instanceof File && f.size > 0)
     .slice(0, 10);
   for (const file of receipts) {
-    if (validateUpload(file, AUSWEIS_MIME)) continue; // ungültige überspringen
+    if (await validateUploadContent(file, AUSWEIS_MIME)) continue; // ungültige überspringen
     try {
       await addInventoryAttachment(itemId, "receipt", file, user.id);
     } catch {
@@ -162,14 +168,10 @@ export async function updateInventoryItemAction(
   _prev: ItemActionState,
   formData: FormData,
 ): Promise<ItemActionState> {
+  const user = await requireUser();
   const itemId = Number(formData.get("itemId"));
   const item = await getInventoryItemById(itemId);
-  if (!item) return { error: "Gegenstand nicht gefunden." };
-  try {
-    await requireAccess(item.boardId);
-  } catch {
-    return { error: "Kein Zugriff." };
-  }
+  if (!item || !(await editableBoard(user, item.boardId))) return NO_ACCESS;
 
   const name = parseText(formData.get("name"));
   if (!name) return { error: "Bezeichnung erforderlich." };
@@ -177,7 +179,12 @@ export async function updateInventoryItemAction(
   const visible = await getVisibleInventoryFieldKeys(item.boardId);
   const patch = readFields(formData, visible);
   patch.name = name;
-  await updateInventoryItem(itemId, patch);
+  try {
+    await updateInventoryItem(itemId, patch);
+  } catch (e) {
+    if (e instanceof InventoryItemInputError) return { error: e.message };
+    throw e;
+  }
   revalidatePath(`/intern/inventar/${item.boardId}`);
   return { ok: true };
 }
@@ -186,17 +193,12 @@ export async function deleteInventoryItemAction(
   _prev: ItemActionState,
   formData: FormData,
 ): Promise<ItemActionState> {
+  const user = await requireUser();
   const invalid=deleteConfirmationError(formData.get("confirmation"));if(invalid)return invalid;
   const itemId = Number(formData.get("itemId"));
   const item = await getInventoryItemById(itemId);
-  if (!item) return { error: "Gegenstand nicht gefunden." };
-  let actorId: number;
-  try {
-    actorId = (await requireAccess(item.boardId)).user.id;
-  } catch {
-    return { error: "Kein Zugriff." };
-  }
-  await deleteInventoryItem(itemId, actorId);
+  if (!item || !(await editableBoard(user, item.boardId))) return NO_ACCESS;
+  await deleteInventoryItem(itemId, user.id);
   revalidatePath(`/intern/inventar/${item.boardId}`);
   return { ok: true };
 }
@@ -220,11 +222,8 @@ export async function addInventoryOptionAction(input: {
   if (!parsed.success) {
     return { error: parsed.error.issues[0]?.message ?? "Ungültige Eingabe." };
   }
-  try {
-    await requireAccess(parsed.data.boardId);
-  } catch {
-    return { error: "Kein Zugriff." };
-  }
+  const user = await requireUser();
+  if (!(await editableBoard(user, parsed.data.boardId))) return NO_ACCESS;
   const opt = await addInventoryOption(
     parsed.data.boardId,
     parsed.data.kind,

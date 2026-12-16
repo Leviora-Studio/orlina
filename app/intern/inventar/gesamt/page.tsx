@@ -59,7 +59,7 @@ export default async function InventoryOverviewViewPage() {
           Mindestpreis einfließen.
         </div>
       ) : (
-        <OverviewTable items={overview.items} total={overview.total} />
+        <OverviewTable items={overview.items} total={overview.total} hiddenPrices={overview.hiddenPrices} />
       )}
     </div>
   );

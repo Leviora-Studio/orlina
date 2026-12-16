@@ -22,6 +22,14 @@ export function maskHiddenCardFields<T extends object>(value: T, visible: Readon
   return result as T;
 }
 
+/** Disclosed deliberately in finance views (CLAUDE.md „Finanz-Sichtbarkeit am Eigentümer“); they drive the calculations. */
+const FINANCE_DISCLOSED_FIELDS = ["budget_title", "requested_amount", "approved_amount", "actual_amount", "account"];
+
+/** Finance lists and exports: amounts, titles and accounts stay, other disabled card fields are masked. */
+export function maskHiddenFinanceCardFields<T extends object>(value: T, visible: ReadonlySet<string>): T {
+  return maskHiddenCardFields(value, new Set([...visible, ...FINANCE_DISCLOSED_FIELDS]));
+}
+
 /** Historical free-form details can retain disabled values and private paths. */
 export function visibleActivityDetail(event: { type: string; detail: string | null }, visible: ReadonlySet<string>, applicationBoard = false): string | null {
   if (event.type === "budget_plan" || event.type === "budget_plan_correction") return applicationBoard ? event.detail : event.type === "budget_plan" ? "Haushaltstitel-Einplanung aktualisiert" : "Korrektureintrag der Einplanung";

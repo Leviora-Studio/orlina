@@ -102,8 +102,9 @@ export function unzipOffice(buffer: Buffer): {name:string;data:Buffer}[] {
     const next=cursor+46+nameLength+extra+comment;
     if(next>end||flags&1||![0,8].includes(method)||buffer.readUInt16LE(cursor+34)||expanded>32*1024*1024||(total+=expanded)>64*1024*1024)return fail();
     const name=buffer.subarray(cursor+46,cursor+46+nameLength).toString("utf8");
-    if(!name||name.startsWith("/")||name.includes("\\")||name.includes("\0")||name.split("/").some(part=>part===".."||part===".")||names.has(name))return fail();
-    names.add(name);
+    // OPC part names are case-insensitive: "word/SETTINGS.XML" and "word/settings.xml" are the same part.
+    if(!name||name.startsWith("/")||name.includes("\\")||name.includes("\0")||name.split("/").some(part=>part===".."||part===".")||names.has(name.toLowerCase()))return fail();
+    names.add(name.toLowerCase());
     if(local+30>offset||buffer.readUInt32LE(local)!==0x04034b50||buffer.readUInt16LE(local+8)!==method)return fail();
     const localNameLength=buffer.readUInt16LE(local+26),localExtra=buffer.readUInt16LE(local+28),dataStart=local+30+localNameLength+localExtra;
     if(dataStart+compressed>offset||!buffer.subarray(local+30,local+30+localNameLength).equals(buffer.subarray(cursor+46,cursor+46+nameLength)))return fail();

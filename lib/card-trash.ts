@@ -18,12 +18,15 @@ export async function authorizeCardTrash(client: PoolClient, user: User, rawCont
   const context = cardTrashContext(rawContext);
   if (boardId !== undefined && context.boardId !== boardId) throw new TrashError("Die Karte gehört nicht zu diesem Board.");
   const person = (await client.query("select role,is_active from users where id=$1 for share", [user.id])).rows[0];
-  const board=(await client.query("select * from boards where id=$1 and deleted_at is null for share",[context.boardId])).rows[0];
-  if(!person?.is_active||!board)throw new TrashError("Kein Schreibzugriff auf dieses Board.");
-  if(board.inventory_board_id!=null)throw new TrashError("Leihvorgang-Karten bitte über das Inventar verwalten.");
-  const owner=person.role==="admin"||board.owner_id===user.id||(await client.query("select 1 from board_owners where board_id=$1 and user_id=$2",[board.id,user.id])).rowCount;
-  const grant=owner||(await client.query("select 1 from board_access a where a.board_id=$1 and a.access_level='write' and (a.user_id=$2 or exists(select 1 from user_groups ug join groups g on g.id=ug.group_id and g.deleted_at is null where ug.user_id=$2 and ug.group_id=a.group_id)) limit 1",[board.id,user.id])).rowCount;
-  if(!grant)throw new TrashError("Kein Schreibzugriff auf dieses Board.");
+  const locked=(await client.query("select inventory_board_id,closed_at from boards where id=$1 and deleted_at is null for share",[context.boardId])).rows[0];
+  if(!person?.is_active||!locked)throw new TrashError("Kein Schreibzugriff auf dieses Board.");
+  if(locked.inventory_board_id!=null)throw new TrashError("Leihvorgang-Karten bitte über das Inventar verwalten.");
+  if(locked.closed_at!=null)throw new TrashError("Gesperrte oder archivierte Inhalte eines Haushaltsjahres können nicht gelöscht werden.");
+  // Gemeinsame Schreibprüfung (Eigentümer, Freigaben, gesperrte Boards, archivierte Haushaltsjahre)
+  // mit der unter Sperre gelesenen Rolle/Aktivierung, wie bei Dateien im Papierkorb.
+  const live = { ...user, role: person.role, isActive: person.is_active } as User;
+  const board = await getBoardById(context.boardId);
+  if(!board||!await canAccessBoard(live,board,"write"))throw new TrashError("Kein Schreibzugriff auf dieses Board.");
   return context;
 }
 export async function boardCardTrash(user: User, boardId: number) {

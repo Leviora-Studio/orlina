@@ -72,7 +72,12 @@ export async function loadTaskOverviewData(
     statusName.set(s.id, s.name);
   }
 
-  const raw = boardIds.length
+  // Zuweisungen sind nur auf Boards mit sichtbarem Feld „Zugewiesen zu“ eine
+  // erkennbare Information; sonst darf die Aufgabenliste sie nicht verraten.
+  const visible = new Map(await Promise.all(boardIds.map(async id => [id, await getVisibleFieldKeys(id)] as const)));
+  const assigneeBoardIds = boardIds.filter((id) => visible.get(id)?.has("assignee"));
+
+  const raw = assigneeBoardIds.length
     ? await db
         .select({
           id: cards.id,
@@ -102,14 +107,13 @@ export async function loadTaskOverviewData(
                 .where(eq(cardAssignees.userId, user.id)),
             ),
             isNull(cards.archivedAt),
-            inArray(cards.boardId, boardIds),
+            inArray(cards.boardId, assigneeBoardIds),
           )),
         )
     : [];
 
   const boardName = new Map(boards.map((b) => [b.id, b.name]));
   const budgetDisplay = await budgetDisplayForCards(raw.map((c) => c.id));
-  const visible = new Map(await Promise.all(boardIds.map(async id => [id, await getVisibleFieldKeys(id)] as const)));
   const cardRows: TaskCardRow[] = raw.map((c) => maskHiddenCardFields({
     id: c.id,
     boardId: c.boardId,

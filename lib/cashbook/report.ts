@@ -10,6 +10,7 @@ import { requireCashbook } from "./access";
 import { syncCashbookDocuments } from "./documents";
 import { verifyCashbookFiles } from "./source-files";
 import { absPath } from "@/lib/attachments";
+import { getVisibleFieldKeys } from "@/lib/board-fields";
 import { canAccessFinanceBoard, getFinanceBoardById } from "@/lib/finance";
 import { buildRows } from "@/lib/finance-data";
 import { davonLabel, freeAmount, planTitleLabel, summarizeExpenses } from "@/lib/finance-plan";
@@ -64,7 +65,7 @@ export async function buildCashbookReport(user:User,bookId:number,options:Report
       if(!period.rows.length)await report.facts("Keine Buchungsvorgänge",period.label,[["Auswahl","Keine datierten Buchungen im Berichtszeitraum."]]);
       for(const entry of period.rows){report.bookmark(entry.bookingNumber!,1);const files=[...entry.files,...(extra.get(entry.id)?.files??[])].filter(f=>!f.obsolete&&f.kind!=="protocol");const voucher=files.find(f=>f.kind==="voucher");if(!voucher)throw new Error(`Der Buchungsbeleg für ${entry.bookingNumber} konnte noch nicht erstellt werden. Bitte die Unterlagen am Vorgang prüfen.`);const priority=(file:CashbookFile)=>({voucher:0,decision:1,application:2,annex_a:3,annex_b:4,signed:5,prepared:5,form:5,receipt:6,protocol:7}[file.kind]);const sorted=files.sort((a,b)=>priority(a)-priority(b));await verifyCashbookFiles([sorted[0]]);await report.append(await readFile(absPath(sorted[0].path)),sorted[0].filename,2);
         // Antragsportal: Buchungsbeleg → Antragsdeckblatt → Bescheid → Antrag → Quittungen.
-        const [sourceCard]=entry.data.cardId!=null?await db.select().from(cards).where(eq(cards.id,entry.data.cardId)):[];const cover=sourceCard?await portalCoverRows(sourceCard):null;if(cover)await report.facts(`Antragsdeckblatt ${sourceCard!.number??""}`.trim(),entry.bookingNumber!,cover,2);
+        const [sourceCard]=entry.data.cardId!=null?await db.select().from(cards).where(and(activeRows.cards,eq(cards.id,entry.data.cardId))):[];const sourceFields=sourceCard?await getVisibleFieldKeys(sourceCard.boardId):null;const cover=sourceCard?await portalCoverRows(sourceCard,sourceFields!):null;if(cover)await report.facts(`Antragsdeckblatt ${sourceFields!.has("number")?sourceCard!.number??"":""}`.trim(),entry.bookingNumber!,cover,2);
         for(const file of sorted.slice(1)){await verifyCashbookFiles([file]);await report.append(await readFile(absPath(file.path)),file.filename,2);}}
     }
     if(section==="protocols"){

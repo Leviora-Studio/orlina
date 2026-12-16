@@ -111,7 +111,7 @@ export default async function InventoryBoardPage({
           )}
         </div>
         <div className={HEADER_ACTIONS}>
-          <InventoryExport boardId={board.id} />
+          <InventoryExport boardId={board.id} visibleFields={[...visible]} />
           <Link
             href={`/intern/inventar/${board.id}/archiv`}
             className="btn-secondary"

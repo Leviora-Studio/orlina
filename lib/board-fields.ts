@@ -28,6 +28,16 @@ export async function getVisibleFieldKeys(
   return visible;
 }
 
+/** Per-call cache for projections spanning many cards of few boards. */
+export function visibleFieldKeysLoader(): (boardId: number) => Promise<Set<string>> {
+  const cache = new Map<number, Promise<Set<string>>>();
+  return (boardId) => {
+    let keys = cache.get(boardId);
+    if (!keys) { keys = getVisibleFieldKeys(boardId); cache.set(boardId, keys); }
+    return keys;
+  };
+}
+
 /**
  * Abbildung API-Eingabefeld → board_card_fields-Schlüssel. Felder ohne Eintrag
  * (title, statusId, position, archived) sind keine optionalen Board-Felder:

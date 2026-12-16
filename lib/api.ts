@@ -8,15 +8,19 @@ import { internalApiContext } from "@/lib/api-context";
 import { NextResponse } from "next/server";
 import { readLimitedBody } from "@/lib/public-api";
 import type { Board, BoardStatus, Card, User } from "@/lib/db/schema";
-import { API_TOKEN_PREFIX, authenticateApiToken, type ApiContext } from "@/lib/api-token";
+import { API_RATE_LIMIT, API_TOKEN_PREFIX, authenticateApiToken, type ApiContext } from "@/lib/api-token";
+import { createHash } from "node:crypto";
+import { rateLimitDetailed, requestClientKey } from "@/lib/rate-limit";
+import { isDbId } from "@/lib/db-id";
 
 export type { ApiContext } from "@/lib/api-token";
+export { API_RATE_LIMIT } from "@/lib/api-token";
 
 /** IDs use PostgreSQL integer columns; reject malformed/out-of-range input before querying. */
 export function parseApiId(value: string): number | null {
   if (!/^\d+$/.test(value)) return null;
   const id = Number(value);
-  return Number.isSafeInteger(id) && id > 0 && id <= 2147483647 ? id : null;
+  return isDbId(id) ? id : null;
 }
 
 /** Einheitliche JSON-Fehlerantwort. */
@@ -61,14 +65,40 @@ export async function readApiJson(
  * NextResponse` im Route-Handler prüfen).
  */
 export async function authApi(req: Request): Promise<ApiContext | NextResponse> {
-  const ctx = internalApiContext(req) ??
-    await authenticateApiToken(req.headers.get("authorization"));
+  // MCP ruft dieselben Handler mit internem Kontext auf und hat eigene Limits.
+  const internal = internalApiContext(req);
+  if (internal) return internal;
+  // Vorab je Client-IP (begrenzt auch die Token-Abfragen ungültiger Tokens),
+  // danach je gültigem Token. Großzügig: Integrationen hinter NAT/CI.
+  const byIp = rateLimitDetailed(
+    requestClientKey("api-v1-ip", req),
+    API_RATE_LIMIT.perIp,
+    API_RATE_LIMIT.windowMs,
+  );
+  if (!byIp.allowed) return tooManyApiRequests(byIp.retryAfterSec);
+  const header = req.headers.get("authorization");
+  const ctx = await authenticateApiToken(header);
   if (!ctx) {
     return apiError(401, "Ungültiger oder fehlender API-Token.", {
       hint: `Header 'Authorization: Bearer ${API_TOKEN_PREFIX}…' setzen.`,
     });
   }
+  // Nur das Token selbst (ohne Schema-Schreibweise), sonst ergäbe „bearer"/„BEARER" je eigene Kontingente.
+  const token = (header ?? "").trim().replace(/^bearer\s+/i, "");
+  const tokenKey = createHash("sha256").update(token).digest("hex").slice(0, 32);
+  const byToken = rateLimitDetailed(
+    `api-v1-token:${tokenKey}`,
+    API_RATE_LIMIT.perToken,
+    API_RATE_LIMIT.windowMs,
+  );
+  if (!byToken.allowed) return tooManyApiRequests(byToken.retryAfterSec);
   return ctx;
+}
+
+function tooManyApiRequests(retryAfterSec: number): NextResponse {
+  const res = apiError(429, "Zu viele Anfragen. Bitte später erneut versuchen.");
+  res.headers.set("Retry-After", String(retryAfterSec));
+  return res;
 }
 
 /**

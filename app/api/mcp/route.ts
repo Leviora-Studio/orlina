@@ -21,7 +21,8 @@ function unauthorized() {
     },
   );
 }
-export async function POST(req: Request) {
+/** Origin-, Host- und Ratenprüfung für JEDE Methode, vor der Token-Abfrage. */
+function rejectRequest(req: Request): Response | null {
   const origin = req.headers.get("origin");
   // Remote agents omit Origin. Browser integrations require the canonical origin;
   // no wildcard CORS and no ambient session-cookie authentication.
@@ -34,6 +35,11 @@ export async function POST(req: Request) {
     return Response.json({ error: "Invalid Host" }, { status: 403 });
   if (!oauthRate(req, "requests", 300))
     return Response.json({ error: "Too many requests" }, { status: 429 });
+  return null;
+}
+export async function POST(req: Request) {
+  const rejected = rejectRequest(req);
+  if (rejected) return rejected;
   const header = req.headers.get("authorization");
   if (!(await authenticateMcp(header))) return unauthorized();
   const body = await readLimitedBody(
@@ -66,6 +72,8 @@ export async function POST(req: Request) {
   }
 }
 export async function GET(req: Request) {
+  const rejected = rejectRequest(req);
+  if (rejected) return rejected;
   if (!(await authenticateMcp(req.headers.get("authorization"))))
     return unauthorized();
   return new Response(null, {

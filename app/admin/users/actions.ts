@@ -28,7 +28,7 @@ export async function setRoleAction(
     const admins = await tx
       .select({ id: users.id })
       .from(users)
-      .where(and(eq(users.role, "admin"), eq(users.isActive, true)))
+      .where(and(eq(users.role, "admin"), eq(users.isActive, true), eq(users.isSystem, false)))
       .orderBy(users.id)
       .for("update");
 
@@ -37,7 +37,9 @@ export async function setRoleAction(
     const [actor] = await tx.select().from(users).where(eq(users.id, me.id)).for("update");
     if (!actor?.isActive || actor.role !== "admin") return;
     const [target] = await tx.select().from(users).where(eq(users.id, userId)).for("update");
-    if (!target) return { error: "Nutzer nicht gefunden." };
+    // Das Systemkonto (Eigentümer der Haushaltsjahre) ist kein Nutzer: nie
+    // befördern, sonst zählte es als „aktiver Admin“ für den Letzter-Admin-Schutz.
+    if (!target || target.isSystem) return { error: "Nutzer nicht gefunden." };
     const confirmationError = roleConfirmationError(confirmation, target.role, role);
     if (confirmationError) return confirmationError;
 
@@ -59,11 +61,11 @@ export async function setUserActiveAction(userId: number, active: boolean,confir
   const invalid=typedConfirmationError(confirmation,active?"REAKTIVIEREN":"DEAKTIVIEREN");if(invalid)return invalid;
   if (!active && me.id === userId) return {error:"Du kannst dein eigenes Konto nicht deaktivieren."};
   const result = await db.transaction(async tx => {
-    const admins = await tx.select({id:users.id}).from(users).where(and(eq(users.role,"admin"),eq(users.isActive,true))).orderBy(users.id).for("update");
+    const admins = await tx.select({id:users.id}).from(users).where(and(eq(users.role,"admin"),eq(users.isActive,true),eq(users.isSystem,false))).orderBy(users.id).for("update");
     const [actor] = await tx.select().from(users).where(eq(users.id,me.id)).for("update");
     if (!actor?.isActive || actor.role !== "admin") return {error:"Keine aktiven Admin-Rechte."};
     const [target] = await tx.select().from(users).where(eq(users.id,userId)).for("update");
-    if (!target) return {error:"Nutzer nicht gefunden."};
+    if (!target || target.isSystem) return {error:"Nutzer nicht gefunden."};
     if (!active && target.isActive && target.role === "admin" && admins.filter(u=>u.id!==userId).length===0) return {error:"Der letzte aktive Admin kann nicht deaktiviert werden."};
     if (target.isActive !== active) await tx.update(users).set({isActive:active,sessionVersion:sql`${users.sessionVersion} + 1`}).where(eq(users.id,userId));
     return {success:active?"Nutzer reaktiviert. Eine neue Anmeldung ist erforderlich.":"Nutzer deaktiviert."};

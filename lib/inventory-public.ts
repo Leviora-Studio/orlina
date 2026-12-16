@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Leviora Studio
 
+import { isDbId } from "@/lib/db-id";
 import { activeRows } from "@/lib/trash-visibility";
 import { and as trashAnd } from "drizzle-orm";
 import { asc, eq } from "drizzle-orm";
@@ -41,10 +42,15 @@ export async function getPublicInventoryBoards(): Promise<InventoryBoard[]> {
     .orderBy(asc(inventoryBoards.name));
 }
 
+/** Ob Obergruppen-Anfragen (`?group=`) für dieses Inventar zulässig sind. */
+export async function publicGroupsEnabled(boardId: number): Promise<boolean> {
+  return (await getVisibleInventoryFieldKeys(boardId)).has("group");
+}
+
 export async function getPublicInventoryBoardById(
   boardId: number,
 ): Promise<InventoryBoard | undefined> {
-  if (!Number.isInteger(boardId)) return undefined;
+  if (!isDbId(boardId)) return undefined;
   const [row] = await db
     .select()
     .from(inventoryBoards)
@@ -76,7 +82,9 @@ export async function getPublicBoardData(boardId: number): Promise<{
     .map((it) => ({
       id: it.id,
       name: it.name,
-      groupName: it.groupName,
+      // Obergruppen nur, wenn das Feld am Inventar aktiviert ist — sonst
+      // erscheinen die Stücke einzeln (wie intern, maskHiddenInventoryFields).
+      groupName: visible.has("group") ? it.groupName : null,
       quantity: it.quantity,
       availableQuantity: it.availableQuantity,
       categoryIds: publicFields.includes("category") ? it.categoryIds : [],

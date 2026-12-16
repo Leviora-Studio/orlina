@@ -21,7 +21,7 @@ import { maybeArchive } from "@/lib/archive";
 import { logActivity } from "@/lib/activity";
 import { assignCardNumber } from "@/lib/numbering";
 import { applyStatusTriggerAssignments } from "@/lib/trigger-assignments";
-import { syncLoanFromCard } from "@/lib/inventory-loans";
+import { loanCardMoveError, syncLoanFromCard } from "@/lib/inventory-loans";
 import { doneSinceForStatus } from "@/lib/done-archive";
 
 export type State = { error?: string; success?: string };
@@ -93,6 +93,10 @@ export async function moveCardAction(
     statusChanged = fresh.statusId !== statusId;
     const finalError = statusChanged ? await bookedFinalStatusError(cardId, board, statusId, tx) : null;
     if (finalError) throw new Error(finalError);
+    // Leihboard: Erreicht die Karte die Ausleih-Spalte, muss der Bestand unter
+    // denselben Sperren wie bei Anfragen noch frei sein (keine Überbuchung).
+    const loanError = statusChanged && board.inventoryBoardId != null ? await loanCardMoveError(tx, cardId, statusId) : null;
+    if (loanError) throw new Error(loanError);
     if (statusChanged) {
       await tx
         .update(cards)

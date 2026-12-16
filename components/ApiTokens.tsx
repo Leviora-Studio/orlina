@@ -19,7 +19,9 @@ export type TokenRow = {
   scope: "read" | "write";
   createdAt: string; // ISO
   lastUsedAt: string | null; // ISO
-  boards: string[]; // eingeschränkte Board-Namen; leer = alle
+  /** Auf ausgewählte Boards beschränkt (auch wenn davon keines mehr zugänglich ist). */
+  restricted: boolean;
+  boards: string[]; // zugängliche Board-Namen der Beschränkung
 };
 
 export type BoardOption = { id: number; name: string };
@@ -242,8 +244,10 @@ export function ApiTokens({
                     </span>
                   </td>
                   <td className="py-2 pr-3 text-xs text-slate-600">
-                    {t.boards.length === 0 ? (
+                    {!t.restricted ? (
                       <span className="text-muted">Alle</span>
+                    ) : t.boards.length === 0 ? (
+                      <span className="text-muted">Keine Boards (beschränkt)</span>
                     ) : (
                       t.boards.join(", ")
                     )}

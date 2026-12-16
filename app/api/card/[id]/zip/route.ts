@@ -16,6 +16,7 @@ import { getVisibleFieldKeys } from "@/lib/board-fields";
 import { isCardAttachmentVisible } from "@/lib/card-attachment-visibility";
 import { attachmentArchiveLayout } from "@/lib/attachment-organization";
 import { parseApiId } from "@/lib/api";
+import { verifyStoredApplicationPdf } from "@/lib/application-portal/verify";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -62,6 +63,13 @@ export async function GET(
   for (const { attachment: a, name } of layout.files) {
     try {
       const data = await readFile(absPath(a.path));
+      // Wie beim Einzeldownload: veränderte Antrags-PDFs/Bescheide nie ausliefern.
+      if (!(await verifyStoredApplicationPdf(a.id, data))) {
+        return new Response(
+          "Eine Datei ist beschädigt oder wurde verändert. Bitte die Administration informieren.",
+          { status: 409 },
+        );
+      }
       total += data.length;
       if (total > ZIP_MAX_TOTAL_BYTES) {
         // Alles wird im Speicher gepackt → Gesamtgröße deckeln (RAM-/Zip64-Schutz).

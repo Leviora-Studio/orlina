@@ -354,6 +354,8 @@ export class ReportPdf {
   }
 
   async image(bytes: Uint8Array, mime: string, title: string) {
+    this.importedBytes += bytes.length;
+    if (this.importedBytes > MAX_IMPORT_BYTES) throw new Error("Die Unterlagen überschreiten 300 MB. Bitte einen kleineren Zeitraum auswählen.");
     this.ops.push({ type: "image", bytes, mime, title });
   }
 

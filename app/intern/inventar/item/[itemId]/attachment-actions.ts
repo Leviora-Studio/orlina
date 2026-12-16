@@ -7,7 +7,7 @@ import { deleteConfirmationError } from "@/lib/confirmation";
 import { revalidatePath } from "next/cache";
 import { requireUser } from "@/lib/auth";
 import { AUSWEIS_MIME, PDF_MIME } from "@/lib/constants";
-import { validateUpload } from "@/lib/attachments";
+import { validateUploadContent } from "@/lib/attachments";
 import {
   canEditInventoryBoard,
   getInventoryBoardById,
@@ -24,49 +24,43 @@ import {
   INVENTORY_ATTACHMENT_KINDS,
   type InventoryAttachmentKind,
 } from "@/lib/inventory-attachments";
-import type { InventoryItem } from "@/lib/db/schema";
+import type { InventoryItem, User } from "@/lib/db/schema";
 
 export type AttachmentState = { error?: string; ok?: boolean };
 
-async function assertItemAccess(
-  itemId: number,
-): Promise<{ userId: number; item: InventoryItem }> {
-  const user = await requireUser();
+const NO_ACCESS = { error: "Kein Zugriff." } as const;
+
+/** Gegenstand mit Schreibrecht oder null. Die Anmeldung wird vor jeder Abfrage
+ * geprüft (`requireUser` leitet um und wird nie abgefangen); fehlende und
+ * fremde Objekte ergeben dieselbe Meldung. */
+async function editableItem(user: User, itemId: number): Promise<InventoryItem | null> {
   const item = await getInventoryItemById(itemId);
-  if (!item) throw new Error("Gegenstand nicht gefunden.");
+  if (!item) return null;
   const board = await getInventoryBoardById(item.boardId);
-  if (!board || !(await canEditInventoryBoard(user, board))) {
-    throw new Error("Kein Zugriff.");
-  }
-  return { userId: user.id, item };
+  return board && (await canEditInventoryBoard(user, board)) ? item : null;
 }
 
 export async function uploadInventoryAttachmentAction(
   _prev: AttachmentState,
   formData: FormData,
 ): Promise<AttachmentState> {
+  const user = await requireUser();
   const itemId = Number(formData.get("itemId"));
   const kind = String(formData.get("kind")) as InventoryAttachmentKind;
   if (!INVENTORY_ATTACHMENT_KINDS.includes(kind)) {
     return { error: "Ungültige Dateiart." };
   }
-
-  let access;
-  try {
-    access = await assertItemAccess(itemId);
-  } catch {
-    return { error: "Kein Zugriff." };
-  }
+  if (!(await editableItem(user, itemId))) return NO_ACCESS;
 
   const file = formData.get("file");
   if (!(file instanceof File)) return { error: "Keine Datei ausgewählt." };
   // Kaufbelege dürfen auch Foto-Scans sein (PDF/PNG/JPG); Verträge/Anträge PDF.
   const allowed = kind === "receipt" ? AUSWEIS_MIME : PDF_MIME;
-  const err = validateUpload(file, allowed);
+  const err = await validateUploadContent(file, allowed);
   if (err) return { error: err };
 
   try {
-    await addInventoryAttachment(itemId, kind, file, access.userId);
+    await addInventoryAttachment(itemId, kind, file, user.id);
   } catch {
     return { error: "Upload fehlgeschlagen. Bitte erneut versuchen." };
   }
@@ -82,27 +76,21 @@ export async function uploadLoanContractAction(
   _prev: AttachmentState,
   formData: FormData,
 ): Promise<AttachmentState> {
-  const loan = await getLoanById(Number(formData.get("loanId")));
-  if (!loan) return { error: "Vorgang nicht gefunden." };
+  const user = await requireUser();
   const kind = String(formData.get("kind")) as InventoryAttachmentKind;
   if (kind !== "loan_contract" && kind !== "loan_request") {
     return { error: "Ungültige Dateiart." };
   }
-
-  let access;
-  try {
-    access = await assertItemAccess(loan.itemId);
-  } catch {
-    return { error: "Kein Zugriff." };
-  }
+  const loan = await getLoanById(Number(formData.get("loanId")));
+  if (!loan || !(await editableItem(user, loan.itemId))) return NO_ACCESS;
 
   const file = formData.get("file");
   if (!(file instanceof File)) return { error: "Keine Datei ausgewählt." };
-  const err = validateUpload(file, PDF_MIME);
+  const err = await validateUploadContent(file, PDF_MIME);
   if (err) return { error: err };
 
   try {
-    await addInventoryAttachment(loan.itemId, kind, file, access.userId, loan.id, { loanProvision: kind === "loan_contract" ? "Leihvertrag bereitgestellt" : "Leihantrag bereitgestellt" });
+    await addInventoryAttachment(loan.itemId, kind, file, user.id, loan.id, { loanProvision: kind === "loan_contract" ? "Leihvertrag bereitgestellt" : "Leihantrag bereitgestellt" });
   } catch {
     return { error: "Upload fehlgeschlagen. Bitte erneut versuchen." };
   }
@@ -118,10 +106,12 @@ export async function deleteInventoryAttachmentAction(formData:FormData):Promise
   return deleteInventoryAttachmentConfirmedAction(Number(formData.get("attId")),formData.get("confirmation"));
 }
 export async function deleteInventoryAttachmentConfirmedAction(attachmentId:number,confirmation?:unknown):Promise<{error?:string}|void>{
+  const user=await requireUser();
   const invalid=deleteConfirmationError(confirmation);if(invalid)return invalid;
-  const att=await getInventoryAttachmentById(attachmentId);if(!att)return {error:"Datei nicht gefunden."};
-  const {item,userId}=await assertItemAccess(att.itemId);
-  if(await deleteInventoryAttachment(att.id,userId)==="changed")return {error:"Die Datei wurde inzwischen geändert. Bitte die Seite neu laden."};
+  const att=await getInventoryAttachmentById(attachmentId);
+  const item=att?await editableItem(user,att.itemId):null;
+  if(!att||!item)throw new Error(NO_ACCESS.error);
+  if(await deleteInventoryAttachment(att.id,user.id)==="changed")return {error:"Die Datei wurde inzwischen geändert. Bitte die Seite neu laden."};
   revalidatePath(`/intern/inventar/item/${item.id}`);
   revalidatePath("/intern/inventar/loan/[loanId]","page");
 }

@@ -9,6 +9,7 @@ import { cashbookArchive, cashbookArchiveJobs, cashbookActivity, cashbookEntries
 import { encryptSecret, decryptSecret } from "@/lib/crypto";
 import { isSafeExternalUrl } from "@/lib/url-guard";
 import { uploadAntragArchive, testConnection } from "@/lib/nextcloud";
+import { nextcloudConfigError, retainedNextcloudPassword } from "@/lib/nextcloud-config";
 import { sanitizeSegment } from "@/lib/attachment-organization";
 import { requireCashbook } from "./access";
 import { verifyCashbookFiles } from "./source-files";
@@ -41,6 +42,8 @@ export async function saveCashbookArchive(user: User, bookId: number, revision: 
  if (!Number.isSafeInteger(revision) || revision < 0) throw new Error("Bitte die Einstellungen neu laden.");
  if (input.ncUrl && (!isSafeExternalUrl(input.ncUrl) || new URL(input.ncUrl).protocol !== "https:")) throw new Error("Bitte eine öffentliche HTTPS-WebDAV-URL eingeben.");
  if ([input.ncUrl,input.ncUsername,input.targetFolder].some(value => /[\x00-\x1f\x7f]/.test(value))) throw new Error("URL, Benutzername und Stammordner dürfen keine Steuerzeichen enthalten.");
+ const invalid = nextcloudConfigError({ ncUrl: input.ncUrl || null, ncUsername: input.ncUsername || null, targetFolder: input.targetFolder || null });
+ if (invalid) throw new Error(invalid);
  await requireArchiveOwner(user, bookId);
  await db.transaction(async tx => {
   const [person] = await tx.select().from(users).where(eq(users.id,user.id)).for("share");
@@ -50,7 +53,10 @@ export async function saveCashbookArchive(user: User, bookId: number, revision: 
   if(book.ownerId!==person.id&&!(person.role==="admin"&&await isSystemOwned(book,tx)))throw new Error("Nur der Eigentümer kann die Nextcloud-Archivierung verwalten.");
   const [current] = await tx.select().from(cashbookArchive).where(eq(cashbookArchive.cashbookId,bookId));
   if ((current?.revision ?? 0) !== revision) throw new Error("Die Archiv-Einstellungen wurden geändert. Bitte neu laden.");
-  const password = input.ncPassword ? encryptSecret(input.ncPassword) : current?.ncPasswordEnc ?? null;
+  // The stored password is write-only: it is never sent to a changed server/user.
+  const retained = retainedNextcloudPassword(current, { ncUrl: input.ncUrl || null, ncUsername: input.ncUsername || null }, input.ncPassword ? encryptSecret(input.ncPassword) : null);
+  if ("error" in retained) throw new Error(retained.error);
+  const password = retained.passwordEnc;
   if (input.enabled && (!input.ncUrl || !input.ncUsername || !password || !input.targetFolder)) throw new Error("Zum Aktivieren bitte WebDAV-URL, Benutzername, Passwort und Stammordner angeben.");
   const config = { enabled:input.enabled,ncUrl:input.ncUrl||null,ncUsername:input.ncUsername||null,ncPasswordEnc:password,targetFolder:input.targetFolder||null,revision:revision+1 };
   await tx.insert(cashbookArchive).values({cashbookId:bookId,...config}).onConflictDoUpdate({target:cashbookArchive.cashbookId,set:config});

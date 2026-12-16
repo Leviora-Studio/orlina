@@ -13,7 +13,8 @@ import { attachmentFolders, attachments, boards, cards, cardActivity } from "@/l
 import { requireUser } from "@/lib/auth";
 import { canEditBoard } from "@/lib/authz";
 import { getVisibleFieldKeys } from "@/lib/board-fields";
-import { isCardAttachmentVisible } from "@/lib/card-attachment-visibility";
+import { isCardAttachmentVisible, isUserManagedAttachment } from "@/lib/card-attachment-visibility";
+import { isPortalApplicationPdf } from "@/lib/application-portal/review";
 import { organizationName } from "@/lib/attachment-organization";
 import type { State } from "./actions";
 import { cardFileFields, knownFileSha, logFileEvent, prehashStoredFiles, userActor } from "@/lib/file-audit";
@@ -70,7 +71,8 @@ export async function organizeAttachmentAction(cardId: number, attachmentId: num
     const [currentCard] = await tx.select().from(cards).where(trashAnd(activeRows.cards, eq(cards.id, card.id))).for("update");
     if (!currentCard) return { error: "Das Ticket wurde gelöscht." };
     const [att] = await tx.select().from(attachments).where(trashAnd(activeRows.attachments, and(eq(attachments.id, attachmentId), eq(attachments.cardId, card.id)))).for("update");
-    if (!att || !isCardAttachmentVisible(att, visible)) return { error: "Diese Datei ist nicht verfügbar." };
+    // Bescheid, frühere Fassungen und gesiegelte Antrags-PDFs behalten Namen und Ablage des Portal-Ablaufs.
+    if (!att || !isCardAttachmentVisible(att, visible) || !isUserManagedAttachment(att) || await isPortalApplicationPdf(att.id, tx)) return { error: "Diese Datei ist nicht verfügbar." };
     // Moving a legacy upload must not require renaming its existing filename.
     const name = rawName === att.filename ? att.filename : requestedName;
     if (!name) return { error: "Bitte einen gültigen Dateinamen eingeben (max. 120 Zeichen, keine Pfad- oder Sonderzeichen)." };

@@ -9,7 +9,7 @@ import { SubmitButton } from "@/components/SubmitButton";
 import { FileInput } from "@/components/FileInput";
 import { UPLOAD_ROW } from "@/components/ui/action-row";
 import { AttachmentLink } from "@/components/pdf/AttachmentLink";
-import type { InventoryAttachment } from "@/lib/db/schema";
+import type { ClientInventoryAttachment } from "@/lib/inventory-attachment-kinds";
 import {
   INVENTORY_ATTACHMENT_LABELS,
   type InventoryAttachmentKind,
@@ -40,7 +40,7 @@ export function ItemAttachments({
   canEdit = true,
 }: {
   itemId: number;
-  attachments: Record<InventoryAttachmentKind, InventoryAttachment[]>;
+  attachments: Record<InventoryAttachmentKind, ClientInventoryAttachment[]>;
   hasCert?: boolean;
   canEdit?: boolean;
 }) {
@@ -73,7 +73,7 @@ function AttachmentKindSection({
   itemId: number;
   kind: InventoryAttachmentKind;
   label: string;
-  files: InventoryAttachment[];
+  files: ClientInventoryAttachment[];
   hasCert: boolean;
   canEdit: boolean;
 }) {

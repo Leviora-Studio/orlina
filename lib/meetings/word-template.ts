@@ -50,48 +50,94 @@ function patch(part:Part,patches:Patch[]):string{
 const root=(part:Part,name:string)=>part.nodes.find(node=>local(tag(node))===name);
 function mainBody(part:Part){const document=root(part,"document"),body=document&&find(document,"body");if(!body)throw new Error("Die Vorlage enthält keinen Word-Dokumentkörper.");return body;}
 function paragraphStyle(node:Node){const props=find(node,"pPr");return attr(props&&find(props,"pStyle"),"val");}
-function partText(files:{name:string;data:Buffer}[],name:string){const file=files.find(file=>file.name===name);if(!file)throw new Error(`Vorlagenbestandteil fehlt: ${name}`);return file.data.toString("utf8");}
+/** OPC part names are case-insensitive and may be percent-encoded; compare only canonical keys. */
+function partKey(name:string){let value=name.trim().replace(/^\/+/,"");try{value=decodeURIComponent(value);}catch{/* keep the undecodable raw name */}return value.toLowerCase();}
+const named=<T extends {name:string}>(files:T[],name:string)=>files.find(file=>partKey(file.name)===name);
+function partText(files:{name:string;data:Buffer}[],name:string){const file=named(files,name);if(!file)throw new Error(`Vorlagenbestandteil fehlt: ${name}`);return file.data.toString("utf8");}
+/** Resolve a relationship target against its source part (OPC: relative to the source's folder). */
+function relationshipTarget(source:string,target:string){
+  const parts=target.trim().startsWith("/")?[]:source.split("/").slice(0,-1);
+  for(const segment of target.trim().replace(/^\/+/,"").split("/")){if(segment==="..")parts.pop();else if(segment&&segment!==".")parts.push(segment);}
+  return partKey(parts.join("/"));
+}
+/** Any part Word could parse as XML: UTF-8 (optional BOM/whitespace) or UTF-16/32 byte patterns. Binary images never start like this. */
+function looksXml(data:Buffer){
+  const [a,b,c,d]=data;
+  return (a===0xfe&&b===0xff)||(a===0xff&&b===0xfe)||(a===0x3c&&b===0)||(a===0&&b===0x3c)||(a===0&&b===0&&(c===0xfe&&d===0xff||c===0&&d===0x3c))||/^\uFEFF?\s*</.test(data.subarray(0,64).toString("utf8"));
+}
+const HYPERLINK_TYPE="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink";
+const RELATIONSHIP_NS=new Set(["http://schemas.openxmlformats.org/officeDocument/2006/relationships","http://purl.oclc.org/ooxml/officeDocument/relationships"]);
+/** External hyperlinks are only followed on click from these content parts; elsewhere (settings, root, styles …) they can feed auto-loading references. */
+const HYPERLINK_SOURCES=/^word\/(?:glossary\/)?_rels\/(?:document|header\d+|footer\d+|footnotes|endnotes|comments)\.xml\.rels$/;
+/** Elements that load or run external/embedded content (templates, subdocuments, frames, ActiveX/OLE, HTML imports, mail-merge queries). */
+const ACTIVE_ELEMENTS=new Set(["altChunk","attachedTemplate","subDoc","frameset","control","object","OLEObject","mailMerge"]);
+/** Passive field allowlist; everything else (DDE, INCLUDETEXT, LINK, IMPORT, RD, DATA, MACROBUTTON, EMBED, PRINT, nested-built keywords …) is rejected. */
+const PASSIVE_FIELDS=new Set(["=","ADVANCE","AUTHOR","AUTONUM","AUTONUMLGL","AUTONUMOUT","BIBLIOGRAPHY","CITATION","COMMENTS","CREATEDATE","DATE","DOCPROPERTY","DOCVARIABLE","EDITTIME","EQ","FILENAME","FILESIZE","FORMCHECKBOX","FORMDROPDOWN","FORMTEXT","GOTOBUTTON","HYPERLINK","IF","INDEX","INFO","KEYWORDS","LASTSAVEDBY","LISTNUM","NOTEREF","NUMCHARS","NUMPAGES","NUMWORDS","PAGE","PAGEREF","PRINTDATE","QUOTE","REF","REVNUM","SAVEDATE","SECTION","SECTIONPAGES","SEQ","SET","STYLEREF","SUBJECT","SYMBOL","TA","TC","TEMPLATE","TIME","TITLE","TOA","TOC","USERADDRESS","USERINITIALS","USERNAME","XE"]);
 /** Exports must not make Word fetch remote templates/resources or execute active fields. */
-function validatePassivePart(part:Part){
+function validatePassivePart(part:Part,key:string){
   const unsafe=()=>{throw new Error("Bitte eine Wordvorlage ohne aktive Inhalte, eingebettete Objekte oder externe Ressourcen verwenden. Bilder müssen eingebettet sein; normale Weblinks sind erlaubt.");};
-  const field=(instruction:string)=>{if(/^\s*(?:DDEAUTO|DDE|INCLUDETEXT|INCLUDEPICTURE|LINK|DATABASE)\b/i.test(instruction))unsafe();};
-  const fields:string[]=[];
-  function visit(node:Node){
-    const name=local(tag(node));
-    if(name==="altChunk")unsafe();
-    if(name==="fldSimple")field(attr(node,"instr"));
+  // Custom XML items are opaque data (only read via data bindings), so their element names are not Word vocabulary.
+  const content=!key.startsWith("customxml/");
+  type Field={text:string;nested:boolean;separated:boolean};
+  const field=(entry:Field)=>{
+    const instruction=entry.text.trim(),keyword=instruction.startsWith("=")?"=":instruction.match(/^[^\s\\"]+/)?.[0].toUpperCase();
+    // A keyword produced only by nested field results cannot be checked: reject it.
+    if(keyword?!PASSIVE_FIELDS.has(keyword):entry.nested)unsafe();
+  };
+  const fields:Field[]=[];
+  function visit(node:Node,scope:Map<string,string>){
+    const name=local(tag(node)),attributes=Object.entries((node[":@"]??{}) as Record<string,unknown>).map(([key,value])=>[key.replace(/^@_/,""),String(value)] as const);
+    let namespaces=scope;
+    for(const [key,value] of attributes)if(key==="xmlns"||key.startsWith("xmlns:")){if(namespaces===scope)namespaces=new Map(scope);namespaces.set(key==="xmlns"?"":key.slice(6),value);}
+    if(content){
+      if(ACTIVE_ELEMENTS.has(name))unsafe();
+      // r:link (linked DrawingML pictures) and r:href (linked VML images) load external resources; VML src likewise.
+      for(const [key] of attributes){const colon=key.indexOf(":");if(colon>0&&key.slice(0,colon)!=="xmlns"&&RELATIONSHIP_NS.has(namespaces.get(key.slice(0,colon))??"")&&["link","href"].includes(key.slice(colon+1)))unsafe();}
+      if(name==="imagedata"&&attributes.some(([key])=>key==="src"))unsafe();
+    }
+    if(name==="fldSimple")field({text:attr(node,"instr"),nested:false,separated:true});
     if(name==="fldChar"){
       const type=attr(node,"fldCharType");
-      if(type==="begin")fields.push("");
-      else if(type==="separate"){if(fields.length)field(fields.at(-1)!);}
+      if(type==="begin"){const parent=fields.at(-1);if(parent&&!parent.separated)parent.nested=true;fields.push({text:"",nested:false,separated:false});}
+      else if(type==="separate"){const current=fields.at(-1);if(current){current.separated=true;field(current);}}
       else if(type==="end"){if(fields.length)field(fields.pop()!);}
     }
-    if(name==="instrText"&&fields.length)fields[fields.length-1]+=children(node).map(child=>String(child["#text"]??"")).join("");
-    if(name==="Relationship"&&/\/(?:oleObject|package|control|activeXControlBinary|aFChunk|vbaProject|vbaData)$/i.test(attr(node,"Type")))unsafe();
-    if(name==="Relationship"&&(attr(node,"TargetMode").toLowerCase()==="external"||/^[a-z][a-z0-9+.-]*:|^[\\/]{2}/i.test(attr(node,"Target")))){
-      if(attr(node,"Type")!=="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink")unsafe();
-      try{const url=new URL(attr(node,"Target"));if(!["http:","https:","mailto:","tel:"].includes(url.protocol)||url.username||url.password)unsafe();}catch{unsafe();}
+    if(name==="instrText"&&fields.length)fields[fields.length-1].text+=children(node).map(child=>String(child["#text"]??"")).join("");
+    if(name==="Relationship"){
+      const type=attr(node,"Type").trim(),target=attr(node,"Target").trim();
+      if(/\/(?:oleObject|package|control|activeXControlBinary|aFChunk|vbaProject|vbaData)$/i.test(type))unsafe();
+      if(attr(node,"TargetMode").trim().toLowerCase()==="external"||/^[a-z][a-z0-9+.-]*:|^[\\/]{2}/i.test(target)){
+        if(type!==HYPERLINK_TYPE||!HYPERLINK_SOURCES.test(key))unsafe();
+        try{const url=new URL(target);if(!["http:","https:","mailto:","tel:"].includes(url.protocol)||url.username||url.password)unsafe();}catch{unsafe();}
+      }
     }
-    for(const child of children(node))visit(child);
+    for(const child of children(node))visit(child,namespaces);
   }
-  for(const node of part.nodes)visit(node);
-  for(const instruction of fields)field(instruction);
+  for(const node of part.nodes)visit(node,new Map());
+  for(const entry of fields)field(entry);
 }
 function load(buffer:Buffer){
   const files=unzipOffice(buffer);
-  if(files.some(file=>/vbaProject|_xmlsignatures\//i.test(file.name)))throw new Error("Bitte eine unsignierte Wordvorlage ohne Makros verwenden.");
-  const types=partText(files,"[Content_Types].xml"),typePart=parse(types),mainTypes=children(root(typePart,"Types")??{}).filter(node=>local(tag(node))==="Override"&&attr(node,"PartName")==="/word/document.xml");
-  if(files.some(file=>/^word\/(?:activeX|embeddings)\//i.test(file.name))||children(root(typePart,"Types")??{}).some(node=>/macroEnabled|vbaProject|activeX|oleObject/i.test(attr(node,"ContentType"))))throw new Error("Bitte eine Wordvorlage ohne Makros, ActiveX oder eingebettete Objekte verwenden.");
-  if(mainTypes.length!==1||![DOCX_TYPE,DOTX_TYPE].includes(attr(mainTypes[0],"ContentType")))throw new Error("Bitte eine DOCX- oder DOTX-Vorlage verwenden.");
+  if(new Set(files.map(file=>partKey(file.name))).size!==files.length)throw new Error("Invalid or unsupported Office ZIP.");
+  if(files.some(file=>/vbaProject|_xmlsignatures\//i.test(partKey(file.name))))throw new Error("Bitte eine unsignierte Wordvorlage ohne Makros verwenden.");
+  const types=partText(files,"[content_types].xml"),typePart=parse(types),contentTypes=children(root(typePart,"Types")??{});
+  const override=(key:string)=>contentTypes.filter(node=>local(tag(node))==="Override"&&partKey(attr(node,"PartName"))===key);
+  const mainTypes=override("word/document.xml");
+  if(files.some(file=>/^word\/(?:activex|embeddings)\//.test(partKey(file.name)))||contentTypes.some(node=>/macroEnabled|vbaProject|activeX|oleObject/i.test(attr(node,"ContentType"))))throw new Error("Bitte eine Wordvorlage ohne Makros, ActiveX oder eingebettete Objekte verwenden.");
+  if(mainTypes.length!==1||![DOCX_TYPE,DOTX_TYPE].includes(attr(mainTypes[0],"ContentType").trim()))throw new Error("Bitte eine DOCX- oder DOTX-Vorlage verwenden.");
+  // Word opens the parts the relationships name, not fixed paths: the processed parts must be the ones Word uses.
+  const relationships=(source:string,rels:string,type:string)=>{const file=named(files,rels);return file?children(root(parse(file.data.toString("utf8")),"Relationships")??{}).filter(node=>local(tag(node))==="Relationship"&&attr(node,"Type").trim().endsWith("/"+type)).map(node=>relationshipTarget(source,attr(node,"Target"))):[];};
+  const main=relationships("","_rels/.rels","officeDocument"),settingsTargets=relationships("word/document.xml","word/_rels/document.xml.rels","settings");
+  if(main.length!==1||main[0]!=="word/document.xml"||settingsTargets.some(target=>target!=="word/settings.xml"))throw new Error("Bitte eine DOCX- oder DOTX-Vorlage verwenden.");
   const document=parse(partText(files,"word/document.xml")),styles=parse(partText(files,"word/styles.xml"));
   if(!document.xml.includes(WORD_NS))throw new Error("Dieses Word-Format wird nicht unterstützt. Bitte als DOCX oder DOTX speichern.");
   if(!styleNodes(styles).some(node=>attr(node,"type")==="paragraph"))throw new Error("Die Vorlage enthält keine zuordenbaren Absatzformatvorlagen.");
   // Office XML parts can have arbitrary extensions; the package content type is
-  // authoritative. Never fetch external entities or relationships.
-  const contentTypes=children(root(typePart,"Types")??{});
+  // authoritative, and anything Word could parse as XML is checked as well.
+  // Never fetch external entities or relationships.
   for(const file of files){
-    const type=contentTypes.find(node=>local(tag(node))==="Override"&&attr(node,"PartName")==="/"+file.name)??contentTypes.find(node=>local(tag(node))==="Default"&&attr(node,"Extension").toLowerCase()===file.name.split(".").at(-1)?.toLowerCase());
-    if(/\.(xml|rels)$/i.test(file.name)||/(?:\/xml|\+xml)$/i.test(attr(type,"ContentType")))validatePassivePart(parse(file.data.toString("utf8")));
+    const key=partKey(file.name),type=override(key)[0]??contentTypes.find(node=>local(tag(node))==="Default"&&attr(node,"Extension").trim().toLowerCase()===key.split(".").at(-1));
+    if(/\.(xml|rels)$/.test(key)||/(?:\/xml|\+xml)$/i.test(attr(type,"ContentType").trim())||looksXml(file.data))validatePassivePart(parse(file.data.toString("utf8")),key);
   }
   return {files,types,document,styles};
 }
@@ -172,7 +218,7 @@ function paragraph(style:string,value:string,props="",bookmark?:{id:number;name:
 }
 /** Derive numbering geometry from the actual mapped styles; never modify their definitions. */
 function numbering(source:ReturnType<typeof load>,mapping:WordStyleMapping,settings:AgendaSettings){
-  let xml=source.files.find(file=>file.name==="word/numbering.xml")?.data.toString("utf8")??`<?xml version="1.0" encoding="UTF-8"?><w:numbering xmlns:w="${WORD_NS}"></w:numbering>`;
+  let xml=named(source.files,"word/numbering.xml")?.data.toString("utf8")??`<?xml version="1.0" encoding="UTF-8"?><w:numbering xmlns:w="${WORD_NS}"></w:numbering>`;
   xml=ensureWordPrefix(xml,"numbering");const part=parse(xml),nodes=children(root(part,"numbering")??{}),styles=styleNodes(source.styles);
   const effective=(id:string,seen=new Set<string>()):{numId:string;level:number}|null=>{
     if(seen.has(id))return null;seen.add(id);const node=styles.find(s=>attr(s,"styleId")===id);if(!node)return null;
@@ -339,13 +385,14 @@ export function buildWordFromTemplate(buffer:Buffer,configuration:MeetingWordCon
   if(hyperlinks.size)document=document.replace(/<([\w]+:)?document\b[^>]*>/,opening=>/xmlns:r=/.test(opening)?opening:opening.slice(0,-1)+' xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">');
   parse(document);
   const files=source.files.map(file=>{
-    if(file.name==="word/document.xml")return {...file,data:Buffer.from(document)};
-    if(file.name==="[Content_Types].xml"){
+    const key=partKey(file.name);
+    if(key==="word/document.xml")return {...file,data:Buffer.from(document)};
+    if(key==="[content_types].xml"){
       const types=source.types.replace(DOTX_TYPE,DOCX_TYPE);
       return {...file,data:Buffer.from(types)};
     }
-    if(file.name==="word/numbering.xml")return {...file,data:Buffer.from(nums.xml)};
-    if(file.name==="word/settings.xml"){
+    if(key==="word/numbering.xml")return {...file,data:Buffer.from(nums.xml)};
+    if(key==="word/settings.xml"){
       const settings=ensureWordPrefix(file.data.toString("utf8"),"settings"),settingsPart=parse(settings),settingsRoot=root(settingsPart,"settings")!;
       const clean=patch(settingsPart,descendants(settingsRoot,"updateFields").map(node=>({...bounds(settingsPart,node),text:""})));
       return {...file,data:Buffer.from(clean.replace(/<\/[^>]*settings>/,'<w:updateFields w:val="false"/>$&'))};
@@ -353,11 +400,11 @@ export function buildWordFromTemplate(buffer:Buffer,configuration:MeetingWordCon
     return file;
   });
   function ensurePart(name:string,data:Buffer,contentType:string,relationshipType:string){
-    if(!files.some(file=>file.name===name))files.push({name,data});
-    const types=files.find(file=>file.name==="[Content_Types].xml")!,typeXml=types.data.toString("utf8"),typePart=parse(typeXml),typeRoot=root(typePart,"Types")!;
+    if(!named(files,name))files.push({name,data});
+    const types=named(files,"[content_types].xml")!,typeXml=types.data.toString("utf8"),typePart=parse(typeXml),typeRoot=root(typePart,"Types")!;
     const typePrefix=tag(typeRoot).includes(":")?tag(typeRoot).split(":")[0]+":":"";
-    if(!children(typeRoot).some(node=>attr(node,"PartName")===`/${name}`))types.data=Buffer.from(typeXml.replace(/<\/[^>]*Types>/,()=>`<${typePrefix}Override PartName="/${name}" ContentType="${contentType}"/>`+typeXml.match(/<\/[^>]*Types>/)![0]));
-    const rel=files.find(file=>file.name==="word/_rels/document.xml.rels");if(!rel)throw new Error("Word-Beziehungen fehlen.");
+    if(!children(typeRoot).some(node=>local(tag(node))==="Override"&&partKey(attr(node,"PartName"))===name))types.data=Buffer.from(typeXml.replace(/<\/[^>]*Types>/,()=>`<${typePrefix}Override PartName="/${name}" ContentType="${contentType}"/>`+typeXml.match(/<\/[^>]*Types>/)![0]));
+    const rel=named(files,"word/_rels/document.xml.rels");if(!rel)throw new Error("Word-Beziehungen fehlen.");
     const relXml=rel.data.toString("utf8"),relPart=parse(relXml),relRoot=root(relPart,"Relationships")!,rels=children(relRoot),relPrefix=tag(relRoot).includes(":")?tag(relRoot).split(":")[0]+":":"";
     if(!rels.some(node=>attr(node,"Type")===relationshipType)){
       const used=new Set(rels.map(node=>attr(node,"Id")));let id="orlina"+name.replace(/[^a-z]/gi,"");while(used.has(id))id+="x";
@@ -367,7 +414,7 @@ export function buildWordFromTemplate(buffer:Buffer,configuration:MeetingWordCon
   ensurePart("word/numbering.xml",Buffer.from(nums.xml),"application/vnd.openxmlformats-officedocument.wordprocessingml.numbering+xml","http://schemas.openxmlformats.org/officeDocument/2006/relationships/numbering");
   ensurePart("word/settings.xml",Buffer.from(`<w:settings xmlns:w="${WORD_NS}"><w:updateFields w:val="false"/></w:settings>`),"application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml","http://schemas.openxmlformats.org/officeDocument/2006/relationships/settings");
   if(hyperlinks.size){
-    const rel=files.find(file=>file.name==="word/_rels/document.xml.rels")!,prefix=tag(relRoot).includes(":")?tag(relRoot).split(":")[0]+":":"";
+    const rel=named(files,"word/_rels/document.xml.rels")!,prefix=tag(relRoot).includes(":")?tag(relRoot).split(":")[0]+":":"";
     const additions=[...hyperlinks].map(([target,id])=>`<${prefix}Relationship Id="${id}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink" Target="${wordXmlEscape(target)}" TargetMode="External"/>`).join("");
     rel.data=Buffer.from(rel.data.toString("utf8").replace(/<\/[^>]*Relationships>/,closing=>additions+closing));
   }

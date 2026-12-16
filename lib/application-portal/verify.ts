@@ -5,7 +5,7 @@
 // Grundlage sind die gespeicherten Prüfsummen; hochgeladene Dateien werden nur im
 // Arbeitsspeicher verarbeitet und nie gespeichert.
 import { createHash } from "node:crypto";
-import { and, desc, eq, lte } from "drizzle-orm";
+import { and, desc, eq, lte, sql } from "drizzle-orm";
 import { db } from "@/lib/db";
 import { applicationVersions, attachments, cards, decisionHashes, sealCertificates } from "@/lib/db/schema";
 import { activeRows } from "@/lib/trash-visibility";
@@ -24,6 +24,20 @@ export function compromisedSealWarning(compromisedAt: Date | null): string | und
 }
 const sha = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
 
+/**
+ * Als Bescheid gilt nur der jeweils letzte Prüfsummen-Eintrag eines noch vorhandenen
+ * Bescheid-Anhangs: Ein unsignierter Entwurf nach der Signatur oder ein vor der Sperre
+ * ersetzter Bescheid ist kein gültiger Bescheid mehr und verrät auch keine Antragsnummer.
+ */
+const currentDecisionHash = and(
+  sql`exists (select 1 from attachments live where live.id = ${decisionHashes.attachmentId} and live.card_id = ${decisionHashes.cardId} and live.kind = 'decision')`,
+  sql`not exists (select 1 from decision_hashes newer where newer.attachment_id = ${decisionHashes.attachmentId} and newer.id > ${decisionHashes.id})`,
+);
+
+/** Lange Prüfungen geben die Ereignisschleife regelmäßig frei (höchstens 25 MB je Datei). */
+const HASH_SLICE_BYTES = 1024 * 1024;
+const yieldToEventLoop = () => new Promise<void>((resolve) => setImmediate(resolve));
+
 /** Download-Schutz: weicht eine gespeicherte Datei von ihrer Prüfsumme ab, wird sie nicht ausgeliefert. */
 export async function verifyStoredApplicationPdf(attachmentId: number, bytes: Buffer): Promise<boolean> {
   const [version] = await db.select({ sha: applicationVersions.pdfSha256 }).from(applicationVersions).where(eq(applicationVersions.pdfAttachmentId, attachmentId)).limit(1);
@@ -31,7 +45,9 @@ export async function verifyStoredApplicationPdf(attachmentId: number, bytes: Bu
   const [attachment] = await db.select({ kind: attachments.kind }).from(attachments).where(eq(attachments.id, attachmentId));
   if (attachment?.kind !== "decision") return true;
   const [latest] = await db.select({ sha: decisionHashes.sha256 }).from(decisionHashes).where(eq(decisionHashes.attachmentId, attachmentId)).orderBy(desc(decisionHashes.id)).limit(1);
-  return !latest || latest.sha === sha(bytes);
+  // Jeder echte Bescheid erhält seine Prüfsumme in der Transaktion, die ihn anlegt oder
+  // signiert. Ein Bescheid ohne Prüfsumme stammt nicht aus diesem Ablauf.
+  return !!latest && latest.sha === sha(bytes);
 }
 
 export type VerifyResult =
@@ -54,24 +70,33 @@ export async function verifyDocument(bytes: Buffer, canSeeUnlockedDecision: (car
     return { status: "application", number: row.number, version: row.version, submittedAt: row.submittedAt, current: row.supersededAt == null, withdrawn: row.withdrawnAt != null, cardId: row.cardId, sealCompromisedAt: row.sealCompromisedAt ?? null };
   }
   const decisions = await db.select({ cardId: decisionHashes.cardId, attachmentId: decisionHashes.attachmentId, recordedAt: decisionHashes.recordedAt, number: cards.number, decision: cards.applicationDecision, lockedAt: cards.lockedAt })
-    .from(decisionHashes).innerJoin(cards, and(activeRows.cards, eq(cards.id, decisionHashes.cardId))).where(eq(decisionHashes.sha256, digest)).orderBy(desc(decisionHashes.id));
+    .from(decisionHashes).innerJoin(cards, and(activeRows.cards, eq(cards.id, decisionHashes.cardId))).where(and(eq(decisionHashes.sha256, digest), currentDecisionHash)).orderBy(desc(decisionHashes.id));
   for (const row of decisions) {
-    const [live] = await db.select({ id: attachments.id }).from(attachments).where(and(eq(attachments.id, row.attachmentId), eq(attachments.kind, "decision")));
-    if (!live) continue;
     if (row.lockedAt || await canSeeUnlockedDecision(row.cardId)) return { status: "decision", number: row.number, decision: row.decision, recordedAt: row.recordedAt, cardId: row.cardId };
   }
   // Verändert: Die Datei beginnt mit einem bekannten Dokument, wurde danach aber ergänzt.
   const candidates = await db.select({ cardId: applicationVersions.cardId, version: applicationVersions.version, length: applicationVersions.pdfLength, sha: applicationVersions.pdfSha256, number: cards.number })
     .from(applicationVersions).innerJoin(cards, and(activeRows.cards, eq(cards.id, applicationVersions.cardId))).where(lte(applicationVersions.pdfLength, bytes.length - 1));
   const decisionCandidates = await db.select({ cardId: decisionHashes.cardId, length: decisionHashes.length, sha: decisionHashes.sha256, number: cards.number, lockedAt: cards.lockedAt })
-    .from(decisionHashes).innerJoin(cards, and(activeRows.cards, eq(cards.id, decisionHashes.cardId))).where(lte(decisionHashes.length, bytes.length - 1));
+    .from(decisionHashes).innerJoin(cards, and(activeRows.cards, eq(cards.id, decisionHashes.cardId))).where(and(lte(decisionHashes.length, bytes.length - 1), currentDecisionHash));
   const lengths = [...new Set([...candidates.map((row) => row.length ?? 0), ...decisionCandidates.map((row) => row.length)])].filter((length) => length > 0).sort((a, b) => a - b);
   if (!lengths.length) return { status: "unknown" };
-  // Ein durchlaufender Hash mit Kopien je Länge: linearer Aufwand über die Datei.
+  // Ein durchlaufender Hash mit Kopien je Länge: linearer Aufwand über die Datei,
+  // in Scheiben, damit eine große Prüfung andere Anfragen nicht blockiert.
   const hash = createHash("sha256");
   let offset = 0;
+  let sinceYield = 0;
   const prefixes = new Map<number, string>();
-  for (const length of lengths) { hash.update(bytes.subarray(offset, length)); offset = length; prefixes.set(length, hash.copy().digest("hex")); }
+  for (const length of lengths) {
+    while (offset < length) {
+      const end = Math.min(length, offset + HASH_SLICE_BYTES);
+      hash.update(bytes.subarray(offset, end));
+      sinceYield += end - offset;
+      offset = end;
+      if (sinceYield >= HASH_SLICE_BYTES) { sinceYield = 0; await yieldToEventLoop(); }
+    }
+    prefixes.set(length, hash.copy().digest("hex"));
+  }
   const modified = candidates.find((row) => row.length != null && prefixes.get(row.length) === row.sha);
   if (modified) return { status: "modified", kind: "application", number: modified.number, version: modified.version, cardId: modified.cardId };
   for (const row of decisionCandidates) {

@@ -4,7 +4,7 @@
 "use server";
 
 import { redirect } from "next/navigation";
-import { headers } from "next/headers";
+import { env } from "@/lib/env";
 import { getSession } from "./session";
 import { buildEndSessionUrl, revokeToken } from "@/lib/oidc";
 
@@ -20,12 +20,8 @@ export async function logoutAction(): Promise<void> {
   await revokeToken(refreshToken, "refresh_token");
   await revokeToken(accessToken, "access_token");
 
-  const h = await headers();
-  const host = h.get("x-forwarded-host") ?? h.get("host") ?? "localhost:3010";
-  const proto =
-    h.get("x-forwarded-proto") ??
-    (host.startsWith("localhost") || host.startsWith("127.") ? "http" : "https");
-  const postLogout = `${proto}://${host}/`;
+  // Kanonische Origin wie bei Login/Callback — nie aus (fälschbaren) Headern.
+  const postLogout = `${env.APP_BASE_URL.replace(/\/+$/, "")}/`;
 
   redirect(await buildEndSessionUrl(idToken, postLogout));
 }

@@ -17,6 +17,8 @@ import {
   getLoanCardProgress,
 } from "@/lib/inventory-loans";
 import { listLoanAttachments } from "@/lib/inventory-attachments";
+import { toClientInventoryAttachment } from "@/lib/inventory-attachment-kinds";
+import { getVisibleInventoryFieldKeys } from "@/lib/inventory-fields";
 import {
   loanStageClass,
   loanStageLabel,
@@ -58,9 +60,10 @@ export default async function InventoryLoanPage({
   const { user, board } = await requireInventoryBoardAccess(item.boardId);
   // Gruppe/Karte stehen fest → alle Folgedaten parallel laden.
   const isGroupLoan = item.groupName != null;
-  const [canEdit, allDocs, loanItems, confirmedQty, addableUnits, cardProgress] =
+  const [canEdit, visible, allDocs, rawLoanItems, confirmedQty, rawAddableUnits, cardProgress] =
     await Promise.all([
       canEditInventoryBoard(user, board),
+      getVisibleInventoryFieldKeys(board.id),
       listLoanAttachments(loan.id),
       getLoanItems(loan.id),
       getConfirmedQuantity(loan.id),
@@ -71,7 +74,11 @@ export default async function InventoryLoanPage({
   // Studierendenausweis (öffentliche Anfrage) getrennt ausweisen — er ist ein
   // Ausweisdokument und wird NICHT im Vertrags-Bereich geführt.
   const studentCards = allDocs.filter((d) => d.kind === "student_card");
-  const docs = allDocs.filter((d) => d.kind !== "student_card");
+  const docs = allDocs.filter((d) => d.kind !== "student_card").map(toClientInventoryAttachment);
+  // Ausgeblendete Inventarnummern auch im Mengen-Editor (Client-Props) maskieren.
+  const showNumber = visible.has("number");
+  const loanItems = rawLoanItems.map((it) => ({ ...it, number: showNumber ? it.number : null }));
+  const addableUnits = rawAddableUnits.map((it) => ({ ...it, number: showNumber ? it.number : null }));
   // Stückzahl-Vorgang (Gruppe): angefragte vs. bestätigte Menge + Anpassung.
   // Mengen-Gegenstand (eine Nummer, mehrere Einheiten): feste Menge, kein Editor.
   const isBulkLoan = !isGroupLoan && item.quantity > 1;

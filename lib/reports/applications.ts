@@ -21,6 +21,13 @@ import { loadFinanceData } from "@/lib/finance-data";
 import { z } from "zod";
 export const applicationReportOptionsSchema=z.object({year:z.number().int(),month:z.number().int().nullable(),financeBoardId:z.number().int().positive().nullable(),modules:z.array(z.enum(["applications","protocols"])).min(1).max(2).refine(items=>new Set(items).size===items.length)}).strict();
 
+/** Decodes an uploaded image with a pixel limit and scales it down to A4 print size (~300 dpi) as JPEG. */
+export async function reportImage(bytes:Uint8Array,filename:string):Promise<Buffer> {
+  try {
+    return await sharp(bytes,{limitInputPixels:64_000_000}).rotate().resize({width:2480,height:3508,fit:"inside",withoutEnlargement:true}).flatten({background:"#ffffff"}).jpeg({quality:85}).toBuffer();
+  } catch { throw new Error(`Die Bilddatei „${filename}“ konnte nicht gelesen werden oder ist zu groß.`); }
+}
+
 async function addApplications(report:ReportPdf,user:User,ids:number[]) {
   for(const id of [...new Set(ids)]){
     const [card]=await db.select().from(cards).where(and(activeRows.cards,eq(cards.id,id)));const board=card?await getBoardById(card.boardId):null;
@@ -31,7 +38,7 @@ async function addApplications(report:ReportPdf,user:User,ids:number[]) {
     const amount=plan?plan.allocations.reduce((sum,p)=>sum+p.amount,0):visible.has("approved_amount")?(positions.length?positions.reduce((sum,p)=>sum+(p.approvedAmount??0),0):card.approvedAmount):null;
     const files=(await db.select().from(attachments).where(and(activeRows.attachments,eq(attachments.cardId,id))).orderBy(asc(attachments.id))).filter(file=>["decision","finance_request","annex_a","annex_b","student_card"].includes(file.kind)&&isCardAttachmentVisible(file,visible));
     // Antragsportal: Deckblatt → Antragsbescheid (ungesperrt als Entwurf gekennzeichnet) → eingereichter Antrag.
-    const cover=await portalCoverRows(card);
+    const cover=await portalCoverRows(card,visible);
     if(cover){
       await report.facts(`${number} / ${card.title}`,board.name,[...cover,["Unterlagen",files.map(f=>f.kind==="decision"&&!card.lockedAt?`${f.filename} (Entwurf)`:f.filename).join("; ")||"Keine freigegebenen Antragsunterlagen vorhanden"]],1);
     }else await report.facts(`${number} / ${card.title}`,board.name,[
@@ -45,7 +52,7 @@ async function addApplications(report:ReportPdf,user:User,ids:number[]) {
     for(const file of files.sort((a,b)=>order.indexOf(a.kind)-order.indexOf(b.kind)||a.id-b.id)){
       const bytes=await readFile(absPath(file.path));
       if(file.mime==="application/pdf")await report.append(bytes,file.kind==="decision"&&!card.lockedAt?`Antragsbescheid (Entwurf) – ${file.filename}`:file.filename,2);
-      else if(file.mime.startsWith("image/"))await report.image(await sharp(bytes).rotate().png().toBuffer(),"image/png",file.filename);
+      else if(file.mime.startsWith("image/"))await report.image(await reportImage(bytes,file.filename),"image/jpeg",file.filename);
       else throw new Error(`Die Unterlage „${file.filename}“ hat ein nicht unterstütztes Dateiformat.`);
     }
   }

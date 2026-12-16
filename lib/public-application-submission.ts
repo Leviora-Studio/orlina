@@ -30,6 +30,7 @@ import {
   resolveMime,
   saveAntragBuffer,
   slotFileName,
+  uploadContentError,
   validateUpload,
 } from "@/lib/attachments";
 import { sanitizeSingleLine } from "@/lib/text";
@@ -290,8 +291,10 @@ export async function submitPublicApplication<T = never>(
             .limit(1)
         )[0]
       : undefined;
-  // Finanzanträge werden ausschließlich über das Antragsportal gestellt.
-  if (location?.module === "finance") {
+  // Finanzanträge werden ausschließlich über das Antragsportal gestellt. Der Hinweis nur
+  // für Standorte, die das Portal gerade ohnehin öffentlich anbietet; deaktivierte oder
+  // ruhende Standorte erhalten dieselbe Meldung wie nicht vorhandene (kein Existenzorakel).
+  if (location?.module === "finance" && location.enabled && moduleState?.activeModule === "finance") {
     return {
       ok: false,
       reason: "location",
@@ -369,6 +372,15 @@ export async function submitPublicApplication<T = never>(
   const prepared: PreparedUpload[] = [];
   for (const p of picked) {
     const bytes = Buffer.from(await p.file.arrayBuffer());
+    const contentError = uploadContentError(bytes, resolveMime(p.file));
+    if (contentError) {
+      return {
+        ok: false,
+        reason: "file",
+        message: `${p.slot.kind}: ${contentError}`,
+        issues: [{ field: p.slot.field, message: contentError }],
+      };
+    }
     prepared.push({
       kind: p.slot.kind,
       field: p.slot.field,
@@ -464,7 +476,7 @@ export async function submitPublicApplication<T = never>(
             const [file] = await tx.insert(attachments).values({
               cardId: inserted.id,
               kind: up.kind,
-              filename: slotFileName(up.kind, up.originalName, assignedNumber),
+              filename: slotFileName(up.kind, up.originalName, assignedNumber, saved.mime),
               path: saved.relPath,
               mime: saved.mime,
               size: saved.size,

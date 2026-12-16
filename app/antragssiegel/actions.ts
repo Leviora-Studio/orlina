@@ -10,10 +10,11 @@ const dateTime = (value: Date) => value.toLocaleString("de-DE", { timeZone: "Eur
 
 /** Öffentliche Prüfung: Datei wird nur im Arbeitsspeicher verarbeitet, nichts gespeichert. */
 export async function verifyPublicDocumentAction(_previous: PublicVerifyState, form: FormData): Promise<PublicVerifyState> {
-  const guard = await makeFormGuard();
-  if (!(await allowFormRequest("application-verify", { limit: 10, windowMs: 60_000 }))) return { error: "Zu viele Prüfungen. Bitte versuche es in einer Minute erneut.", guard };
-  const timing = await checkFormTiming(form.get("ts"), form.get("sig"));
-  if (isHoneypotFilled(form.get("website")) || timing === "too_fast") return { error: "Bitte versuche es erneut.", guard };
+  if (!(await allowFormRequest("application-verify", { limit: 10, windowMs: 60_000 }))) return { error: "Zu viele Prüfungen. Bitte versuche es in einer Minute erneut." };
+  const timing = await checkFormTiming("document-verify", form.get("ts"), form.get("sig"));
+  // Honeypot/„zu schnell“: kein frisches Token (lib/antispam.ts); das bisherige bleibt gültig.
+  if (isHoneypotFilled(form.get("website")) || timing === "too_fast") return { error: "Bitte versuche es erneut." };
+  const guard = await makeFormGuard("document-verify");
   if (timing === "invalid") return { error: FORM_GUARD_EXPIRED_MESSAGE, guard };
   const file = form.get("file");
   if (!(file instanceof File) || !file.size) return { error: "Bitte eine PDF-Datei auswählen.", guard };

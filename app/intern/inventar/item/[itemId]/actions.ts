@@ -7,6 +7,7 @@ import { deleteConfirmationError } from "@/lib/confirmation";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { requireUser } from "@/lib/auth";
+import { isDbId } from "@/lib/db-id";
 import {
   canEditInventoryBoard,
   getInventoryBoardById,
@@ -31,20 +32,41 @@ import {
   setDefectResolved,
   setLoanBorrowerNote,
 } from "@/lib/inventory-loans";
-import type { InventoryItem } from "@/lib/db/schema";
+import type { InventoryItem, User } from "@/lib/db/schema";
 
-async function assertItemAccess(itemId: number): Promise<{
-  userId: number;
-  item: InventoryItem;
-}> {
-  const user = await requireUser();
+/** Gegenstand mit Schreibrecht am Inventar oder null. `requireUser` läuft vor
+ * jeder Abfrage (leitet ohne Anmeldung um, wird nie abgefangen); fehlende und
+ * fremde Gegenstände sind ununterscheidbar. */
+async function editableItem(user: User, itemId: number): Promise<InventoryItem | null> {
   const item = await getInventoryItemById(itemId);
-  if (!item) throw new Error("Gegenstand nicht gefunden.");
+  if (!item) return null;
   const board = await getInventoryBoardById(item.boardId);
-  if (!board || !(await canEditInventoryBoard(user, board))) {
-    throw new Error("Kein Zugriff.");
-  }
-  return { userId: user.id, item };
+  return board && (await canEditInventoryBoard(user, board)) ? item : null;
+}
+
+async function itemContext(itemId: number) {
+  const user = await requireUser();
+  const item = await editableItem(user, itemId);
+  return item ? { userId: user.id, item } : null;
+}
+
+async function loanContext(loanId: unknown) {
+  const user = await requireUser();
+  const loan = await getLoanById(Number(loanId));
+  const item = loan ? await editableItem(user, loan.itemId) : null;
+  return loan && item ? { userId: user.id, loan, item } : null;
+}
+
+async function defectContext(defectId: unknown) {
+  const user = await requireUser();
+  const defect = await getDefectById(Number(defectId));
+  const item = defect ? await editableItem(user, defect.itemId) : null;
+  return defect && item ? { defect, item } : null;
+}
+
+/** Fehlend und fremd führen zur selben Meldung (kein Existenz-Orakel). */
+function denied(): never {
+  throw new Error("Kein Zugriff.");
 }
 
 function revItem(item: InventoryItem) {
@@ -69,7 +91,9 @@ function date(fd: FormData, k: string): string | null {
 
 export async function createLoanAction(fd: FormData): Promise<void> {
   const itemId = Number(fd.get("itemId"));
-  const { userId, item } = await assertItemAccess(itemId);
+  const ctx = await itemContext(itemId);
+  if (!ctx) denied();
+  const { userId, item } = ctx;
   const borrower = text(fd, "borrower", 200);
   if (!borrower) return;
   // Mengen-Gegenstand: gewünschte Anzahl (1..verfügbar). Einzel-Item bleibt 1.
@@ -101,9 +125,9 @@ export async function createLoanAction(fd: FormData): Promise<void> {
 }
 
 export async function returnLoanAction(fd: FormData): Promise<void> {
-  const loan = await getLoanById(Number(fd.get("loanId")));
-  if (!loan) return;
-  const { item } = await assertItemAccess(loan.itemId);
+  const ctx = await loanContext(fd.get("loanId"));
+  if (!ctx) denied();
+  const { loan, item } = ctx;
   await returnLoan(loan.id);
   revItem(item);
 }
@@ -113,23 +137,28 @@ export async function deleteLoanAction(fd: FormData): Promise<{error?:string}|vo
 }
 export async function deleteLoanConfirmedAction(loanId:number,confirmation?:unknown):Promise<{error?:string}|void>{
   const invalid=deleteConfirmationError(confirmation);if(invalid)return invalid;
-  const loan=await getLoanById(loanId);if(!loan)return {error:"Vorgang nicht gefunden."};
-  const {item,userId}=await assertItemAccess(loan.itemId);
+  const ctx=await loanContext(loanId);if(!ctx)denied();
+  const {loan,item,userId}=ctx;
   await deleteLoan(loan.id,userId);revItem(item);redirect(`/intern/inventar/item/${item.id}`);
 }
 
 export async function approveLoanAction(fd: FormData): Promise<void> {
-  const loan = await getLoanById(Number(fd.get("loanId")));
-  if (!loan) return;
-  const { item } = await assertItemAccess(loan.itemId);
-  await approveLoan(loan.id);
+  const ctx = await loanContext(fd.get("loanId"));
+  if (!ctx) denied();
+  const { loan, item } = ctx;
+  try {
+    await approveLoan(loan.id);
+  } catch (e) {
+    // Bestand inzwischen vergeben: wie bei createLoanAction still neu laden.
+    if (!(e instanceof LoanCapacityError)) throw e;
+  }
   revItem(item);
 }
 
 export async function rejectLoanAction(fd: FormData): Promise<void> {
-  const loan = await getLoanById(Number(fd.get("loanId")));
-  if (!loan) return;
-  const { item } = await assertItemAccess(loan.itemId);
+  const ctx = await loanContext(fd.get("loanId"));
+  if (!ctx) denied();
+  const { loan, item } = ctx;
   await rejectLoan(loan.id);
   revItem(item);
 }
@@ -140,38 +169,34 @@ export async function setLoanBorrowerNoteAction(
   _prev: BorrowerNoteState,
   fd: FormData,
 ): Promise<BorrowerNoteState> {
-  const loan = await getLoanById(Number(fd.get("loanId")));
-  if (!loan) return { error: "Vorgang nicht gefunden." };
-  try {
-    const { item } = await assertItemAccess(loan.itemId);
-    const note = text(fd, "borrowerNote", 3000);
-    await setLoanBorrowerNote(loan.id, note);
-    revItem(item);
-    revalidatePath(`/intern/inventar/loan/${loan.id}`);
-  } catch {
-    return { error: "Kein Zugriff." };
-  }
+  const ctx = await loanContext(fd.get("loanId"));
+  if (!ctx) return { error: "Kein Zugriff." };
+  const { loan, item } = ctx;
+  const note = text(fd, "borrowerNote", 3000);
+  await setLoanBorrowerNote(loan.id, note);
+  revItem(item);
+  revalidatePath(`/intern/inventar/loan/${loan.id}`);
   return { ok: true };
 }
 
 /** Ein weiteres Stück derselben Gruppe dem Vorgang zuordnen (bestätigte Menge). */
 export async function addLoanItemAction(fd: FormData): Promise<void> {
-  const loan = await getLoanById(Number(fd.get("loanId")));
-  if (!loan) return;
-  const { item } = await assertItemAccess(loan.itemId);
+  const ctx = await loanContext(fd.get("loanId"));
+  if (!ctx) denied();
+  const { loan, item } = ctx;
   const itemId = Number(fd.get("itemId"));
-  if (Number.isInteger(itemId)) await addLoanItem(loan.id, itemId);
+  if (isDbId(itemId)) await addLoanItem(loan.id, itemId);
   revItem(item);
   revalidatePath(`/intern/inventar/loan/${loan.id}`);
 }
 
 /** Ein zugeordnetes Stück aus dem Vorgang entfernen (mind. 1 bleibt). */
 export async function removeLoanItemAction(fd: FormData): Promise<void> {
-  const loan = await getLoanById(Number(fd.get("loanId")));
-  if (!loan) return;
-  const { item } = await assertItemAccess(loan.itemId);
+  const ctx = await loanContext(fd.get("loanId"));
+  if (!ctx) denied();
+  const { loan, item } = ctx;
   const itemId = Number(fd.get("itemId"));
-  if (Number.isInteger(itemId)) await removeLoanItem(loan.id, itemId);
+  if (isDbId(itemId)) await removeLoanItem(loan.id, itemId);
   revItem(item);
   revalidatePath(`/intern/inventar/loan/${loan.id}`);
 }
@@ -180,7 +205,9 @@ export async function removeLoanItemAction(fd: FormData): Promise<void> {
 
 export async function createDefectAction(fd: FormData): Promise<void> {
   const itemId = Number(fd.get("itemId"));
-  const { userId, item } = await assertItemAccess(itemId);
+  const ctx = await itemContext(itemId);
+  if (!ctx) denied();
+  const { userId, item } = ctx;
   const description = text(fd, "description", 1000);
   if (!description) return;
   await createDefect(itemId, userId, description);
@@ -188,17 +215,17 @@ export async function createDefectAction(fd: FormData): Promise<void> {
 }
 
 export async function toggleDefectAction(fd: FormData): Promise<void> {
-  const defect = await getDefectById(Number(fd.get("defectId")));
-  if (!defect) return;
-  const { item } = await assertItemAccess(defect.itemId);
+  const ctx = await defectContext(fd.get("defectId"));
+  if (!ctx) denied();
+  const { defect, item } = ctx;
   await setDefectResolved(defect.id, !defect.resolvedAt);
   revItem(item);
 }
 
 export async function deleteDefectAction(fd: FormData): Promise<void> {
-  const defect = await getDefectById(Number(fd.get("defectId")));
-  if (!defect) return;
-  const { item } = await assertItemAccess(defect.itemId);
+  const ctx = await defectContext(fd.get("defectId"));
+  if (!ctx) denied();
+  const { defect, item } = ctx;
   await deleteDefect(defect.id);
   revItem(item);
 }

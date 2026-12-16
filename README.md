@@ -232,9 +232,16 @@ docker compose up -d          # startet PostgreSQL (db) + App
 Das App-Image wird **nicht lokal gebaut**, sondern fertig aus der GitHub
 Container Registry gezogen (`ghcr.io/leviora-studio/orlina`, `pull_policy:
 always`). Eine bestimmte Version pinnt `ORLINA_TAG`, z. B.
-`ORLINA_TAG=0.9.0 docker compose up -d`; ohne Angabe gilt `:latest`. Wer aus dem
+`ORLINA_TAG=0.9.0 docker compose up -d`; ohne Angabe gilt `:latest`. Für
+Produktion empfiehlt sich ein fester Versions- oder Commit-Tag (bzw. ein Digest),
+damit Updates bewusst eingespielt werden. Wer aus dem
 lokalen Quellstand bauen will, ergänzt einen `build:`-Abschnitt in einer
 `docker-compose.override.yml`.
+
+Der App-Container läuft als Nicht-root-Nutzer ohne Linux-Capabilities
+(`cap_drop: ALL`, `no-new-privileges`, Prozesslimit). Im Image sind nur
+`/app/uploads` und der Next.js-Cache `/app/.next/cache` für diesen Nutzer
+beschreibbar; der Anwendungscode bleibt schreibgeschützt.
 
 - Beim Start laufen automatisch **nur die Migrationen** (Instrumentation-Hook) —
   **kein** Auto-Seed. Startbestand bei Bedarf einmalig mit `npm run db:seed`.

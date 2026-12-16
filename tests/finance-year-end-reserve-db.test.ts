@@ -131,7 +131,12 @@ test("year-end reserves: permissions, title rules, moving, closed boards, calcul
     // Catalogs for application/cashbook title selects expose codes and names only.
     const catalog = await getFinanceBudgetTitles(fb.id);
     assert.ok(catalog.length > 0);
-    for (const option of catalog) { assert.deepEqual(Object.keys(option).sort(), ["label", "value"]); assert.doesNotMatch(option.label, /€|2,50/, "no amounts in title catalogs"); }
+    for (const option of catalog) {
+      // Since migration 0131 titles with several davon items list them (id + label only), never amounts.
+      assert.deepEqual(Object.keys(option).filter(key => key !== "davon").sort(), ["label", "value"]);
+      assert.doesNotMatch(option.label, /€|2,50/, "no amounts in title catalogs");
+      for (const davon of option.davon ?? []) { assert.deepEqual(Object.keys(davon).sort(), ["id", "label"]); assert.doesNotMatch(davon.label, /€|2,50/, "no amounts in davon entries"); }
+    }
 
     // Moving a reserve to another title clears the previous one atomically.
     await db.update(financePlanItems).set({ yearEndReserve: null }).where(eq(financePlanItems.id, bildung.id));

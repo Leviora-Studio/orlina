@@ -15,7 +15,7 @@ export default async function UsersPage() {
   const [adminRow] = await db
     .select({ c: count() })
     .from(users)
-    .where(and(eq(users.role, "admin"), eq(users.isActive, true)));
+    .where(and(eq(users.role, "admin"), eq(users.isActive, true), eq(users.isSystem, false)));
   const adminCount = adminRow?.c ?? 0;
 
   return (

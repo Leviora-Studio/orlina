@@ -13,7 +13,7 @@ export default async function FeedbackPage() {
   // Nur aktivierte UND vollständig/korrekt geroutete Bereiche (identische
   // Bedingung wie die API und die Einreichungslogik).
   const areas = await listPublicFeedbackAreas();
-  const guard = await makeFormGuard();
+  const guard = await makeFormGuard("feedback");
 
   return (
     <main className="mx-auto max-w-5xl px-4 pb-16 pt-8 sm:pt-10">

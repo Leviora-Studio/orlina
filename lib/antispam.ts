@@ -25,22 +25,34 @@ const TIMING_HMAC_KEY = deriveKey("antispam-timing");
 const TIMING_IP_KEY = deriveKey("antispam-timing-ip");
 
 /**
- * Signiert Zeitstempel UND Client-Kennung. Die Bindung an den Client ist der
- * eigentliche Punkt: Ohne sie taugte ein einziges, irgendwo abgeholtes Token
- * für Einsendungen aus beliebig vielen Quellen — die Zeitfalle prüfte dann nur
- * noch, dass das Token echt und nicht zu alt war, nicht mehr, dass derselbe
+ * Formular, für das ein Token ausgestellt wurde. Ein Token gilt nur für genau
+ * dieses Formular: Sonst taugte ein einziges, auf irgendeiner öffentlichen Seite
+ * geholtes Token sechs Stunden lang für alle öffentlichen Formulare zugleich.
+ */
+export type FormGuardScope = "application" | "feedback" | "inventory-request" | "application-draft" | "document-verify";
+
+/**
+ * Signiert Formular, Zeitstempel UND Client-Kennung. Die Bindung an den Client
+ * ist der eigentliche Punkt: Ohne sie taugte ein einziges, irgendwo abgeholtes
+ * Token für Einsendungen aus beliebig vielen Quellen — die Zeitfalle prüfte dann
+ * nur noch, dass das Token echt und nicht zu alt war, nicht mehr, dass derselbe
  * Client das Formular überhaupt geöffnet hatte.
  */
-function sign(ts: string, client: string): string {
+function sign(scope: FormGuardScope, ts: string, client: string): string {
   return createHmac("sha256", TIMING_HMAC_KEY)
-    .update(`${ts}:${client}`)
+    .update(`${scope}:${ts}:${client}`)
     .digest("hex");
 }
 
-/** Erzeugt das Zeitfallen-Token (Zeitstempel + HMAC-Signatur) fürs Formular. */
-export async function makeFormGuard(): Promise<{ ts: string; sig: string }> {
-  const ts = String(Date.now());
-  return { ts, sig: sign(ts, await clientIpHmac(TIMING_IP_KEY)) };
+/** Token für eine bereits ermittelte Client-Kennung (testbar ohne Request). */
+export function formGuardFor(scope: FormGuardScope, client: string, now = Date.now()): { ts: string; sig: string } {
+  const ts = String(now);
+  return { ts, sig: sign(scope, ts, client) };
+}
+
+/** Erzeugt das Zeitfallen-Token (Zeitstempel + HMAC-Signatur) für ein Formular. */
+export async function makeFormGuard(scope: FormGuardScope): Promise<{ ts: string; sig: string }> {
+  return formGuardFor(scope, await clientIpHmac(TIMING_IP_KEY));
 }
 
 /** Honeypot-Feld befüllt? (Menschen lassen es leer.) */
@@ -68,18 +80,34 @@ export function isHoneypotFilled(value: FormDataEntryValue | null): boolean {
 export type TimingVerdict = "ok" | "too_fast" | "invalid";
 
 /**
- * Prüft die Zeitfalle: gültige (nicht gefälschte, an DIESEN Client gebundene)
- * Signatur und realistische Ausfüllzeit.
+ * Prüft die Zeitfalle: gültige (nicht gefälschte, an DIESEN Client und DIESES
+ * Formular gebundene) Signatur und realistische Ausfüllzeit.
+ *
+ * Honeypot und `too_fast` liefern bewusst kein frisches Token zurück: Ein Bot
+ * soll weder lernen, woran er scheitert, noch ohne Seitenaufruf an ein neues
+ * Token kommen. Das bisherige Token eines Menschen bleibt gültig.
  */
 export async function checkFormTiming(
+  scope: FormGuardScope,
   tsRaw: FormDataEntryValue | null,
   sigRaw: FormDataEntryValue | null,
 ): Promise<TimingVerdict> {
+  return formTimingVerdict(scope, tsRaw, sigRaw, await clientIpHmac(TIMING_IP_KEY));
+}
+
+/** Prüfung für eine bereits ermittelte Client-Kennung (testbar ohne Request). */
+export function formTimingVerdict(
+  scope: FormGuardScope,
+  tsRaw: FormDataEntryValue | null,
+  sigRaw: FormDataEntryValue | null,
+  client: string,
+  now = Date.now(),
+): TimingVerdict {
   const ts = typeof tsRaw === "string" ? tsRaw : "";
   const sig = typeof sigRaw === "string" ? sigRaw : "";
   if (!/^\d+$/.test(ts) || !/^[0-9a-f]+$/i.test(sig)) return "invalid";
 
-  const expected = sign(ts, await clientIpHmac(TIMING_IP_KEY));
+  const expected = sign(scope, ts, client);
   if (sig.length !== expected.length) return "invalid";
   try {
     if (!timingSafeEqual(Buffer.from(sig, "hex"), Buffer.from(expected, "hex"))) {
@@ -89,7 +117,7 @@ export async function checkFormTiming(
     return "invalid";
   }
 
-  const age = Date.now() - Number(ts);
+  const age = now - Number(ts);
   // Zeitstempel aus der Zukunft (verstellte Uhr, manipuliertes Feld) zählen wie
   // „zu schnell" — sie sind nie ein legitimer Ausfüllvorgang.
   if (age < MIN_FILL_MS) return "too_fast";
@@ -98,7 +126,7 @@ export async function checkFormTiming(
 }
 
 /**
- * Meldung für den `invalid`-Fall — identisch in beiden öffentlichen Formularen.
+ * Meldung für den `invalid`-Fall — identisch in allen öffentlichen Formularen.
  * Sagt dem Nutzer, was zu tun ist, ohne den Schutzmechanismus zu erklären.
  */
 export const FORM_GUARD_EXPIRED_MESSAGE =

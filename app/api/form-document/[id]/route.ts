@@ -6,6 +6,7 @@ import { eq } from "drizzle-orm";
 import { db } from "@/lib/db";
 import { formDocuments } from "@/lib/db/schema";
 import { absPath, contentDisposition } from "@/lib/attachments";
+import { parseApiId } from "@/lib/api";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -20,8 +21,8 @@ export async function GET(
   { params }: { params: Promise<{ id: string }> },
 ) {
   const { id } = await params;
-  const docId = Number(id);
-  if (!Number.isInteger(docId)) return new Response("Not found", { status: 404 });
+  const docId = parseApiId(id);
+  if (docId == null) return new Response("Not found", { status: 404 });
 
   const [doc] = await db
     .select()
