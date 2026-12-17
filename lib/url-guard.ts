@@ -131,3 +131,32 @@ export function isSafeExternalUrl(raw: string): boolean {
   if (u.protocol !== "http:" && u.protocol !== "https:") return false;
   return isPublicHost(u.hostname);
 }
+
+/** Link-Local inkl. Cloud-Metadata (169.254/16, fe80::/10, auch IPv4-mapped). */
+export function isLinkLocalAddress(rawHost: string): boolean {
+  const host = normalizeHost(rawHost);
+  const v4 = ipv4Octets(host);
+  if (v4) return v4[0] === 169 && v4[1] === 254;
+  const v6 = ipv6Hextets(host);
+  if (!v6) return false;
+  if (v6.slice(0, 5).every((x) => x === 0) && v6[5] === 0xffff) return v6[6] >> 8 === 169 && (v6[6] & 255) === 254;
+  return (v6[0] & 0xffc0) === 0xfe80;
+}
+
+type AddressLookup = (host: string) => Promise<{ address: string }[]>;
+
+/**
+ * Prüft ein frei eingegebenes SMTP-Ziel anhand der aufgelösten Adressen:
+ * Link-Local/Metadata nie; ohne Verschlüsselung nur, wenn alle Adressen intern
+ * sind (ein einlabeliger Name kann per DNS-Suchdomäne öffentlich auflösen).
+ * Liefert eine Fehlermeldung oder null.
+ */
+export async function smtpTargetError(host: string, security: "starttls" | "tls" | "none", lookup?: AddressLookup): Promise<string | null> {
+  const resolve: AddressLookup = lookup ?? (async (name) => (await import("node:dns")).promises.lookup(name, { all: true, verbatim: true }));
+  let addresses: { address: string }[];
+  try { addresses = await resolve(normalizeHost(host)); } catch { addresses = []; }
+  if (!addresses.length) return "Der SMTP-Host konnte nicht aufgelöst werden.";
+  if (addresses.some((a) => isLinkLocalAddress(a.address))) return "Link-Local-Adressen sind als SMTP-Host nicht erlaubt.";
+  if (security === "none" && (isPublicHost(host) || addresses.some((a) => isPublicHost(a.address)))) return "Für öffentliche SMTP-Server ist TLS oder STARTTLS erforderlich.";
+  return null;
+}

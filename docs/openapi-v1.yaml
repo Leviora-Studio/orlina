@@ -1043,8 +1043,9 @@ paths:
       operationId: listBoardCards
       summary: Karten eines Boards auflisten
       description: >-
-        Karten des Boards, sortiert nach Spalten- und Kartenposition. Am Board **deaktivierte**
-        Felder werden nicht ausgeliefert — die API zeigt nie mehr als die Weboberfläche.
+        Karten des Boards, sortiert nach Spalten- und Kartenposition. Immer paginiert (`limit`
+        Standard 50, höchstens 100). Am Board **deaktivierte** Felder werden nicht ausgeliefert —
+        die API zeigt nie mehr als die Weboberfläche.
 
 
         **Berechtigung:** Board-Zugriff.
@@ -1254,8 +1255,9 @@ paths:
       summary: Mir zugewiesene Karten auflisten
       description: >-
         Alle dem Token-Nutzer **zugewiesenen** Karten board-übergreifend, inklusive `boardName` und
-        `statusName`. Beschränkt auf die zugänglichen (und vom Token erlaubten) Boards; deaktivierte
-        Felder werden je Board ausgeblendet.
+        `statusName`. Immer paginiert (`limit` Standard 50, höchstens 100). Beschränkt auf die
+        zugänglichen (und vom Token erlaubten) Boards; deaktivierte Felder werden je Board
+        ausgeblendet.
 
 
         **Berechtigung:** jeder gültige Token; die Ergebnismenge folgt den Board-Zugriffen des
@@ -1903,8 +1905,8 @@ components:
             $ref: "#/components/schemas/BoardStatus"
         visibleFields:
           type: array
-          description: Am Board aktivierte Kartenfelder. Nicht enthaltene Felder werden weder gelesen noch
-            geschrieben.
+          description: Am Board aktivierte Kartenfelder (bei eingerichtetem Quittungsbereich auch `receipts`).
+            Nicht enthaltene Felder werden weder gelesen noch geschrieben.
           items:
             type: string
             enum:
@@ -2163,6 +2165,7 @@ components:
       type: object
       required:
         - cards
+        - pagination
       properties:
         cards:
           type: array

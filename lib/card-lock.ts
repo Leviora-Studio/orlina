@@ -29,6 +29,7 @@ export async function lockApplicationCard(user: User, cardId: number, expectedSt
     const [previewBoard] = preview ? await db.select().from(boards).where(trashAnd(activeRows.boards, eq(boards.id, preview.boardId))) : [];
     if (!preview || !previewBoard?.isApplicationBoard || previewBoard.inventoryBoardId != null || !await canEditBoard(user, previewBoard))
         throw new Error("Kein Schreibzugriff auf dieses Antragsboard.");
+    if (!preview.lockedAt && preview.withdrawnAt) throw new LockGateError("Der Antrag wurde zurückgezogen und kann nicht mehr gesperrt werden.");
     const gate = !preview.lockedAt ? await portalLockGate(preview, db, { checkSignature: false }) : null;
     if (gate?.blocking.length) throw new LockGateError(gate.blocking.join(" "));
     // Bescheid, Prüfsumme und Signaturstand vor der Transaktion lesen (keine Datei-IO und
@@ -49,6 +50,9 @@ export async function lockApplicationCard(user: User, cardId: number, expectedSt
             throw new Error("Karte nicht verfügbar.");
         if (card.lockedAt)
             return;
+        // Rückzug oder Ersatzantrag während der Prüfung: nie einen zurückgezogenen Antrag sperren.
+        if (card.withdrawnAt)
+            throw new LockGateError("Der Antrag wurde zurückgezogen und kann nicht mehr gesperrt werden.");
         const [status] = await tx.select().from(boardStatuses).where(trashAnd(activeRows.boardStatuses, and(eq(boardStatuses.id, card.statusId), eq(boardStatuses.isLockColumn, true)))).for("share");
         if (!status || card.statusId !== expectedStatusId)
             throw new Error("Die Spalte wurde geändert. Bitte neu laden.");

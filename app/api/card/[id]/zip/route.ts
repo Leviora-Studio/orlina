@@ -3,7 +3,7 @@
 
 import { activeRows } from "@/lib/trash-visibility";
 import { and as trashAnd } from "drizzle-orm";
-import { readFile } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 import { asc, eq } from "drizzle-orm";
 import { db } from "@/lib/db";
 import { attachmentFolders, attachments, cards } from "@/lib/db/schema";
@@ -11,7 +11,8 @@ import { getCurrentUser } from "@/lib/auth";
 import { canAccessBoard, getBoardById } from "@/lib/authz";
 import { absPath, contentDisposition } from "@/lib/attachments";
 import { ZIP_MAX_TOTAL_BYTES } from "@/lib/constants";
-import { zip } from "@/lib/zip";
+import { zipAsync } from "@/lib/zip";
+import { allowReport, downloadZipSlots, REPORT_RATE_LIMIT_MESSAGE, ZIP_BUSY_MESSAGE } from "@/lib/reports/limits";
 import { getVisibleFieldKeys } from "@/lib/board-fields";
 import { isCardAttachmentVisible } from "@/lib/card-attachment-visibility";
 import { attachmentArchiveLayout } from "@/lib/attachment-organization";
@@ -32,17 +33,20 @@ export async function GET(
   const { id } = await params;
   const cardId = parseApiId(id);
   if (cardId == null) return new Response("Not found", { status: 404 });
+  // Wie beim Vorgangs-ZIP: Rate-Limit je Person, bevor Dateien gelesen werden.
+  if (!allowReport(user.id)) return new Response(REPORT_RATE_LIMIT_MESSAGE, { status: 429, headers: { "Retry-After": "60" } });
 
   const [card] = await db
     .select()
     .from(cards)
     .where(trashAnd(activeRows.cards, eq(cards.id, cardId)))
     .limit(1);
+  // Fehlende, gelöschte und fremde Karten sind nicht unterscheidbar.
   if (!card) return new Response("Not found", { status: 404 });
 
   const board = await getBoardById(card.boardId);
   if (!board || !(await canAccessBoard(user, board))) {
-    return new Response("Forbidden", { status: 403 });
+    return new Response("Not found", { status: 404 });
   }
 
   const visible = await getVisibleFieldKeys(board.id);
@@ -58,11 +62,32 @@ export async function GET(
   // Only include folders containing visible attachments; hidden fields stay hidden.
   const visibleFolders = folders.filter((folder) => atts.some((a) => a.folderId === folder.id));
   const layout = attachmentArchiveLayout(visibleFolders, atts);
-  const files: { name: string; data: Buffer }[] = [];
-  let total = 0;
-  for (const { attachment: a, name } of layout.files) {
-    try {
-      const data = await readFile(absPath(a.path));
+
+  // Alles wird im Speicher gepackt: wenige gleichzeitige ZIPs und Gesamtgröße vor dem Lesen deckeln.
+  const release = downloadZipSlots.tryAcquire(`user:${user.id}`);
+  if (!release) return new Response(ZIP_BUSY_MESSAGE, { status: 503, headers: { "Retry-After": "30" } });
+  try {
+    const present: typeof layout.files = [];
+    let total = 0;
+    for (const entry of layout.files) {
+      try {
+        total += (await stat(absPath(entry.attachment.path))).size;
+        present.push(entry);
+      } catch {
+        // Datei fehlt physisch — überspringen
+      }
+    }
+    if (total > ZIP_MAX_TOTAL_BYTES) {
+      return new Response("Die Dokumente sind zu groß für ein gemeinsames ZIP.", { status: 413 });
+    }
+    const files: { name: string; data: Buffer }[] = [];
+    for (const { attachment: a, name } of present) {
+      let data: Buffer;
+      try {
+        data = await readFile(absPath(a.path));
+      } catch {
+        continue; // Datei fehlt physisch — überspringen
+      }
       // Wie beim Einzeldownload: veränderte Antrags-PDFs/Bescheide nie ausliefern.
       if (!(await verifyStoredApplicationPdf(a.id, data))) {
         return new Response(
@@ -70,45 +95,37 @@ export async function GET(
           { status: 409 },
         );
       }
-      total += data.length;
-      if (total > ZIP_MAX_TOTAL_BYTES) {
-        // Alles wird im Speicher gepackt → Gesamtgröße deckeln (RAM-/Zip64-Schutz).
-        return new Response(
-          "Die Dokumente sind zu groß für ein gemeinsames ZIP.",
-          { status: 413 },
-        );
-      }
       files.push({ name, data });
-    } catch {
-      // Datei fehlt physisch — überspringen
     }
-  }
-  if (!files.length) {
-    return new Response("Keine Dokumente vorhanden", { status: 404 });
-  }
+    if (!files.length) {
+      return new Response("Keine Dokumente vorhanden", { status: 404 });
+    }
 
-  const base =
-    ((visible.has("number") ? card.number?.trim() : null) ||
-      card.title?.trim() ||
-      "Dokumente")
-      .replace(/[\\/:*?"<>|\r\n]+/g, "_")
-      .slice(0, 120) || "Dokumente";
+    const base =
+      ((visible.has("number") ? card.number?.trim() : null) ||
+        card.title?.trim() ||
+        "Dokumente")
+        .replace(/[\\/:*?"<>|\r\n]+/g, "_")
+        .slice(0, 120) || "Dokumente";
 
-  let zipBuf: Buffer;
-  try {
-    zipBuf = zip(files);
-  } catch {
-    return new Response("ZIP konnte nicht erstellt werden (zu groß).", {
-      status: 413,
+    let zipBuf: Buffer;
+    try {
+      zipBuf = await zipAsync(files);
+    } catch {
+      return new Response("ZIP konnte nicht erstellt werden (zu groß).", {
+        status: 413,
+      });
+    }
+    return new Response(new Uint8Array(zipBuf), {
+      headers: {
+        "Content-Type": "application/zip",
+        "Content-Disposition": contentDisposition(`${base}.zip`, "attachment"),
+        "Content-Length": String(zipBuf.length),
+        "X-Content-Type-Options": "nosniff",
+        "Cache-Control": "private, no-store",
+      },
     });
+  } finally {
+    release();
   }
-  return new Response(new Uint8Array(zipBuf), {
-    headers: {
-      "Content-Type": "application/zip",
-      "Content-Disposition": contentDisposition(`${base}.zip`, "attachment"),
-      "Content-Length": String(zipBuf.length),
-      "X-Content-Type-Options": "nosniff",
-      "Cache-Control": "private, no-store",
-    },
-  });
 }

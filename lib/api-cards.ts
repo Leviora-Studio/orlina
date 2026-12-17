@@ -487,6 +487,9 @@ export async function updateCardViaApi(
   const visible = input.budgetPositions ? await getVisibleFieldKeys(board.id) : null;
   try { await db.transaction(async (tx) => {
     const fresh = await guardBudgetCardUpdate(tx, card.id, update);
+    // Rechte, Token-Board und Felder wurden für das bisherige Board geprüft: eine zwischenzeitlich
+    // (Jahresübertrag) verschobene Karte wird nicht auf ihrem neuen Board geändert.
+    if (fresh.boardId !== board.id) throw new CardMovedConcurrently();
     if (fresh.lockedAt && Object.keys(input).some(key => !["statusId", "position"].includes(key))) throw new CardFrozenError();
     if (!fullWrite && (!(await canMoveBoardCard(user, board, fresh, input.statusId!, tx)) || fresh.statusId !== card.statusId)) throw new OfficeMoveDenied();
     // Re-evaluate the move under the card lock: a concurrent move, booking or lock must not

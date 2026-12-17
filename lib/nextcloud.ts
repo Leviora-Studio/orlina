@@ -17,6 +17,8 @@ import { attachmentArchiveLayout, archiveConflictName, sanitizeSegment, type Att
 import { absPath } from "@/lib/attachments";
 import { isSafeExternalUrl, isPublicHost } from "@/lib/url-guard";
 import { invalidNextcloudFolder, isAllowedNextcloudUrl } from "@/lib/nextcloud-config";
+import { createSlotLimiter } from "@/lib/concurrency";
+import { rateLimit } from "@/lib/rate-limit";
 
 export interface NcCredentials {
   url: string;
@@ -143,10 +145,21 @@ async function sameRemoteContent(c: WebDAVClient, path: string, expected: Buffer
 }
 
 /** Verbindung testen (Verzeichnisinhalt des Zielordners lesen). */
+/** Verbindungstests halten bis zu 30 s eine ausgehende Verbindung: höchstens drei gleichzeitig. */
+const connectionTestSlots = createSlotLimiter({ global: 3 });
+
+/**
+ * Prüft die Verbindung. `testerId` begrenzt Tests je Person (5 je Minute), damit ein
+ * Konto keine Kette langsamer ausgehender Verbindungen auslösen kann.
+ */
 export async function testConnection(
   creds: NcCredentials,
   targetFolder: string,
+  testerId?: number,
 ): Promise<{ ok: boolean; error?: string }> {
+  if (testerId != null && !rateLimit(`nextcloud-test:${testerId}`, 5, 60_000)) return { ok: false, error: "rate-limited" };
+  const release = connectionTestSlots.tryAcquire();
+  if (!release) return { ok: false, error: "busy" };
   try {
     assertSafeNcUrl(creds.url);
     const c = client(creds);
@@ -156,6 +169,8 @@ export async function testConnection(
     return { ok: true };
   } catch (e) {
     return { ok: false, error: (e as Error).message };
+  } finally {
+    release();
   }
 }
 

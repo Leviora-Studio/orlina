@@ -60,11 +60,27 @@ function relationshipTarget(source:string,target:string){
   for(const segment of target.trim().replace(/^\/+/,"").split("/")){if(segment==="..")parts.pop();else if(segment&&segment!==".")parts.push(segment);}
   return partKey(parts.join("/"));
 }
-/** Any part Word could parse as XML: UTF-8 (optional BOM/whitespace) or UTF-16/32 byte patterns. Binary images never start like this. */
+/**
+ * Any part Word could parse as XML: UTF-8 (optional BOM) or UTF-16/32 byte patterns, after any
+ * amount of leading whitespace (and the NUL bytes of wide encodings). Binary images never start like this.
+ */
 function looksXml(data:Buffer){
-  const [a,b,c,d]=data;
-  return (a===0xfe&&b===0xff)||(a===0xff&&b===0xfe)||(a===0x3c&&b===0)||(a===0&&b===0x3c)||(a===0&&b===0&&(c===0xfe&&d===0xff||c===0&&d===0x3c))||/^\uFEFF?\s*</.test(data.subarray(0,64).toString("utf8"));
+  const [a,b]=data;
+  if((a===0xfe&&b===0xff)||(a===0xff&&b===0xfe))return true;
+  let i=data[0]===0xef&&data[1]===0xbb&&data[2]===0xbf?3:0;
+  while(i<data.length&&(data[i]===0x00||data[i]===0x09||data[i]===0x0a||data[i]===0x0d||data[i]===0x20))i++;
+  return data[i]===0x3c;
 }
+/** Media type without parameters (`…+xml; charset=utf-8` is still XML). */
+const plainType=(value:string)=>value.split(";")[0].trim().toLowerCase();
+/**
+ * The only non-XML parts a template may contain: embedded raster/vector images, fonts and printer
+ * settings. Every other part must parse as passive XML, otherwise the upload is rejected.
+ */
+const BINARY_TYPES=new Set(["image/png","image/jpeg","image/jpg","image/gif","image/bmp","image/tiff","image/x-emf","image/emf","image/x-wmf","image/wmf","image/vnd.ms-photo","image/webp","image/x-icon","image/x-pict",
+  "application/vnd.openxmlformats-officedocument.obfuscatedfont","application/x-font-ttf","application/x-fontdata","application/vnd.ms-opentype","font/ttf","font/otf","font/sfnt",
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.printersettings","application/vnd.openxmlformats-officedocument.spreadsheetml.printersettings"]);
+const CUSTOM_XML_TYPE=/\/customxml$/i;
 const HYPERLINK_TYPE="http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink";
 const RELATIONSHIP_NS=new Set(["http://schemas.openxmlformats.org/officeDocument/2006/relationships","http://purl.oclc.org/ooxml/officeDocument/relationships"]);
 /** External hyperlinks are only followed on click from these content parts; elsewhere (settings, root, styles …) they can feed auto-loading references. */
@@ -74,6 +90,8 @@ const ACTIVE_ELEMENTS=new Set(["altChunk","attachedTemplate","subDoc","frameset"
 /** Passive field allowlist; everything else (DDE, INCLUDETEXT, LINK, IMPORT, RD, DATA, MACROBUTTON, EMBED, PRINT, nested-built keywords …) is rejected. */
 const PASSIVE_FIELDS=new Set(["=","ADVANCE","AUTHOR","AUTONUM","AUTONUMLGL","AUTONUMOUT","BIBLIOGRAPHY","CITATION","COMMENTS","CREATEDATE","DATE","DOCPROPERTY","DOCVARIABLE","EDITTIME","EQ","FILENAME","FILESIZE","FORMCHECKBOX","FORMDROPDOWN","FORMTEXT","GOTOBUTTON","HYPERLINK","IF","INDEX","INFO","KEYWORDS","LASTSAVEDBY","LISTNUM","NOTEREF","NUMCHARS","NUMPAGES","NUMWORDS","PAGE","PAGEREF","PRINTDATE","QUOTE","REF","REVNUM","SAVEDATE","SECTION","SECTIONPAGES","SEQ","SET","STYLEREF","SUBJECT","SYMBOL","TA","TC","TEMPLATE","TIME","TITLE","TOA","TOC","USERADDRESS","USERINITIALS","USERNAME","XE"]);
 const VML_NS=new Set(["urn:schemas-microsoft-com:vml","urn:schemas-microsoft-com:office:office"]);
+/** Word vocabulary: checked even inside parts that are otherwise treated as opaque custom XML data. */
+const WORD_VOCABULARY_NS=new Set([WORD_NS,"http://purl.oclc.org/ooxml/wordprocessingml/main",...VML_NS,...RELATIONSHIP_NS]);
 /** Elements that may reference an external hyperlink relationship (followed only on click). */
 const HYPERLINK_ELEMENTS=new Set(["hyperlink","hlinkClick","hlinkHover"]);
 const safeLinkTarget=(target:string)=>{try{const url=new URL(target);return ["http:","https:","mailto:","tel:"].includes(url.protocol)&&!url.username&&!url.password;}catch{return false;}};
@@ -93,11 +111,13 @@ function safeHyperlinkField(instruction:string){
   }
   return true;
 }
-/** Exports must not make Word fetch remote templates/resources or execute active fields. */
-function validatePassivePart(part:Part,key:string,externalIds:ReadonlySet<string>=new Set()){
+/**
+ * Exports must not make Word fetch remote templates/resources or execute active fields.
+ * `customData`: a custom XML item only reached through customXml relationships. Its element names
+ * are not Word vocabulary, but Word, VML, Office and relationship namespaces are still checked.
+ */
+function validatePassivePart(part:Part,key:string,externalIds:ReadonlySet<string>=new Set(),customData=false){
   const unsafe=()=>{throw new Error("Bitte eine Wordvorlage ohne aktive Inhalte, eingebettete Objekte oder externe Ressourcen verwenden. Bilder müssen eingebettet sein; normale Weblinks sind erlaubt.");};
-  // Custom XML items are opaque data (only read via data bindings), so their element names are not Word vocabulary.
-  const content=!key.startsWith("customxml/");
   // text: instruction as displayed (accepted changes); base: instruction after rejecting tracked changes.
   type Field={text:string;base:string;nested:boolean;separated:boolean};
   const check=(raw:string,nested:boolean)=>{
@@ -116,32 +136,35 @@ function validatePassivePart(part:Part,key:string,externalIds:ReadonlySet<string
     let namespaces=scope;
     for(const [key,value] of attributes)if(key==="xmlns"||key.startsWith("xmlns:")){if(namespaces===scope)namespaces=new Map(scope);namespaces.set(key==="xmlns"?"":key.slice(6),value);}
     const elementNs=namespaces.get(qualified.includes(":")?qualified.slice(0,qualified.indexOf(":")):"")??"";
+    const content=!customData||WORD_VOCABULARY_NS.has(elementNs);
+    if(content&&ACTIVE_ELEMENTS.has(name))unsafe();
+    for(const [key,value] of attributes){
+      const colon=key.indexOf(":"),prefix=colon>0?key.slice(0,colon):"",attribute=colon>0?key.slice(colon+1):key;
+      if(prefix==="xmlns"||key==="xmlns")continue;
+      const attributeNs=prefix!==""?namespaces.get(prefix)??"":"";
+      const relationship=RELATIONSHIP_NS.has(attributeNs);
+      // r:link (linked DrawingML pictures) and r:href (linked VML images) load external resources.
+      if(relationship&&["link","href"].includes(attribute))unsafe();
+      // External (hyperlink) relationships may only be referenced by click-only hyperlink elements, never by
+      // images/objects — also not through VML/Office attributes such as o:relid on v:imagedata.
+      if((relationship||VML_NS.has(attributeNs)||VML_NS.has(elementNs))&&externalIds.has(value.trim().toLowerCase())&&!(relationship&&HYPERLINK_ELEMENTS.has(name)&&attribute==="id"))unsafe();
+      // VML/Office VML src, href and althref (any prefix) load or link external resources.
+      if(VML_NS.has(elementNs)&&["src","href","althref"].includes(attribute))unsafe();
+    }
     if(content){
-      if(ACTIVE_ELEMENTS.has(name))unsafe();
-      for(const [key,value] of attributes){
-        const colon=key.indexOf(":"),prefix=colon>0?key.slice(0,colon):"",attribute=colon>0?key.slice(colon+1):key;
-        if(prefix==="xmlns"||key==="xmlns")continue;
-        const relationship=prefix!==""&&RELATIONSHIP_NS.has(namespaces.get(prefix)??"");
-        // r:link (linked DrawingML pictures) and r:href (linked VML images) load external resources.
-        if(relationship&&["link","href"].includes(attribute))unsafe();
-        // External (hyperlink) relationships may only be referenced by click-only hyperlink elements, never by images/objects.
-        if(relationship&&externalIds.has(value.trim().toLowerCase())&&!(HYPERLINK_ELEMENTS.has(name)&&attribute==="id"))unsafe();
-        // VML/Office VML src, href and althref (any prefix) load or link external resources.
-        if(VML_NS.has(elementNs)&&["src","href","althref"].includes(attribute))unsafe();
+      if(name==="fldSimple")field({text:attr(node,"instr"),base:attr(node,"instr"),nested:false,separated:true});
+      if(name==="fldChar"){
+        const type=attr(node,"fldCharType");
+        if(type==="begin"){const parent=fields.at(-1);if(parent&&!parent.separated)parent.nested=true;fields.push({text:"",base:"",nested:false,separated:false});}
+        else if(type==="separate"){const current=fields.at(-1);if(current){current.separated=true;field(current);}}
+        else if(type==="end"){if(fields.length)field(fields.pop()!);}
       }
+      const value=()=>children(node).map(child=>String(child["#text"]??"")).join("");
+      if(name==="instrText"){if(!fields.length)unsafe();const current=fields[fields.length-1];current.text+=value();if(!inserted)current.base+=value();}
+      // Deleted instructions reappear when tracked changes are rejected.
+      if(name==="delInstrText"){if(!fields.length)unsafe();fields[fields.length-1].base+=value();}
     }
-    if(name==="fldSimple")field({text:attr(node,"instr"),base:attr(node,"instr"),nested:false,separated:true});
-    if(name==="fldChar"){
-      const type=attr(node,"fldCharType");
-      if(type==="begin"){const parent=fields.at(-1);if(parent&&!parent.separated)parent.nested=true;fields.push({text:"",base:"",nested:false,separated:false});}
-      else if(type==="separate"){const current=fields.at(-1);if(current){current.separated=true;field(current);}}
-      else if(type==="end"){if(fields.length)field(fields.pop()!);}
-    }
-    const value=()=>children(node).map(child=>String(child["#text"]??"")).join("");
-    if(name==="instrText"){if(!fields.length)unsafe();const current=fields[fields.length-1];current.text+=value();if(!inserted)current.base+=value();}
-    // Deleted instructions reappear when tracked changes are rejected.
-    if(name==="delInstrText"){if(!fields.length)unsafe();fields[fields.length-1].base+=value();}
-    if(name==="Relationship"){
+    if(!customData&&name==="Relationship"){
       const type=attr(node,"Type").trim(),target=attr(node,"Target").trim();
       if(/\/(?:oleObject|package|control|activeXControlBinary|aFChunk|vbaProject|vbaData)$/i.test(type))unsafe();
       if(attr(node,"TargetMode").trim().toLowerCase()==="external"||/^[a-z][a-z0-9+.-]*:|^[\\/]{2}/i.test(target)){
@@ -166,6 +189,22 @@ function externalRelationshipIds(files:{name:string;data:Buffer}[]){
   }
   return result;
 }
+/** Relationship types pointing at each internal part (from every `.rels` part). */
+function incomingRelationshipTypes(files:{name:string;data:Buffer}[]){
+  const result=new Map<string,string[]>();
+  for(const file of files){
+    const key=partKey(file.name),match=key.match(/^(.*?)(?:^|\/)_rels\/([^/]+)\.rels$/);
+    if(!match&&key!=="_rels/.rels")continue;
+    // `_rels/.rels` belongs to the package root; `dir/_rels/name.rels` to `dir/name`.
+    const source=match?(match[1]?match[1]+"/":"")+match[2]:"";
+    for(const node of children(root(parse(file.data.toString("utf8")),"Relationships")??{})){
+      if(local(tag(node))!=="Relationship"||attr(node,"TargetMode").trim().toLowerCase()==="external")continue;
+      const target=relationshipTarget(source,attr(node,"Target"));
+      result.set(target,[...(result.get(target)??[]),attr(node,"Type").trim()]);
+    }
+  }
+  return result;
+}
 function load(buffer:Buffer){
   const files=unzipOffice(buffer);
   if(new Set(files.map(file=>partKey(file.name))).size!==files.length)throw new Error("Invalid or unsupported Office ZIP.");
@@ -185,10 +224,20 @@ function load(buffer:Buffer){
   // Office XML parts can have arbitrary extensions; the package content type is
   // authoritative, and anything Word could parse as XML is checked as well.
   // Never fetch external entities or relationships.
-  const externals=externalRelationshipIds(files);
+  const externals=externalRelationshipIds(files),incoming=incomingRelationshipTypes(files);
+  // One content type per part and extension: a second, conflicting entry must not decide the check.
+  const overrideKeys=contentTypes.filter(node=>local(tag(node))==="Override").map(node=>partKey(attr(node,"PartName")));
+  const defaultKeys=contentTypes.filter(node=>local(tag(node))==="Default").map(node=>attr(node,"Extension").trim().toLowerCase());
+  if(new Set(overrideKeys).size!==overrideKeys.length||new Set(defaultKeys).size!==defaultKeys.length)throw new Error("Invalid or unsupported Office ZIP.");
   for(const file of files){
     const key=partKey(file.name),type=override(key)[0]??contentTypes.find(node=>local(tag(node))==="Default"&&attr(node,"Extension").trim().toLowerCase()===key.split(".").at(-1));
-    if(/\.(xml|rels)$/.test(key)||/(?:\/xml|\+xml)$/i.test(attr(type,"ContentType").trim())||looksXml(file.data))validatePassivePart(parse(file.data.toString("utf8")),key,externals.get(key));
+    const mediaType=plainType(attr(type,"ContentType"));
+    // Fail closed: only allowlisted binary media skip the XML check; anything else must be passive XML.
+    if(BINARY_TYPES.has(mediaType)&&!looksXml(file.data))continue;
+    // Custom XML data items: plain XML under customXml/, reached only through customXml relationships.
+    const sources=incoming.get(key)??[];
+    const customData=/^customxml\/[^/]+$/.test(key)&&["application/xml","text/xml"].includes(mediaType)&&sources.every(source=>CUSTOM_XML_TYPE.test(source));
+    validatePassivePart(parse(file.data.toString("utf8")),key,externals.get(key),customData);
   }
   return {files,types,document,styles};
 }

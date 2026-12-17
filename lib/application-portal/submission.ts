@@ -285,7 +285,7 @@ async function submitAmendment(draft: ApplicationDraft, data: DraftData, locatio
       const newItems = await versionItems(versionId, tx);
       await carryOverItemPlanTx(tx, cardId, oldItems, newItems);
       await carryOverReceiptItemsTx(tx, cardId, oldItems, newItems);
-      const inResubmit = board.resubmitStatusId === card.statusId;
+      const inResubmit = board.resubmitStatusId === card.publicStatusId;
       await tx.update(cards).set({ locationId: location.id, title: data.event.title.trim(), applicant: data.applicant.name.trim(), submitterEmail: data.applicant.email.trim(), requestedAmount: totals(data).total, eventDate: data.event.date, amendedAt: now, amendmentSeenAt: null, updatedAt: now, ...(inResubmit ? { resubmittedAt: now } : {}) }).where(eq(cards.id, cardId));
       if (prepared.studentCard) {
         const before = existingCard ? { fileId: existingCard.id, filename: existingCard.filename, size: existingCard.size, mime: existingCard.mime, sha256: existingSha } : null;

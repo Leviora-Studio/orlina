@@ -11,7 +11,7 @@ import { desc, eq, isNull, sql } from "drizzle-orm";
 import { db } from "@/lib/db";
 import { sealCertificates, type SealCertificate, type User } from "@/lib/db/schema";
 import { decryptSecret, encryptSecret } from "@/lib/crypto";
-import { inspectP12 } from "@/lib/cert";
+import { CertError, inspectP12IsolatedWithLeaf } from "@/lib/cert";
 import { signPdf } from "@/lib/sign";
 
 export class SealError extends Error {}
@@ -31,18 +31,9 @@ function certificateDer(cert: forge.pki.Certificate): Buffer {
   return Buffer.from(forge.asn1.toDer(forge.pki.certificateToAsn1(cert)).getBytes(), "binary");
 }
 
-function leafFromP12(p12Der: Buffer, passphrase: string): forge.pki.Certificate {
-  const asn1 = forge.asn1.fromDer(forge.util.createBuffer(p12Der.toString("binary")));
-  const p12 = forge.pkcs12.pkcs12FromAsn1(asn1, false, passphrase);
-  const certs = (p12.getBags({ bagType: forge.pki.oids.certBag })[forge.pki.oids.certBag] ?? []).map((bag) => bag.cert).filter((cert): cert is forge.pki.Certificate => !!cert);
-  const leaf = certs.find((cert) => (cert.getExtension("basicConstraints") as { cA?: boolean } | undefined)?.cA !== true) ?? certs[0];
-  if (!leaf) throw new SealError("Die .p12 enthält kein Zertifikat.");
-  return leaf;
-}
-
 async function store(user: User, input: { p12: Buffer; passphrase: string; source: "generated" | "uploaded" }): Promise<SealCertificate> {
-  const info = inspectP12(input.p12, input.passphrase);
-  const leaf = leafFromP12(input.p12, input.passphrase);
+  // Ein Durchlauf im Worker mit Iterations-, Zeit- und Speichergrenze (nicht auf dem Event-Loop).
+  const { info, leaf } = await inspectP12IsolatedWithLeaf(input.p12, input.passphrase);
   const der = certificateDer(leaf);
   const fingerprint = certificateFingerprint(der);
   if (info.notAfter.getTime() <= Date.now()) throw new SealError("Das Zertifikat ist bereits abgelaufen.");
@@ -105,7 +96,13 @@ export async function uploadSealCertificate(user: User, p12: Buffer, passphrase:
   requireAdmin(user);
   if (!p12.length || p12.length > 1024 * 1024) throw new SealError("Bitte eine .p12-Datei bis 1 MB hochladen.");
   try { return await store(user, { p12, passphrase, source: "uploaded" }); }
-  catch (error) { if (error instanceof SealError) throw error; throw new SealError(error instanceof Error ? error.message : "Zertifikat ungültig."); }
+  catch (error) {
+    if (error instanceof SealError) throw error;
+    if (error instanceof CertError) throw new SealError(error.message);
+    // Datenbank- und Laufzeitfehler nie an den Browser (Query-Text samt verschlüsselten Parametern).
+    console.error("[seal] upload failed:", error instanceof Error ? error.name : "Error");
+    throw new SealError("Das Zertifikat konnte nicht gespeichert werden.");
+  }
 }
 
 /** Markiert ein Zertifikat als kompromittiert und legt es still. */

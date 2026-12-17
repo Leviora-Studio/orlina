@@ -4,6 +4,7 @@
 import { Worker } from "node:worker_threads";
 import forge from "node-forge";
 import { decryptSecret, encryptSecret } from "@/lib/crypto";
+import { sanitizeSingleLine } from "@/lib/text";
 
 export class CertError extends Error {
   constructor(message: string) {
@@ -23,7 +24,8 @@ function cn(
   attrs: forge.pki.CertificateField[] | undefined,
 ): string | null {
   const f = attrs?.find((a) => a.shortName === "CN" || a.name === "commonName");
-  return typeof f?.value === "string" ? f.value : null;
+  // Steuerzeichen (auch NUL, das PostgreSQL ablehnt) gelangen nicht in Anzeige und Datenbank.
+  return typeof f?.value === "string" ? sanitizeSingleLine(f.value).slice(0, 500) || null : null;
 }
 
 /** Leaf-/Unterzeichner-Zertifikat: bevorzugt Nicht-CA, sonst das erste. */
@@ -175,6 +177,17 @@ export async function inspectP12Isolated(
   p12Der: Buffer,
   passphrase: string,
 ): Promise<CertInfo> {
+  return (await inspectP12IsolatedWithLeaf(p12Der, passphrase)).info;
+}
+
+/**
+ * Wie `inspectP12Isolated`, liefert zusätzlich das Unterzeichner-Zertifikat aus demselben
+ * Worker-Durchlauf (kein zweites, unbegrenztes Öffnen auf dem Event-Loop).
+ */
+export async function inspectP12IsolatedWithLeaf(
+  p12Der: Buffer,
+  passphrase: string,
+): Promise<{ info: CertInfo; leaf: forge.pki.Certificate }> {
   if (activeP12Workers >= MAX_PARALLEL_P12_WORKERS) {
     throw new CertError(
       "Gerade werden zu viele Zertifikate geprüft. Bitte kurz warten und erneut versuchen.",
@@ -217,7 +230,7 @@ export async function inspectP12Isolated(
     } catch {
       throw new CertError(CERT_OPEN_ERROR);
     }
-    return certInfoFrom(result.hasKey, certs);
+    return { info: certInfoFrom(result.hasKey, certs), leaf: pickLeaf(certs) };
   } finally {
     if (timer) clearTimeout(timer);
     void worker?.terminate();

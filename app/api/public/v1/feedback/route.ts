@@ -135,9 +135,14 @@ export const POST = withPublicApi500(async function POST(req: Request) {
       issues: [{ field: "feedback", message: "Erwartet wird eine Zeichenkette." }],
     });
   }
-  if (typeof body.areaId !== "number" && typeof body.areaId !== "string") {
-    return publicApiError(400, "Feld 'areaId' muss eine Zahl sein.", {
-      issues: [{ field: "areaId", message: "Erwartet wird eine Zahl." }],
+  if (typeof body.areaId !== "number" || !Number.isInteger(body.areaId)) {
+    return publicApiError(400, "Feld 'areaId' muss eine ganze Zahl sein.", {
+      issues: [{ field: "areaId", message: "Erwartet wird eine ganze Zahl." }],
+    });
+  }
+  if (body.email != null && typeof body.email !== "string") {
+    return publicApiError(400, "Feld 'email' muss eine Zeichenkette sein.", {
+      issues: [{ field: "email", message: "Erwartet wird eine Zeichenkette." }],
     });
   }
 

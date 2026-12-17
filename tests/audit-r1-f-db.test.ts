@@ -47,11 +47,15 @@ test("meeting finance links, configuration and personal transfers respect meetin
     await assert.rejects(linkCardMeeting(writer, card.id, mA.id, await rev()), /bisher verknüpfte Sitzung/);
     await assert.rejects(linkCardMeeting(writer, card.id, null, await rev()), /bisher verknüpfte Sitzung/);
     assert.equal((await financeTopic(mB.id)).state, "scheduled");
-    // Meeting read access is not enough while the finance TOP (or its parent) is confidential.
+    // A confidential finance TOP (own or inherited) stays untouched and unrevealed for a
+    // non-manager with read access: relinking succeeds without withdrawing it (round 3, ORL-SEC-023).
     await db.insert(s.meetingAreaAccess).values({ areaId: areaB.id, userId: writer.id, accessLevel: "read" });
     await db.update(s.meetingTopics).set({ confidential: true }).where(eq(s.meetingTopics.id, topicB.parentId!));
-    await assert.rejects(linkCardMeeting(writer, card.id, mA.id, await rev()), /bisher verknüpfte Sitzung/);
+    await linkCardMeeting(writer, card.id, mA.id, await rev());
     assert.equal((await financeTopic(mB.id)).state, "scheduled");
+    assert.equal((await financeTopic(mA.id)).state, "scheduled");
+    await linkCardMeeting(owner, card.id, mB.id, await rev());
+    assert.equal((await financeTopic(mA.id)).state, "withdrawn");
     await db.update(s.meetingTopics).set({ confidential: false }).where(eq(s.meetingTopics.id, topicB.parentId!));
     await linkCardMeeting(writer, card.id, mA.id, await rev());
     assert.equal((await financeTopic(mB.id)).state, "withdrawn");

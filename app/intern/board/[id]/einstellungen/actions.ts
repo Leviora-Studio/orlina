@@ -805,7 +805,7 @@ export async function testArchiveAction(
   _prev: State,
   _formData: FormData,
 ): Promise<State> {
-  await requireBoardSettingsAccess(boardId);
+  const { user } = await requireBoardSettingsAccess(boardId);
   const [cfg] = await db
     .select()
     .from(boardArchive)
@@ -828,7 +828,9 @@ export async function testArchiveAction(
   const res = await testConnection(
     { url: cfg.ncUrl, username: cfg.ncUsername, password },
     cfg.targetFolder,
+    user.id,
   );
+  if (res.error === "rate-limited" || res.error === "busy") return { error: "Zu viele Verbindungstests. Bitte kurz warten und erneut versuchen." };
   if (res.ok) return { success: "Verbindung OK — Zielordner erreichbar." };
   // Remote responses are not echoed (no probing of foreign servers via this form).
   console.error(`[board-archive] Connection test for board #${boardId} failed`);

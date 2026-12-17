@@ -9,6 +9,18 @@ import { cashbooks, cashbookAccess, cashbookEntries, userGroups, users, type Use
 import { getUserGroupIds } from "@/lib/authz";
 import { isAccountYearArchived, isArchiveReader } from "@/lib/archive-access";
 export type Cashbook = typeof cashbooks.$inferSelect;
+type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+/**
+ * Acting person re-read inside the writing transaction (FOR SHARE): a deactivation or
+ * role change during slow file, PDF or signature work cannot be overtaken by the
+ * session user loaded at the start of the request. Pass the result to requireCashbook.
+ */
+export async function liveCashbookActor(tx: Tx, user: User): Promise<User> {
+    const [live] = await tx.select().from(users).where(eq(users.id, user.id)).for("share");
+    if (!live?.isActive || live.isSystem)
+        throw new Error("Sie haben nicht die nötigen Rechte für dieses Kassenbuch.");
+    return live;
+}
 export async function cashbookPermission(user: User, book: Cashbook): Promise<"manage" | "write" | "read" | "office" | null> {
     if (!user.isActive || book.deletedAt)
         return null;

@@ -230,11 +230,14 @@ export async function getApplicationStatusByToken(
   // Leih-Tracking-Karte: kein Antrag, sondern ein Leihvorgang mit eigenem
   // öffentlichen Weg (/inventar/status/{token}). Wie ein unbekannter Token
   // behandeln — von außen nicht unterscheidbar.
-  if (board?.inventoryBoardId != null) return undefined;
+  // Ein inzwischen gelöschtes Board (Papierkorb) behandelt den Token wie unbekannt.
+  if (!board || board.inventoryBoardId != null) return undefined;
+  // Ausgeblendete Kartenfelder bleiben auch öffentlich verborgen (Nummer, Hinweis, genehmigter Betrag).
+  const visible = await getVisibleFieldKeys(row.boardId);
   // Genehmigter Betrag nur bei sichtbarem Kartenfeld; auf Antragsboards mit Sperrspalten
   // erst nach der Kartensperre (vorher wäre es eine unbestätigte Entscheidung).
   let approvedAmountCents: number | null = null;
-  if (board && row.approvedAmountCents != null && (await getVisibleFieldKeys(row.boardId)).has("approved_amount")) {
+  if (row.approvedAmountCents != null && visible.has("approved_amount")) {
     const hasLockColumns = board.isApplicationBoard && (await db.select({ id: boardStatuses.id }).from(boardStatuses)
       .where(trashAnd(activeRows.boardStatuses, and(eq(boardStatuses.boardId, row.boardId), eq(boardStatuses.isLockColumn, true)))).limit(1)).length > 0;
     if (!hasLockColumns || row.lockedAt != null) approvedAmountCents = row.approvedAmountCents;
@@ -293,14 +296,14 @@ export async function getApplicationStatusByToken(
     approvedAmountCents,
     canResubmit,
     canReceipt,
-    number: row.number,
+    number: visible.has("number") ? row.number : null,
     title: row.title,
     applicant: row.applicant,
     statusName: row.statusName,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
     resubmittedAt: row.resubmittedAt,
-    applicantNote: row.applicantNote,
+    applicantNote: visible.has("applicant_note") ? row.applicantNote : null,
     archived,
     // Exakt die Bedingung der Webansicht: Uploads entfallen erst mit dem Archiv.
     canUploadDocuments: !archived && !row.lockedAt && !row.withdrawnAt,

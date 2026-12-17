@@ -59,7 +59,8 @@ export default async function BoardPage({
     .orderBy(asc(boardStatuses.position));
 
   const priorities = await getPriorities();
-  const accounts = await getAccounts();
+  // Nur Kennung und Name an Client-Komponenten: IBANs und Katalogzuordnungen der Konten bleiben serverseitig.
+  const accounts = (await getAccounts()).map(({ id, name }) => ({ id, name }));
   const priorityLabel = new Map(priorities.map((p) => [p.id, p.label]));
   const accountLabel = new Map(accounts.map((a) => [a.id, a.name]));
   const statusLabel = new Map(statuses.map((s) => [s.id, s.name]));

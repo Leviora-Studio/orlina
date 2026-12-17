@@ -26,7 +26,7 @@ export async function verifyInternalDocumentAction(_previous: State, form: FormD
   };
   if (!looksLikePdf(new Uint8Array(await file.slice(0, 1024).arrayBuffer()))) return { result: { status: "unknown", text: "Nicht bekannt: Diese Datei ist kein PDF aus Orlina." } };
   let result: VerifyResult;
-  try { result = await withVerifySlot(async () => verifyDocument(Buffer.from(await file.arrayBuffer()), access)); }
+  try { result = await withVerifySlot("internal", `user:${user.id}`, async () => verifyDocument(Buffer.from(await file.arrayBuffer()), access)); }
   catch (error) { if (error instanceof VerifyBusyError) return { error: error.message }; throw error; }
   if (result.status === "unknown") return { result: { status: "unknown", text: "Nicht bekannt: Diese Datei stammt nicht aus Orlina oder wurde verändert." } };
   const link = (await access(result.cardId)) ? `/intern/card/${result.cardId}` : undefined;

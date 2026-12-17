@@ -9,6 +9,7 @@ import { db } from "@/lib/db";
 import { accounts, boards, users, financeBoards, financeBoardSources } from "@/lib/db/schema";
 import { requireFinanceManage } from "@/lib/finance";
 import { cashbookPermission, requireCashbook } from "@/lib/cashbook/access";
+import { isAccountYearArchived, isFiscalYearArchived } from "@/lib/archive-access";
 type State = { error?: string; success?: string };
 /** Für Nutzer bestimmte Ablehnung; alle anderen Fehler ergeben eine allgemeine Meldung. */
 class LinkError extends Error {}
@@ -21,11 +22,14 @@ export async function linkFinanceCashbookAction(id: number, _previous: State, da
       if (sources.some(source => !source.accountId)) throw new LinkError("Bitte zuerst für jedes Quell-Antragsboard ein Konto festlegen.");
       const { book, permission } = await requireCashbook(user, bookId);
       if (permission === "office") throw new LinkError("Zum Verknüpfen ist mindestens Lesezugriff erforderlich.");
+      // Kassenbücher archivierter Jahre sind Archivinhalt; eine offene Übersicht gäbe sie sonst an ihre Freigaben weiter.
+      if (await isAccountYearArchived(book.accountId, book.year)) throw new LinkError("Kassenbücher archivierter Haushaltsjahre können nicht verknüpft werden.");
       const [owner] = await db.select().from(users).where(eq(users.id, fb.ownerId));
       if (!owner || !["manage", "read", "write"].includes(await cashbookPermission(owner, book) ?? "")) throw new LinkError("Der Eigentümer der Finanzübersicht benötigt Lesezugriff auf das Kassenbuch.");
       for (const source of sources) {
         const [board] = await db.select().from(boards).where(trashAnd(activeRows.boards, eq(boards.id, source.boardId)));
         if (!board?.isApplicationBoard) throw new LinkError("Bitte ausschließlich Antragsboards als Quellen verwenden.");
+        if (await isFiscalYearArchived(board.fiscalYearId)) throw new LinkError("Antragsboards archivierter Haushaltsjahre können nicht als Quelle verwendet werden.");
       }
     }
     await db.update(financeBoards).set({ cashbookId: bookId }).where(eq(financeBoards.id, id));

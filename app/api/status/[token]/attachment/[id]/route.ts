@@ -7,7 +7,7 @@ import { readFile } from "node:fs/promises";
 import { eq } from "drizzle-orm";
 import { db } from "@/lib/db";
 import { cards, attachments } from "@/lib/db/schema";
-import { absPath, contentDisposition } from "@/lib/attachments";
+import { absPath, fileResponseHeaders } from "@/lib/attachments";
 import { isPublicStatusAttachment, resolveApplicationCardId } from "@/lib/public-status";
 import { verifyStoredApplicationPdf } from "@/lib/application-portal/verify";
 import { parseApiId } from "@/lib/api";
@@ -67,8 +67,8 @@ export async function GET(
 
   return new Response(new Uint8Array(buf), {
     headers: {
-      "Content-Type": row.att.mime,
-      "Content-Disposition": contentDisposition(row.att.filename, "inline"),
+      // Inline nur PDF/PNG/JPEG, alles andere als Download (gemeinsame Regel aller Dateirouten).
+      ...fileResponseHeaders(row.att.mime, row.att.filename),
       "Content-Length": String(buf.length),
       "X-Content-Type-Options": "nosniff",
       // Token-gebundene Datei nie in Browser-/Proxy-Caches ablegen.

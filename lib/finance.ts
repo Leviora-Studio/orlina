@@ -18,8 +18,9 @@ import {
   type User,
 } from "@/lib/db/schema";
 import { requireUser } from "@/lib/auth";
-import { isAccountYearArchived, isArchiveReader } from "@/lib/archive-access";
+import { isAccountYearArchived, isArchiveReader, isFiscalYearArchived } from "@/lib/archive-access";
 import { canAccessBoard, getUserGroupIds } from "@/lib/authz";
+import { isDbId } from "@/lib/db-id";
 
 /**
  * Quell-Boards eines Finanzboards, aufgeteilt danach, ob der **Eigentümer**
@@ -48,8 +49,12 @@ export async function resolveSourceBoards(fb: FinanceBoard): Promise<{
 
   const accessible: { id: number; name: string; expiredStatusId: number | null }[] = [];
   const inaccessible: { id: number; name: string }[] = [];
+  // Archivierte Antragsboards fließen nur in ebenfalls archivierte Übersichten ein: Sonst sähen
+  // Freigaben einer offenen Übersicht Archivinhalte ohne Archiv-Freigabe.
+  const financeArchived = await isAccountYearArchived(fb.accountId, fb.year);
   for (const r of rows) {
-    if (ownerUser && (await canAccessBoard(asResourceViewer(ownerUser), r.board))) {
+    const archivedSource = !financeArchived && (await isFiscalYearArchived(r.board.fiscalYearId));
+    if (ownerUser && !archivedSource && (await canAccessBoard(asResourceViewer(ownerUser), r.board))) {
       accessible.push({ id: r.board.id, name: r.board.name, expiredStatusId: r.expiredStatusId });
     } else {
       inaccessible.push({ id: r.board.id, name: r.board.name });
@@ -61,7 +66,7 @@ export async function resolveSourceBoards(fb: FinanceBoard): Promise<{
 export async function getFinanceBoardById(
   id: number,
 ): Promise<FinanceBoard | undefined> {
-  if (!Number.isInteger(id)) return undefined; // NaN/ungültige ID → 404
+  if (!isDbId(id)) return undefined; // NaN/ungültige oder außerhalb von int4 liegende ID → 404
   const [row] = await db
     .select()
     .from(financeBoards)

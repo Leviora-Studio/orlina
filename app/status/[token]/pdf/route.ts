@@ -7,6 +7,7 @@ import { getReceiptBranding } from "@/lib/receipt-branding";
 import { eq } from "drizzle-orm";
 import { db } from "@/lib/db";
 import { cards } from "@/lib/db/schema";
+import { getVisibleFieldKeys } from "@/lib/board-fields";
 import { publicBaseUrl } from "@/lib/public-api";
 import { buildConfirmationPdf } from "@/lib/pdf";
 import { resolveApplicationCardId } from "@/lib/public-status";
@@ -50,6 +51,8 @@ export async function GET(
   }
 
   const card = antrag;
+  // Ausgeblendete Antragsnummer bleibt auch in der öffentlichen Bestätigung verborgen.
+  const showNumber = (await getVisibleFieldKeys(card.boardId)).has("number");
   return publicPdfResponse(async () => {
   const pdf = await buildConfirmationPdf({
     title: card.title,
@@ -57,7 +60,7 @@ export async function GET(
     eingang: card.createdAt,
     branding: await getReceiptBranding(card.locationId==null?undefined:{kind:"location",id:card.locationId}),
     statusLink: `${publicBaseUrl()}/status/${token}`,
-    number: card.number,
+    number: showNumber ? card.number : null,
   });
 
   return new Response(new Uint8Array(pdf), {

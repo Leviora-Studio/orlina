@@ -20,6 +20,7 @@ import { canAccessBoard, getBoardById } from "@/lib/authz";
 import { normalizeOrderIds } from "@/lib/board-order";
 import { canEditFinanceBoard, getAccessibleFinanceBoards, getFinanceBoardById, requireFinanceManage, requireFinanceWrite, resolveSourceBoards } from "@/lib/finance";
 import { isDbId } from "@/lib/db-id";
+import { isFiscalYearArchived } from "@/lib/archive-access";
 import { parseEuroToCents } from "@/lib/money";
 import { canCarryYearEndReserve, davonSum, davonSumWithinLimit, parseYearEndReserveInput } from "@/lib/finance-plan";
 
@@ -190,6 +191,8 @@ export async function addFinanceSourceAction(
   if (!boardId) return;
   const board = await getBoardById(boardId);
   if (!board || !(await canAccessBoard(user, board))) return; // nur eigene Boards
+  // Archivierte Antragsboards sind Archivinhalt und keine Quelle offener Übersichten.
+  if (await isFiscalYearArchived(board.fiscalYearId)) throw new Error("Antragsboards archivierter Haushaltsjahre können nicht als Quelle verwendet werden.");
   const accountId = Number(formData.get("accountId")) || null;
   if (fb.cashbookId && (!board.isApplicationBoard || !accountId)) throw new Error("Bitte ein Antragsboard und ein zugehöriges Konto auswählen.");
   if (accountId && !(await db.select({id:accounts.id}).from(accounts).where(trashAnd(activeRows.accounts, eq(accounts.id,accountId)))).length) throw new Error("Das Konto ist nicht verfügbar.");

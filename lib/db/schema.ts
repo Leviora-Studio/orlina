@@ -468,6 +468,8 @@ export const cards = pgTable(
     }),
     archiveLastError: text("archive_last_error"),
   },
+  // Ein zurückgezogener Antrag wird nie gesperrt (Migration 0140).
+  (t) => ({ lockedNotWithdrawn: check("cards_locked_not_withdrawn", sql`${t.lockedAt} is null or ${t.withdrawnAt} is null`) }),
 );
 
 // ---------------------------------------------------------------------------
@@ -1919,7 +1921,7 @@ export const applicationVersions = pgTable("application_versions", {
   pdfLength: integer("pdf_length"),
   pdfState: text("pdf_state").$type<"pending" | "ready" | "failed">().notNull().default("pending"),
   sealCertificateId: integer("seal_certificate_id").references(() => sealCertificates.id, { onDelete: "set null" }),
-}, (t) => ({ versionUnique: unique("application_versions_card_id_version_key").on(t.cardId, t.version) }));
+}, (t) => ({ versionUnique: unique("application_versions_card_id_version_key").on(t.cardId, t.version), pdfLength: index("application_versions_pdf_length").on(t.pdfLength) }));
 
 export type ApplicationOffer = { url: string; priceCents: number };
 export const applicationItems = pgTable("application_items", {
@@ -1967,7 +1969,7 @@ export const decisionHashes = pgTable("decision_hashes", {
   sha256: text("sha256").notNull(),
   length: integer("length").notNull(),
   recordedAt: timestamp("recorded_at", { withTimezone: true }).notNull().defaultNow(),
-});
+}, (t) => ({ length: index("decision_hashes_length").on(t.length), attachment: index("decision_hashes_attachment").on(t.attachmentId, t.id) }));
 
 export type ApplicationVersion = typeof applicationVersions.$inferSelect;
 export type ApplicationItem = typeof applicationItems.$inferSelect;

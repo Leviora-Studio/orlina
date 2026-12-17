@@ -224,6 +224,9 @@ export async function savePdfEditsAction(
         .values({
           cardId: card.id,
           kind: "other",
+          // Zweck übernehmen: Eine Kopie einer intern erzeugten Anweisung bleibt intern
+          // (isPublicStatusAttachment), eine Quittungskopie bleibt eine Quittung.
+          uploadPurpose: att.uploadPurpose ?? null,
           filename: newName,
           folderId: current.folderId,
           path: saved.relPath,

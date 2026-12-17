@@ -355,7 +355,7 @@ Die **öffentliche** API für native Apps ist getrennt dokumentiert unter \`/api
         operationId: "listBoardCards",
         summary: "Karten eines Boards auflisten",
         description:
-          "Karten des Boards, sortiert nach Spalten- und Kartenposition. Am Board **deaktivierte** Felder werden nicht ausgeliefert — die API zeigt nie mehr als die Weboberfläche.\n\n**Berechtigung:** Board-Zugriff.",
+          "Karten des Boards, sortiert nach Spalten- und Kartenposition. Immer paginiert (`limit` Standard 50, höchstens 100). Am Board **deaktivierte** Felder werden nicht ausgeliefert — die API zeigt nie mehr als die Weboberfläche.\n\n**Berechtigung:** Board-Zugriff.",
         parameters: [
           {
             name: "id",
@@ -445,7 +445,7 @@ Die **öffentliche** API für native Apps ist getrennt dokumentiert unter \`/api
         operationId: "listMyCards",
         summary: "Mir zugewiesene Karten auflisten",
         description:
-          "Alle dem Token-Nutzer **zugewiesenen** Karten board-übergreifend, inklusive `boardName` und `statusName`. Beschränkt auf die zugänglichen (und vom Token erlaubten) Boards; deaktivierte Felder werden je Board ausgeblendet.\n\n**Berechtigung:** jeder gültige Token; die Ergebnismenge folgt den Board-Zugriffen des Nutzers.",
+          "Alle dem Token-Nutzer **zugewiesenen** Karten board-übergreifend, inklusive `boardName` und `statusName`. Immer paginiert (`limit` Standard 50, höchstens 100). Beschränkt auf die zugänglichen (und vom Token erlaubten) Boards; deaktivierte Felder werden je Board ausgeblendet.\n\n**Berechtigung:** jeder gültige Token; die Ergebnismenge folgt den Board-Zugriffen des Nutzers.",
         parameters: cardSearchParameters,
         responses: {
           200: {
@@ -761,7 +761,7 @@ Der Token gilt nur im Rahmen der Rechte seines Nutzers. Die Anmeldung an dieser 
           visibleFields: {
             type: "array",
             description:
-              "Am Board aktivierte Kartenfelder. Nicht enthaltene Felder werden weder gelesen noch geschrieben.",
+              "Am Board aktivierte Kartenfelder (bei eingerichtetem Quittungsbereich auch `receipts`). Nicht enthaltene Felder werden weder gelesen noch geschrieben.",
             items: { type: "string", enum: FIELD_KEYS },
           },
         },
@@ -862,7 +862,7 @@ Der Token gilt nur im Rahmen der Rechte seines Nutzers. Die Anmeldung an dieser 
       },
       CardList: {
         type: "object",
-        required: ["cards"],
+        required: ["cards", "pagination"],
         properties: {
           cards: { type: "array", items: { $ref: "#/components/schemas/Card" } },
           pagination: paginationSchema,

@@ -352,8 +352,8 @@ ungültige Suchparameter ergeben 400; ein unerlaubter expliziter Boardfilter 404
 
 **Pagination:** `limit=1..100` (Standard 50), `offset=0..1000000` (Standard 0).
 Antworten ergänzen `pagination: { limit, offset, hasMore }`. Bei `hasMore=true`
-`offset` um `limit` erhöhen. Die alten Board-/Meine-Kartenlisten bleiben ohne
-`limit`/`offset` ungekappt, um vorhandene Integrationen nicht still zu verkürzen.
+`offset` um `limit` erhöhen. Das gilt auch für die Board- und Meine-Kartenlisten:
+Ohne `limit`/`offset` liefern sie die ersten 50 Karten samt `pagination`.
 Der neue `/cards`-Endpunkt und die neuen Kommentar-/Datei-/Verlaufs-/Nutzerlisten
 sind standardmäßig paginiert. Sortierungen haben einen stabilen ID-Tiebreaker;
 Offset-Seiten bilden keinen gemeinsamen Snapshot über parallele Änderungen.
@@ -478,7 +478,7 @@ normalen Schreibrechte änderbar; solange er zurückgezogen ist, wird er nicht i
 eine andere Sitzung übernommen. Private Erledigung erweitert keine
 Sitzungs-/Boardrechte und ist keine neue Bearer-/MCP-Funktion.
 
-Das Board-Metadatenfeld `visibleFields` kann auch `submitter_email` enthalten.
+Das Board-Metadatenfeld `visibleFields` kann auch `submitter_email` enthalten, bei eingerichtetem Quittungsbereich außerdem `receipts`.
 Die Kontaktadresse bleibt ein internes UI-Feld und wird über REST/MCP weder
 ausgegeben noch als Karten-Schreibfeld akzeptiert.
 

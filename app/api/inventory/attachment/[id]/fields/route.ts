@@ -13,6 +13,7 @@ import { getInventoryAttachmentById } from "@/lib/inventory-attachments";
 import { absPath } from "@/lib/attachments";
 import { readPdfFields } from "@/lib/pdf-edit";
 import { parseApiId } from "@/lib/api";
+import { rateLimit } from "@/lib/rate-limit";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -29,14 +30,19 @@ export async function GET(
 
   const attId = parseApiId((await params).id);
   if (attId == null) return new Response("Not found", { status: 404, headers });
+  // Liest und parst bis zu 25 MB: je Person begrenzt.
+  if (!rateLimit(`pdf-fields:${user.id}`, 60, 60_000)) {
+    return new Response("Zu viele Anfragen. Bitte kurz warten.", { status: 429, headers: { ...headers, "Retry-After": "60" } });
+  }
   const att = await getInventoryAttachmentById(attId);
   if (!att) return new Response("Not found", { status: 404, headers });
 
   const item = await getInventoryItemById(att.itemId);
   if (!item) return new Response("Not found", { status: 404, headers });
   const board = await getInventoryBoardById(item.boardId);
+  // Fehlende und fremde Anhänge sind nicht unterscheidbar (keine ID-Aufzählung).
   if (!board || !(await canAccessInventoryBoard(user, board))) {
-    return new Response("Forbidden", { status: 403, headers });
+    return new Response("Not found", { status: 404, headers });
   }
 
   if (att.mime !== "application/pdf") {

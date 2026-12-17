@@ -349,7 +349,8 @@ export async function callMcpTool(
       };
     form.set(
       "file",
-      new File([new Uint8Array(bytes)], String(a.filename), {
+      // Buffer ist bereits ein Uint8Array: keine weitere Kopie der Datei im Speicher.
+      new File([bytes], String(a.filename), {
         type: String(a.mime),
       }),
     );

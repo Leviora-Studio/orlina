@@ -57,7 +57,8 @@ export default async function FinanceSettingsPage({
   const fbId = Number(id);
   const { user, fb } = await requireFinanceManage(fbId);
 
-  const accounts = await getAccounts();
+  // Nur Kennung und Name an Client-Komponenten (keine IBANs).
+  const accounts = (await getAccounts()).map(({ id, name }) => ({ id, name }));
   const sourceAccounts = await db.select().from(financeBoardSources).where(eq(financeBoardSources.financeBoardId,fbId));
   // Betroffene Konten (n:m) dieses Finanzboards.
   const selectedAccounts = await db

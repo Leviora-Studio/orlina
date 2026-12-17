@@ -166,7 +166,9 @@ export async function commentsApi(
   if (parsed && !parsed.success)
     return apiError(400, "Kommentar muss 1 bis 5000 Zeichen enthalten.");
   try { return await db.transaction(async tx => {
-    await requireMutableCard(tx, r.card.id);
+    const locked = await requireMutableCard(tx, r.card.id);
+    // Rechte und Token-Board gelten für das geprüfte Board, nicht für ein Ziel eines Jahresübertrags.
+    if (locked.boardId !== r.board.id) return apiError(409, "Die Karte wurde zwischenzeitlich verschoben. Bitte neu laden.");
     if (req.method === "POST" && parsed?.success) {
       const [comment] = await tx
         .insert(cardComments)
@@ -264,6 +266,8 @@ export async function storeApiAttachment(
   file: File,
   purpose?: "receipt",
   source: "api" | "mcp" = "api",
+  /** Board, für das Rechte und Felder geprüft wurden; eine inzwischen verschobene Karte wird abgewiesen. */
+  expectedBoardId?: number,
 ) {
   // Feldsichtbarkeit vor der Kartensperre lesen: Quittungsnamen tragen nur eine sichtbare Antragsnummer.
   const [owner] = purpose === "receipt" ? await db.select({ boardId: cards.boardId }).from(cards).where(eq(cards.id, cardId)) : [];
@@ -281,6 +285,7 @@ export async function storeApiAttachment(
         .where(trashAnd(activeRows.cards, eq(cards.id, cardId)))
         .for("update");
       if (!card) throw new Error("Card removed");
+      if (expectedBoardId != null && card.boardId !== expectedBoardId) throw new Error("Card moved");
       if (card.lockedAt && purpose !== "receipt") throw new CardFrozenError();
       if (purpose === "receipt" && kind !== "other") throw new Error("Receipt requires other slot");
       // Portal-Karten: Den Finanzantrag-Slot belegt nur das erzeugte Antrags-PDF (auch während es noch entsteht).
@@ -430,7 +435,7 @@ export async function attachmentsApi(
       return NextResponse.json(
         {
           attachment: attachmentMetadata(
-            await storeApiAttachment(r.card.id, r.ctx.user.id, kind.data, file, purpose === "receipt" ? "receipt" : undefined, internalApiContext(req) ? "mcp" : "api"),
+            await storeApiAttachment(r.card.id, r.ctx.user.id, kind.data, file, purpose === "receipt" ? "receipt" : undefined, internalApiContext(req) ? "mcp" : "api", r.board.id),
           ),
         },
         { status: 201 },

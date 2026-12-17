@@ -17,6 +17,8 @@ test("budget plans require live write access, reject stale revisions, preserve a
   const [owner, reader, writer, outsider] = await db.insert(s.users).values(["owner", "reader", "writer", "outsider"].map(role => ({ username: `budget-plan-${role}-${randomUUID()}` }))).returning();
   const [board] = await db.insert(s.boards).values({ name: "Planning", ownerId: owner.id, isApplicationBoard: true, legacyFinanceFields:true }).returning();
   const [status] = await db.insert(s.boardStatuses).values({ boardId: board.id, name: "Incoming" }).returning();
+  // The card account is the planning default only while the field "Konto" is visible (ORL-SEC-009).
+  await db.insert(s.boardCardFields).values({ boardId: board.id, fieldKey: "account", visible: true });
   const [account] = await db.insert(s.accounts).values({ name: `Original-${randomUUID()}` }).returning();
   const financeId = await budgetTitleFixture(owner.id,["1200","1300"],[account.id]);
   const [card] = await db.insert(s.cards).values({ boardId: board.id, statusId: status.id, title: "Motion", applicant: "Original", token: randomUUID(), budgetTitle: "Legacy", accountId: account.id, requestedAmount: 12345, approvedAmount: 10000, actualAmount: 0 }).returning();

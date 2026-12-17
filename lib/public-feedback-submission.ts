@@ -17,6 +17,7 @@ import {
   feedbackSubmissions,
 } from "@/lib/db/schema";
 import { dbErrorWithoutParams } from "@/lib/db-errors";
+import { getVisibleFieldKeys } from "@/lib/board-fields";
 import { assignCardNumberTx } from "@/lib/numbering";
 import { generateToken, isTokenConflict } from "@/lib/token";
 import {
@@ -364,6 +365,7 @@ export async function getFeedbackByToken(
     const [row] = await db
       .select({
         cardId: cards.id,
+        boardId: cards.boardId,
         token: cards.token,
         statusName: boardStatuses.name,
         createdAt: cards.createdAt,
@@ -381,7 +383,11 @@ export async function getFeedbackByToken(
       .leftJoin(boardStatuses, trashAnd(activeRows.boardStatuses, eq(boardStatuses.id, sql`${cards.publicStatusId}`)))
       .where(eq(cards.token, token))
       .limit(1);
-    return row?.token ? { ...row, token: row.token } : undefined;
+    if (!row?.token) return undefined;
+    // Ausgeblendete Kartenfelder (Nummer, Hinweis) bleiben auch öffentlich verborgen.
+    const visible = await getVisibleFieldKeys(row.boardId);
+    const { boardId: _boardId, ...view } = row;
+    return { ...view, token: row.token, number: visible.has("number") ? row.number : null, applicantNote: visible.has("applicant_note") ? row.applicantNote : null };
   } catch (e) {
     // Token ist Query-Parameter → nie im Fehlertext weiterreichen (Logs).
     throw dbErrorWithoutParams(e, "feedback-status-loader");

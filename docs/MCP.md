@@ -131,7 +131,11 @@ origin. The existing OIDC callback stays `/api/auth/callback`; the upstream logi
 provider does not need to register each AI application.
 
 Allow at least 36 MiB JSON request bodies at the reverse proxy for the maximum
-Base64 file upload; Orlina additionally bounds the body while reading. Normal REST
+Base64 file upload; Orlina additionally bounds the body while reading. Messages
+of read-only grants, and write messages with a `Content-Length` of at most 1 MiB,
+are limited to 1 MiB. Larger write messages (file uploads) need one of two
+server-wide slots, at most one per grant; without a free slot the server answers
+`503` with `Retry-After: 30` before reading the body. Normal REST
 multipart uploads require 25 MiB plus envelope overhead. Configure suitable proxy
 timeouts for existing archive-triggered operations. Avoid logging authorization
 headers, form bodies, authorization codes, download tickets or complete OAuth callback query strings.

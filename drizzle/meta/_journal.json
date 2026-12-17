@@ -981,6 +981,13 @@
       "when": 1797174000000,
       "tag": "0139_cashbook_year_binding",
       "breakpoints": true
+    },
+    {
+      "idx": 140,
+      "version": "7",
+      "when": 1797260400000,
+      "tag": "0140_security_round3",
+      "breakpoints": true
     }
   ]
 }

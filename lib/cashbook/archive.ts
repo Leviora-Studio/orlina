@@ -68,7 +68,8 @@ export async function testCashbookArchive(user: User, bookId: number) {
  await requireArchiveOwner(user, bookId);
  const [config]=await db.select().from(cashbookArchive).where(eq(cashbookArchive.cashbookId,bookId));
  if (!config?.ncUrl||!config.ncUsername||!config.ncPasswordEnc||!config.targetFolder) throw new Error("Bitte die vollständige Verbindung zuerst speichern.");
- const result=await testConnection({url:config.ncUrl,username:config.ncUsername,password:decryptSecret(config.ncPasswordEnc)},config.targetFolder);
+ const result=await testConnection({url:config.ncUrl,username:config.ncUsername,password:decryptSecret(config.ncPasswordEnc)},config.targetFolder,user.id);
+ if (result.error==="rate-limited"||result.error==="busy") throw new Error("Zu viele Verbindungstests. Bitte kurz warten und erneut versuchen.");
  if (!result.ok) throw new Error("Verbindung fehlgeschlagen. Bitte URL, Zugangsdaten und Stammordner prüfen.");
 }
 export function cashbookArchiveFolder(bookingNumber:string, number:string) { return sanitizeSegment(`${bookingNumber} ${number}`); }

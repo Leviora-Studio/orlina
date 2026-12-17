@@ -42,8 +42,9 @@ export async function GET(
   if (!card) return new Response("Not found", { status: 404 });
 
   const board = await getBoardById(card.boardId);
+  // Fehlende, gelöschte und fremde Anhänge sind nicht unterscheidbar (keine ID-Aufzählung).
   if (!board || !(await canAccessBoard(user, board))) {
-    return new Response("Forbidden", { status: 403 });
+    return new Response("Not found", { status: 404 });
   }
   const visible = await getVisibleFieldKeys(board.id);
   if (!isCardAttachmentVisible(att, visible)) {

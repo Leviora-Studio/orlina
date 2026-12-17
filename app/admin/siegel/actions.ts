@@ -21,6 +21,8 @@ export async function uploadSealAction(_previous: State, form: FormData): Promis
   const user = await requireAdmin();
   const file = form.get("file");
   if (!(file instanceof File) || !file.size) return { error: "Bitte eine .p12-Datei auswählen." };
+  // Größe vor dem Einlesen prüfen: keine 150-MB-Puffer für eine höchstens 1 MB große Datei.
+  if (file.size > 1024 * 1024) return { error: "Bitte eine .p12-Datei bis 1 MB hochladen." };
   if (String(form.get("confirmation") ?? "").trim() !== "ERSETZEN") return { error: "Bitte zur Bestätigung ERSETZEN eingeben." };
   try { await uploadSealCertificate(user, Buffer.from(await file.arrayBuffer()), String(form.get("passphrase") ?? "")); return done("Siegelzertifikat hochgeladen und aktiviert."); }
   catch (error) { return fail(error); }

@@ -10,6 +10,7 @@ import { eq, inArray } from "drizzle-orm";
 import { db } from "@/lib/db";
 import { boards, cards, accounts, cardBudgetPlans, cardBudgetPlanCorrections, cardActivity, type User } from "@/lib/db/schema";
 import { canEditBoard } from "@/lib/authz";
+import { getVisibleFieldKeys } from "@/lib/board-fields";
 import { BudgetPlanError, parseBudgetPlan, type BudgetPlanAllocation } from "./card-budget-plan";
 import { CardFrozenError } from "./card-freeze";
 import { sanitizeMultiLine } from "./text";
@@ -54,7 +55,9 @@ export async function writeBudgetPlan(user: User, cardId: number, revision: numb
     if (options.correction && (!card.lockedAt || options.correction.confirmation !== "BESTÄTIGEN" || !reason || reason.length>4000)) throw new BudgetPlanError("Korrektureinträge erfordern eine gesperrte Karte, eine Begründung und die Eingabe BESTÄTIGEN.");
     const [current] = await tx.select().from(cardBudgetPlans).where(trashAnd(activeRows.cardBudgetPlans, eq(cardBudgetPlans.cardId, cardId)));
     if ((current?.revision ?? 0) !== revision) throw new BudgetPlanError("Die Einplanung wurde zwischenzeitlich geändert. Bitte neu laden; dein Entwurf bleibt erhalten.");
-    const defaultAccountId = board.defaultAccountId ?? (board.legacyFinanceFields ? card.accountId : null);
+    // Das Kartenkonto dient nur als Vorgabe, wenn das Feld „Konto“ am Board sichtbar ist (sonst verriete
+    // die Antwort bzw. der Verlauf den ausgeblendeten Wert).
+    const defaultAccountId = board.defaultAccountId ?? (board.legacyFinanceFields && (await getVisibleFieldKeys(board.id)).has("account") ? card.accountId : null);
     const before = current?.allocations ?? [];
     // Portal-Anträge: Positionszeilen beziehen sich auf die aktuelle Fassung, ihr Betrag folgt der Position.
     const version = await currentVersion(cardId, tx);

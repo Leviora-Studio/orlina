@@ -57,7 +57,8 @@ const nextConfig = {
         headers: [
           // Clickjacking-Schutz (interne Seiten mit sensiblen Daten).
           { key: "X-Frame-Options", value: "DENY" },
-          { key: "Content-Security-Policy", value: "frame-ancestors 'none'" },
+          // Keine Plugins außer eigenen PDF-Vorschauen und keine fremde <base>-URL.
+          { key: "Content-Security-Policy", value: "frame-ancestors 'none'; object-src 'self'; base-uri 'self'" },
           // Kein MIME-Sniffing (greift auch für ausgelieferte Anhänge).
           { key: "X-Content-Type-Options", value: "nosniff" },
           { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },

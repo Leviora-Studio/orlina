@@ -7,8 +7,8 @@ import { getCurrentUser } from "@/lib/auth";
 import { requireCashbookEntry } from "@/lib/cashbook/access";
 import { absPath, contentDisposition } from "@/lib/attachments";
 import { ZIP_MAX_TOTAL_BYTES } from "@/lib/constants";
-import { allowReport, REPORT_RATE_LIMIT_MESSAGE } from "@/lib/reports/limits";
-import { zip } from "@/lib/zip";
+import { allowReport, downloadZipSlots, REPORT_RATE_LIMIT_MESSAGE, ZIP_BUSY_MESSAGE } from "@/lib/reports/limits";
+import { zipAsync } from "@/lib/zip";
 
 const headers = { "Cache-Control": "private, no-store", "Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff" };
 
@@ -32,6 +32,8 @@ export async function GET(_request: Request, { params }: { params: Promise<{ id:
   } catch {
     return new Response("Download nicht verfügbar oder kein Zugriff.", { status: 403, headers });
   }
+  const release = downloadZipSlots.tryAcquire(`user:${user.id}`);
+  if (!release) return new Response(ZIP_BUSY_MESSAGE, { status: 503, headers: { ...headers, "Retry-After": "30" } });
   try {
     const entry = await entryWithDocuments(originalEntry);
     // Alles wird im Speicher gepackt: Gesamtgröße vor dem Lesen deckeln (RAM-/Zip64-Schutz).
@@ -45,8 +47,10 @@ export async function GET(_request: Request, { params }: { params: Promise<{ id:
       files.push({ name: uniqueName(`${file.sourceAttachmentId ? `source-${file.sourceAttachmentId}` : file.id.slice(0, 8)}_${file.filename.replace(/[\\/]/g, "_")}`, used), data });
     }
     const filename = `${(entry.bookingNumber ?? `Vorgang-${entry.id}`).replace(/[\\/\r\n]/g, "_")}.zip`;
-    return new Response(new Uint8Array(zip(files)), { headers: { ...headers, "Content-Type": "application/zip", "Content-Disposition": contentDisposition(filename) } });
+    return new Response(new Uint8Array(await zipAsync(files)), { headers: { ...headers, "Content-Type": "application/zip", "Content-Disposition": contentDisposition(filename) } });
   } catch {
     return new Response("Download nicht verfügbar.", { status: 404, headers });
+  } finally {
+    release();
   }
 }

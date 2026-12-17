@@ -38,9 +38,11 @@ test("ORL-006: XML parts are validated regardless of extension or part-name case
   // No content type at all, but parseable as XML.
   const undeclared = edit(files => [...files, { name: "word/media/part.dat", data: Buffer.from("\uFEFF  " + header) }]);
   assert.throws(() => inspectWordTemplate(undeclared), unsafe);
-  // Binary media stay accepted.
-  const image = edit(files => [...files, { name: "word/media/image1.png", data: Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]) }]);
+  // Declared binary media stay accepted; undeclared binary parts fail closed (round 3, ORL-SEC-002).
+  const png = { name: "word/media/image1.png", data: Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]) };
+  const image = edit(files => replaceIn([...files, png], "[Content_Types].xml", "</Types>", '<Default Extension="png" ContentType="image/png"/></Types>'));
   assert.doesNotThrow(() => inspectWordTemplate(image));
+  assert.throws(() => inspectWordTemplate(edit(files => [...files, png])));
 });
 
 test("ORL-006: only passive Word fields are allowed, including keywords built from nested fields", () => {

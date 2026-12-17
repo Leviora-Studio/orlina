@@ -224,10 +224,12 @@ export type LockGate = { blocking: string[]; unsigned: boolean };
  * `checkSignature: false` liest keine Datei (für die erneute Prüfung unter Sperren; der
  * Aufrufer stellt sicher, dass es derselbe, bereits außerhalb geprüfte Bescheid ist).
  */
-export async function portalLockGate(card: Pick<Card, "id" | "applicationDecision" | "decisionDataHash" | "applicantNote">, reader: Reader = db, options: { checkSignature?: boolean } = {}): Promise<LockGate | null> {
+export async function portalLockGate(card: Pick<Card, "id" | "applicationDecision" | "decisionDataHash" | "applicantNote" | "withdrawnAt">, reader: Reader = db, options: { checkSignature?: boolean } = {}): Promise<LockGate | null> {
   const version = await currentVersion(card.id, reader);
   if (!version) return null;
   const blocking: string[] = [];
+  // Ein zurückgezogener Antrag wird nicht mehr entschieden: kein Bescheid, keine Auszahlung.
+  if (card.withdrawnAt) blocking.push("Der Antrag wurde zurückgezogen und kann nicht mehr gesperrt werden. Bitte in die Spalte „Zurückgezogen“ verschieben.");
   if (version.pdfState !== "ready") blocking.push("Das Antrags-PDF wird noch erzeugt. Bitte kurz warten.");
   const decision = await decisionAttachment(card.id, reader);
   if (!decision) blocking.push("Bitte zuerst den Antragsbescheid erzeugen (Antrag annehmen oder ablehnen).");

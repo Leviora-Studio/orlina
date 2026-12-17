@@ -9,5 +9,5 @@ export const runtime = "nodejs";
 export async function GET(req: Request) {
   const ctx = await authApi(req);
   if (ctx instanceof NextResponse) return ctx;
-  return queryApiCards(req, ctx, { paginated: true });
+  return queryApiCards(req, ctx);
 }

@@ -10,23 +10,28 @@ import { db } from "@/lib/db";
 import { applicationVersions, attachments, cards, decisionHashes, sealCertificates } from "@/lib/db/schema";
 import { activeRows } from "@/lib/trash-visibility";
 import { uploadContentError } from "@/lib/attachments";
+import { createSlotLimiter } from "@/lib/concurrency";
 
 export const MAX_VERIFY_BYTES = 25 * 1024 * 1024;
 
 /**
- * Gleichzeitige Prüfungen (öffentlich und intern zusammen): Jede hält bis zu 25 MB und die
- * Prüfsummenlisten im Speicher. Ist kein Platz frei, wird sofort abgewiesen statt gewartet.
+ * Gleichzeitige Prüfungen: Jede hält bis zu 25 MB und die Prüfsummenlisten im Speicher.
+ * Öffentliche und interne Prüfungen haben getrennte Plätze, damit anonyme Uploads die
+ * interne Prüfung nicht aussperren; intern höchstens eine je Person. Ist kein Platz
+ * frei, wird sofort abgewiesen statt gewartet.
  */
-const MAX_PARALLEL_VERIFY = 2;
-let activeVerifications = 0;
+const verifySlots = {
+  public: createSlotLimiter({ global: 1 }),
+  internal: createSlotLimiter({ global: 2, perKey: 1 }),
+};
 export class VerifyBusyError extends Error {
   constructor() { super("Die Prüfung ist gerade ausgelastet. Bitte versuche es in einer Minute erneut."); }
 }
 /** Reserviert einen Prüfplatz, bevor die Datei vollständig gelesen wird. */
-export async function withVerifySlot<T>(fn: () => Promise<T>): Promise<T> {
-  if (activeVerifications >= MAX_PARALLEL_VERIFY) throw new VerifyBusyError();
-  activeVerifications++;
-  try { return await fn(); } finally { activeVerifications--; }
+export async function withVerifySlot<T>(scope: "public" | "internal", key: string | null, fn: () => Promise<T>): Promise<T> {
+  const release = verifySlots[scope].tryAcquire(key ?? undefined);
+  if (!release) throw new VerifyBusyError();
+  try { return await fn(); } finally { release(); }
 }
 
 /** Nur PDFs werden geprüft: Dateien ohne PDF-Kopf in den ersten Bytes sind nie bekannt. */

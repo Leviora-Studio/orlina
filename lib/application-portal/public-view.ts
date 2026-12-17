@@ -35,7 +35,10 @@ export async function portalPublicView(statusToken: string) {
   // Eingeplanter Haushaltstitel je Position (Nummer und Bezeichnung, kein Konto): nicht vertraulich,
   // damit Antragstellende Käufe verschiedener Titel auf getrennten Quittungen abrechnen.
   const titles = await itemPlanTitles(card.id);
-  const publicItems = items.map((item) => ({ id: item.id, annex: item.annex, label: item.label, productName: item.productName, requestedCents: item.requestedCents, approvedCents: locked ? item.approvedCents : null, budgetTitle: titles.get(item.id)?.label ?? null }));
+  // Genehmigte Beträge nur nach der Sperre und nur bei einer Annahme: Bei einer Ablehnung bleiben
+  // intern vorläufig eingetragene Beträge auch in den übertragenen Seitendaten verborgen.
+  const showApproved = locked && card.applicationDecision === "approved";
+  const publicItems = items.map((item) => ({ id: item.id, annex: item.annex, label: item.label, productName: item.productName, requestedCents: item.requestedCents, approvedCents: showApproved ? item.approvedCents : null, budgetTitle: titles.get(item.id)?.label ?? null }));
   return {
     locked,
     version: version.version,
@@ -47,7 +50,7 @@ export async function portalPublicView(statusToken: string) {
     locationName: payload.locationName,
     payee: payload.payee ? { holder: payload.payee.holder, iban: maskIban(payload.payee.iban), bank: payload.payee.bank, reason: payload.payee.reason } : null,
     items: publicItems,
-    totals: locked ? itemTotals(items) : itemTotals(items.map((item) => ({ ...item, approvedCents: null }))),
+    totals: showApproved ? itemTotals(items) : itemTotals(items.map((item) => ({ ...item, approvedCents: null }))),
     versions: versions.map((row) => ({ version: row.version, submittedAt: row.submittedAt, current: row.supersededAt == null, pdf: pdfs.find((pdf) => pdf.id === row.pdfAttachmentId) ?? null })),
     decision: decision ? { ...decision, kind: card.applicationDecision } : null,
     withdrawn: card.withdrawnAt ? { at: card.withdrawnAt, reason: card.withdrawalReason } : null,

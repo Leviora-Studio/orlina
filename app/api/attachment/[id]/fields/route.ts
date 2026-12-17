@@ -15,6 +15,8 @@ import { readPdfFields } from "@/lib/pdf-edit";
 import { getVisibleFieldKeys } from "@/lib/board-fields";
 import { isCardAttachmentVisible } from "@/lib/card-attachment-visibility";
 import { parseApiId } from "@/lib/api";
+import { rateLimit } from "@/lib/rate-limit";
+import { verifyStoredApplicationPdf } from "@/lib/application-portal/verify";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -32,6 +34,10 @@ export async function GET(
   const { id } = await params;
   const attId = parseApiId(id);
   if (attId == null) return new Response("Not found", { status: 404, headers });
+  // Liest und parst bis zu 25 MB: je Person begrenzt.
+  if (!rateLimit(`pdf-fields:${user.id}`, 60, 60_000)) {
+    return new Response("Zu viele Anfragen. Bitte kurz warten.", { status: 429, headers: { ...headers, "Retry-After": "60" } });
+  }
 
   const [att] = await db
     .select()
@@ -48,8 +54,9 @@ export async function GET(
   if (!card) return new Response("Not found", { status: 404, headers });
 
   const board = await getBoardById(card.boardId);
+  // Fehlende, gelöschte und fremde Anhänge sind nicht unterscheidbar (keine ID-Aufzählung).
   if (!board || !(await canAccessBoard(user, board))) {
-    return new Response("Forbidden", { status: 403, headers });
+    return new Response("Not found", { status: 404, headers });
   }
   const visible = await getVisibleFieldKeys(board.id);
   if (!isCardAttachmentVisible(att, visible)) {
@@ -65,6 +72,10 @@ export async function GET(
     buf = await readFile(absPath(att.path));
   } catch {
     return new Response("Datei fehlt", { status: 404, headers });
+  }
+  // Wie beim Download: gesiegelte Antrags-PDFs und Bescheide nur unverändert verarbeiten.
+  if (!(await verifyStoredApplicationPdf(att.id, buf))) {
+    return new Response("Die Datei ist beschädigt oder wurde verändert. Bitte die Administration informieren.", { status: 409, headers });
   }
 
   let fields;

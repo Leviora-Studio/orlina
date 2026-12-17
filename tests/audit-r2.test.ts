@@ -57,11 +57,16 @@ test("ORL-R2-023: verification accepts only PDF headers and limits concurrency",
   assert.equal(looksLikePdf(Buffer.from("PK\u0003\u0004not a pdf")), false);
   let release!: () => void;
   const gate = new Promise<void>((resolve) => { release = resolve; });
-  const busy = [withVerifySlot(() => gate), withVerifySlot(() => gate)];
-  await assert.rejects(withVerifySlot(async () => "third"), VerifyBusyError);
+  // Öffentlich ein Platz, intern zwei (eine je Person) – getrennt voneinander (Runde 3, ORL-SEC-015).
+  const busy = [withVerifySlot("public", null, () => gate), withVerifySlot("internal", "user:1", () => gate), withVerifySlot("internal", "user:2", () => gate)];
+  await assert.rejects(withVerifySlot("public", null, async () => "second public"), VerifyBusyError);
+  await assert.rejects(withVerifySlot("internal", "user:3", async () => "third internal"), VerifyBusyError);
   release();
   await Promise.all(busy);
-  assert.equal(await withVerifySlot(async () => "free again"), "free again");
+  assert.equal(await withVerifySlot("public", null, async () => "free again"), "free again");
+  const held = withVerifySlot("public", null, () => gate.then(() => new Promise<void>((resolve) => setTimeout(resolve, 20))));
+  assert.equal(await withVerifySlot("internal", "user:1", async () => "internal unaffected"), "internal unaffected");
+  await held;
 });
 
 test("ORL-R2-016: drafts started from a status link omit contact email and IBAN", () => {

@@ -2,7 +2,9 @@ import { activeRows } from "@/lib/trash-visibility";
 import { and as trashAnd } from "drizzle-orm";
 import { asc, eq, inArray } from "drizzle-orm";
 import { db } from "@/lib/db";
-import { accounts, cards, cardBudgetPositions, type Card } from "@/lib/db/schema";
+import { accounts, boards, cards, cardBudgetPositions, type Card } from "@/lib/db/schema";
+import { boardAllowedAccountIds } from "@/lib/fiscal-years";
+import { withinGrandfathered } from "@/lib/card-budget-plan-db";
 import { internalCardColumns } from "@/lib/db/internal-columns";
 import { AMOUNT_KEYS, BUDGET_FIELDS, budgetPositionsInputSchema, budgetTotals, budgetTitles, canReturnToSingle, type BudgetPosition } from "@/lib/card-budget";
 
@@ -87,6 +89,12 @@ export async function writeBudgetPositions(tx: Tx, card: Card, input: unknown, r
   const ids = [...new Set(rows.map((r) => r.accountId))];
   const valid = await tx.select({ id: accounts.id }).from(accounts).where(trashAnd(activeRows.accounts, inArray(accounts.id, ids))).for("key share");
   if (valid.length !== ids.length) throw new BudgetValidationError("Ein ausgewähltes Konto existiert nicht mehr. Bitte für jede Position ein gültiges Konto wählen.");
+  // Wie beim direkten Konto und der Einplanung: nur die Konten des Boards (Auswahl, sonst Haushaltsjahr).
+  // Bereits gespeicherte Konten bleiben so oft zulässig, wie sie schon vorkommen.
+  const [board] = await tx.select({ id: boards.id, fiscalYearId: boards.fiscalYearId }).from(boards).where(eq(boards.id, card.boardId));
+  const allowed = board ? await boardAllowedAccountIds(board, tx) : [];
+  const stored = old.length ? old.map((r) => ({ accountId: r.accountId })) : card.accountId != null ? [{ accountId: card.accountId }] : [];
+  if (allowed !== null && !withinGrandfathered(rows, stored, allowed)) throw new BudgetValidationError("Bitte nur Konten wählen, die für dieses Board freigegeben sind.");
   let totals;
   try { totals = budgetTotals(rows); } catch (e) { throw new BudgetValidationError((e as Error).message); }
   const single = canReturnToSingle(rows);

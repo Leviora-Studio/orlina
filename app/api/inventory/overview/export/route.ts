@@ -9,6 +9,8 @@ import {
 import { conditionLabel } from "@/lib/inventory-condition";
 import { contentDisposition } from "@/lib/attachments";
 import { buildCsv } from "@/lib/csv";
+import { rateLimit } from "@/lib/rate-limit";
+import { TABLE_EXPORT_RATE_LIMIT } from "@/lib/export-download";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -35,6 +37,10 @@ const COMPARATORS: Record<string, (a: OverviewItem, b: OverviewItem) => number> 
 export async function GET(request: Request) {
   const user = await getCurrentUser();
   if (!user) return new Response("Unauthorized", { status: 401 });
+  // Wie die übrigen Tabellenexporte: je Person begrenzt.
+  if (!rateLimit(`table-export:${user.id}`, TABLE_EXPORT_RATE_LIMIT.limit, TABLE_EXPORT_RATE_LIMIT.windowMs)) {
+    return new Response("Zu viele Exporte in kurzer Zeit. Bitte kurz warten und erneut versuchen.", { status: 429, headers: { "Retry-After": "60" } });
+  }
 
   const requested = new URL(request.url).searchParams.get("sort") ?? "board";
   const sort = Object.hasOwn(COMPARATORS, requested) ? requested : "board";

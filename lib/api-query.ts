@@ -28,6 +28,7 @@ import {
 } from "@/lib/db/schema";
 import { getAccessibleBoards } from "@/lib/authz";
 import { getAssigneeIdsForCards } from "@/lib/assignees";
+import { sanitizeSingleLine } from "@/lib/text";
 import {
   apiError,
   serializeCard,
@@ -50,7 +51,8 @@ const date = z
   );
 export const cardQuerySchema = z
   .object({
-    q: z.string().trim().max(200).optional(),
+    // NUL lehnt PostgreSQL ab (sonst 500); übrige Steuerzeichen sind nie Teil eines Suchtexts.
+    q: z.string().max(400).transform((value) => sanitizeSingleLine(value)).pipe(z.string().max(200)).optional(),
     boardId: int.optional(),
     statusId: int.optional(),
     priorityId: int.optional(),
@@ -91,11 +93,11 @@ function fieldVisible(key: string): SQL {
   return sql`exists (select 1 from ${boardCardFields} where ${boardCardFields.boardId} = ${cards.boardId} and ${boardCardFields.fieldKey} = ${key} and ${boardCardFields.visible} = true)`;
 }
 
-/** Optional pagination on legacy lists; cross-board search is always bounded. */
+/** Card lists and cross-board search: always paginated (default 50, at most 100). */
 export async function queryApiCards(
   req: Request,
   ctx: ApiContext,
-  options: { boardId?: number; mine?: boolean; paginated?: boolean } = {},
+  options: { boardId?: number; mine?: boolean } = {},
 ) {
   const parsed = cardQuerySchema.safeParse(
     Object.fromEntries(new URL(req.url).searchParams),
@@ -117,13 +119,14 @@ export async function queryApiCards(
   if (boardId && boardId !== options.boardId && !accessible.some((b) => b.id === boardId))
     return apiError(404, "Board nicht gefunden.");
   const ids = boardId ? [boardId] : accessible.map((b) => b.id);
-  const paged = options.paginated || p.limit != null || p.offset != null;
+  // Kartenlisten sind immer seitenweise (Standard 50, höchstens 100): auch ohne limit/offset
+  // keine ungekappte Ergebnismenge.
   const limit = p.limit ?? 50,
     offset = p.offset ?? 0;
   if (!ids.length)
     return NextResponse.json({
       cards: [],
-      ...(paged ? { pagination: { limit, offset, hasMore: false } } : {}),
+      pagination: { limit, offset, hasMore: false },
     });
   const conditions: SQL[] = [inArray(cards.boardId, ids)];
   if (p.archived === "true") conditions.push(isNotNull(cards.archivedAt));
@@ -213,8 +216,8 @@ export async function queryApiCards(
     .where(trashAnd(activeRows.cards, and(...conditions)))
     .orderBy(...ordering)
     .$dynamic();
-  const rows = await (paged ? query.limit(limit + 1).offset(offset) : query);
-  const hasMore = paged && rows.length > limit;
+  const rows = await query.limit(limit + 1).offset(offset);
+  const hasMore = rows.length > limit;
   const selected = hasMore ? rows.slice(0, limit) : rows;
   const fields = await db
     .select()
@@ -246,6 +249,6 @@ export async function queryApiCards(
         visible.get(r.card.boardId),
       ),
     ),
-    ...(paged ? { pagination: { limit, offset, hasMore } } : {}),
+    pagination: { limit, offset, hasMore },
   });
 }

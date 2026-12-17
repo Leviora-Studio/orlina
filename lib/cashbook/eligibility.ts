@@ -15,6 +15,7 @@ import { boards, cardBudgetPlans, cardBudgetPositions, cards, type Board, type C
 import { canAccessBoard } from "@/lib/authz";
 import { cardPlanYears } from "@/lib/finance-accounts";
 import { isSystemOwned } from "@/lib/system-user";
+import { isFiscalYearArchived } from "@/lib/archive-access";
 import type { Cashbook } from "./access";
 
 type Reader = Pick<typeof db, "select">;
@@ -25,7 +26,7 @@ export async function accountApplicationCardIds(accountId: number, year: number,
   const containing = sql`${cardBudgetPlans.allocations} @> jsonb_build_array(jsonb_build_object('accountId', ${accountId}::integer))`;
   // Boards of archived fiscal years are read-only archive content and never bookable.
   const unarchived = sql`not exists (select 1 from fiscal_years fy where fy.id = ${boards.fiscalYearId} and fy.archived_at is not null)`;
-  const locked = and(activeRows.cards, isNotNull(cards.lockedAt), isNull(boards.inventoryBoardId), eq(boards.isApplicationBoard, true), unarchived, scope);
+  const locked = and(activeRows.cards, isNotNull(cards.lockedAt), isNull(cards.withdrawnAt), isNull(boards.inventoryBoardId), eq(boards.isApplicationBoard, true), unarchived, scope);
   const planned = await reader.select({ id: cards.id }).from(cards).innerJoin(boards, eq(boards.id, cards.boardId)).innerJoin(cardBudgetPlans, eq(cardBudgetPlans.cardId, cards.id)).where(and(locked, containing));
   const positioned = await reader.select({ id: cards.id }).from(cards).innerJoin(boards, eq(boards.id, cards.boardId)).innerJoin(cardBudgetPositions, eq(cardBudgetPositions.cardId, cards.id))
     .where(and(locked, eq(cardBudgetPositions.accountId, accountId), sql`not exists (select 1 from card_budget_plans p where p.card_id = ${cards.id})`));
@@ -38,11 +39,13 @@ export async function accountApplicationCardIds(accountId: number, year: number,
 
 /** Whether the cashbook may book (and copy files of) this card for the given person. */
 export async function cashbookCardAllowed(user: User, book: Cashbook, card: Card | undefined, board: Board | null | undefined, reader: Reader = db): Promise<boolean> {
-  if (!card?.lockedAt || !board?.isApplicationBoard || board.inventoryBoardId != null) return false;
+  // Zurückgezogene Anträge sind nie buchbar (eine Sperre schließt den Rückzug ohnehin aus).
+  if (!card?.lockedAt || card.withdrawnAt || !board?.isApplicationBoard || board.inventoryBoardId != null) return false;
   if (book.accountId != null) {
     if (!(await accountApplicationCardIds(book.accountId, book.year, reader, [card.id])).has(card.id)) return false;
     // Only system-owned (fiscal-year) cashbooks bypass the person's own board rights.
     return (await isSystemOwned(book, reader)) || canAccessBoard(user, board);
   }
-  return book.config.sourceBoardIds.includes(board.id) && await canAccessBoard(user, board);
+  // Boards archivierter Haushaltsjahre sind Archivinhalt und auch für Kassenbücher ohne Konto nie buchbar.
+  return book.config.sourceBoardIds.includes(board.id) && !(await isFiscalYearArchived(board.fiscalYearId, reader)) && await canAccessBoard(user, board);
 }

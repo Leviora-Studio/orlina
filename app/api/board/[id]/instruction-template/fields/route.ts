@@ -7,10 +7,11 @@ import { NextResponse } from "next/server";
 import { db } from "@/lib/db";
 import { boardInstructionForms } from "@/lib/db/schema";
 import { getCurrentUser } from "@/lib/auth";
-import { canAccessBoard, canManageBoard, getBoardById } from "@/lib/authz";
+import { canEditBoard, canManageBoard, getBoardById } from "@/lib/authz";
 import { absPath } from "@/lib/attachments";
 import { readPdfFields } from "@/lib/pdf-edit";
 import { parseApiId } from "@/lib/api";
+import { rateLimit } from "@/lib/rate-limit";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -25,17 +26,19 @@ export async function GET(
   const { id } = await params;
   const boardId = parseApiId(id);
   if (boardId == null) return new Response("Not found", { status: 404 });
+  if (!rateLimit(`pdf-fields:${user.id}`, 60, 60_000)) return new Response("Zu viele Anfragen. Bitte kurz warten.", { status: 429, headers: { "Retry-After": "60" } });
   const board = await getBoardById(boardId);
-  if (!board || !(await canAccessBoard(user, board))) {
-    return new Response("Forbidden", { status: 403 });
-  }
+  // Die Vorlage gehört zum Schreibablauf „Neue Anweisung erstellen“ bzw. zu den Einstellungen:
+  // Lesende sehen sie nicht. Fehlende und fremde Boards sind nicht unterscheidbar.
+  if (!board) return new Response("Not found", { status: 404 });
 
   const [config] = await db
     .select()
     .from(boardInstructionForms)
     .where(eq(boardInstructionForms.boardId, boardId))
     .limit(1);
-  if (!config || (!config.enabled && !(await canManageBoard(user, board)))) {
+  const manager = await canManageBoard(user, board);
+  if (!config || !(manager || (config.enabled && (await canEditBoard(user, board))))) {
     return new Response("Not found", { status: 404 });
   }
 

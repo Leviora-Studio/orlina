@@ -54,7 +54,8 @@ export async function linkCardMeeting(user:User,cardId:number,meetingId:number|n
         const [area]=await tx.select().from(meetingAreas).where(eq(meetingAreas.id,live.areaId));
         // The read-access shortcut only covers areas without a finance board or bound to this board.
         // Another board's committee agenda changes only with write access to the meeting.
-        const changesAgenda=!existing||existing.state==="withdrawn";
+        // A hidden TOP counts like a missing one, so the outcome does not reveal it.
+        const changesAgenda=!existing||existing.state==="withdrawn"||hidden;
         if(changesAgenda&&area.financeBoardId!=null&&area.financeBoardId!==liveBoard.id&&await meetingAccessLevel(actor,live)!=="write")throw new Error("Dieser Sitzungsbereich ist mit einem anderen Antragsboard verknüpft. Die Einplanung erfordert Schreibzugriff auf die Sitzung.");
         let [root]=await tx.select().from(meetingTopics).where(and(activeRows.meetingTopics,eq(meetingTopics.meetingId,live.id),eq(meetingTopics.isFinanceTopic,true),eq(meetingTopics.transferred,false)));
         if(hidden||root?.confidential&&!manage)throw new Error("Der Finanzanträge-TOP ist für dich nicht zugänglich.");
@@ -74,12 +75,20 @@ export async function linkCardMeeting(user:User,cardId:number,meetingId:number|n
       const open=and(activeRows.meetingTopics,eq(meetingTopics.meetingId,oldMeetingId),eq(meetingTopics.financeCardId,cardId),eq(meetingTopics.transferred,false),notInArray(meetingTopics.state,["treated","withdrawn"]));
       const pending=old&&old.state!=="closed"?await tx.select().from(meetingTopics).where(open):[];
       if(pending.length){
-        // Withdrawing changes another meeting's agenda: it needs current access to that meeting and to the (possibly confidential) TOPs.
+        // Withdrawing changes another meeting's agenda: it needs current access to that meeting.
         const oldLive=await requireMeeting(actor,oldMeetingId).catch(()=>null);
+        if(!oldLive)throw new Error("Die bisher verknüpfte Sitzung ist für dich nicht zugänglich. Bitte deren Verwaltung, den Antrag dort zu entfernen.");
+        // Confidential TOPs (own or inherited) stay untouched and unrevealed for non-managers; their managers handle them.
         const parentIds=[...new Set(pending.flatMap(t=>t.parentId==null?[]:[t.parentId]))];
         const parents=parentIds.length?await tx.select().from(meetingTopics).where(inArray(meetingTopics.id,parentIds)):[];
-        if(!oldLive||!canManageMeeting(actor,oldLive)&&[...pending,...parents].some(t=>t.confidential))throw new Error("Die bisher verknüpfte Sitzung ist für dich nicht zugänglich. Bitte deren Verwaltung, den Antrag dort zu entfernen.");
-        await tx.update(meetingTopics).set({state:"withdrawn"}).where(open);await touchMeeting(tx,oldMeetingId);
+        const manageOld=canManageMeeting(actor,oldLive);
+        const visible=manageOld?pending:pending.filter(t=>!t.confidential&&!parents.some(p=>p.id===t.parentId&&p.confidential));
+        if(visible.length){
+          // Like scheduling: another board's committee agenda only changes with write access to that meeting.
+          const [oldArea]=await tx.select().from(meetingAreas).where(eq(meetingAreas.id,oldLive.areaId));
+          if(oldArea?.financeBoardId!=null&&oldArea.financeBoardId!==liveBoard.id&&await meetingAccessLevel(actor,oldLive)!=="write")throw new Error("Die bisher verknüpfte Sitzung gehört zu einem Sitzungsbereich eines anderen Antragsboards. Das Entfernen erfordert Schreibzugriff auf die Sitzung.");
+          await tx.update(meetingTopics).set({state:"withdrawn"}).where(and(open,inArray(meetingTopics.id,visible.map(t=>t.id))));await touchMeeting(tx,oldMeetingId);
+        }
       }
     }
     // scheduleFinancialCard may already have set the same link inside this transaction.

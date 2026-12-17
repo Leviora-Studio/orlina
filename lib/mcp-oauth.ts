@@ -22,6 +22,9 @@ import {
 import { env } from "@/lib/env";
 import { getAccessibleBoards } from "@/lib/authz";
 import type { ApiContext } from "@/lib/api-token";
+import { sanitizeSingleLine } from "@/lib/text";
+/** Unicode-Bidi-Steuerzeichen (LRE … RLO, Isolates, LRM/RLM, ALM). */
+const BIDI_CONTROLS = /[\u202A-\u202E\u2066-\u2069\u200E\u200F\u061C]/g;
 
 export class McpGrantError extends Error {}
 
@@ -47,6 +50,9 @@ export function validRedirect(value: string): boolean {
       // URL.hash ist bei einem leeren Fragment („…/cb#“) ebenfalls "" —
       // RFC 6749 §3.1.2 verbietet jedes Fragment.
       !value.includes("#") &&
+      // Steuerzeichen und Leerraum: new URL() entfernt bzw. kodiert sie still, gespeichert würde
+      // aber der Rohwert (NUL lehnt PostgreSQL ab, Umbrüche verschleiern die Anzeige).
+      !/[\u0000-\u0020\u007f]/.test(value) &&
       (u.protocol === "https:" ||
         (u.protocol === "http:" &&
           ["127.0.0.1", "[::1]", "localhost"].includes(u.hostname)))
@@ -57,7 +63,8 @@ export function validRedirect(value: string): boolean {
 }
 export const registrationSchema = z
   .object({
-    client_name: z.string().trim().min(1).max(100),
+    // Wird auf der Freigabeseite angezeigt: ohne Steuer- und Bidi-Steuerzeichen (keine verschleierte Identität).
+    client_name: z.string().max(200).transform((value) => sanitizeSingleLine(value.replace(BIDI_CONTROLS, ""))).pipe(z.string().min(1).max(100)),
     redirect_uris: limitArrayLength(
       z.array(z.string().max(2000).refine(validRedirect)).min(1).max(10),
       10,

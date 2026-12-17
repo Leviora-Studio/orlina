@@ -9,6 +9,7 @@ import { db } from "@/lib/db";
 import { attachments, boards, cards, cashbookEntries, type User } from "@/lib/db/schema";
 import { canAccessBoard } from "@/lib/authz";
 import { isSystemOwned } from "@/lib/system-user";
+import { isFiscalYearArchived } from "@/lib/archive-access";
 import { getVisibleFieldKeys } from "@/lib/board-fields";
 import { isCardAttachmentVisible } from "@/lib/card-attachment-visibility";
 import type { Cashbook } from "./access";
@@ -38,11 +39,11 @@ export async function cashbookCandidates(user: User, book: Cashbook) {
 }
 async function legacyCashbookCandidates(user: User, book: Cashbook) { const result = []; for (const boardId of book.config.sourceBoardIds) {
     const [board] = await db.select().from(boards).where(trashAnd(activeRows.boards, eq(boards.id, boardId)));
-    if (!board?.isApplicationBoard || !await canAccessBoard(user, board))
+    if (!board?.isApplicationBoard || board.inventoryBoardId != null || await isFiscalYearArchived(board.fiscalYearId) || !await canAccessBoard(user, board))
         continue;
     const visible = await getVisibleFieldKeys(board.id);
     for (const card of await db.select().from(cards).where(trashAnd(activeRows.cards, eq(cards.boardId, boardId))).orderBy(asc(cards.id))) {
-        if (!card.lockedAt)
+        if (!card.lockedAt || card.withdrawnAt)
             continue;
         const receipts = (await db.select({ id: attachments.id, filename: attachments.filename, kind:attachments.kind, uploadPurpose:attachments.uploadPurpose }).from(attachments).where(trashAnd(activeRows.attachments, and(eq(attachments.cardId, card.id), eq(attachments.kind,"other"), eq(attachments.mime,"application/pdf"), eq(attachments.uploadPurpose, "receipt")))).orderBy(asc(attachments.id))).filter(file=>isCardAttachmentVisible(file,visible)).map(file=>({id:file.id,filename:file.filename}));
         result.push(candidate(card, visible, receipts, await hasAnnexBPayee(card.id, visible)));

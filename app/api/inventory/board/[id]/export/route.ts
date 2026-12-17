@@ -15,6 +15,8 @@ import { getVisibleInventoryFieldKeys } from "@/lib/inventory-fields";
 import { maskHiddenInventoryFields } from "@/lib/inventory-field-projection";
 import { contentDisposition } from "@/lib/attachments";
 import { buildCsv } from "@/lib/csv";
+import { rateLimit } from "@/lib/rate-limit";
+import { TABLE_EXPORT_RATE_LIMIT } from "@/lib/export-download";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -76,6 +78,10 @@ export async function GET(
 ) {
   const user = await getCurrentUser();
   if (!user) return new Response("Unauthorized", { status: 401 });
+  // Wie die übrigen Tabellenexporte: je Person begrenzt.
+  if (!rateLimit(`table-export:${user.id}`, TABLE_EXPORT_RATE_LIMIT.limit, TABLE_EXPORT_RATE_LIMIT.windowMs)) {
+    return new Response("Zu viele Exporte in kurzer Zeit. Bitte kurz warten und erneut versuchen.", { status: 429, headers: { "Retry-After": "60" } });
+  }
 
   const { id } = await params;
   const boardId = Number(id);

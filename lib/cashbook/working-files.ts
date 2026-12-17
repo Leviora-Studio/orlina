@@ -10,12 +10,13 @@
 import { and, asc, count, eq } from "drizzle-orm";
 import { db } from "@/lib/db";
 import { isDbId } from "@/lib/db-id";
-import { cashbookEntries, cashbookWorkingFiles, type User } from "@/lib/db/schema";
+import { cashbookEntries, cashbooks, cashbookWorkingFiles, type User } from "@/lib/db/schema";
+import { activeRows } from "@/lib/trash-visibility";
 import { MAX_UPLOAD_BYTES } from "@/lib/constants";
 import { deleteStoredFile, displayFileName, saveNamedBuffer } from "@/lib/attachments";
 import { deleteConfirmationError } from "@/lib/confirmation";
 import { sanitizeSingleLine } from "@/lib/text";
-import { requireCashbookEntry } from "./access";
+import { liveCashbookActor, requireCashbookEntry } from "./access";
 import { activity } from "./service";
 import { MAX_WORKING_FILES, WORKING_FILE_ACCEPT, WORKING_FILE_TYPES } from "./working-file-types";
 
@@ -31,6 +32,13 @@ export function canAddWorkingFiles(permission: Permission, closed: boolean) {
 /** Löschen dürfen Schreibberechtigte sowie die hochladende Person selbst. */
 export function canRemoveWorkingFile(permission: Permission, closed: boolean, userId: number, uploadedBy: number | null) {
   return canAddWorkingFiles(permission, closed) && (writer(permission) || uploadedBy === userId);
+}
+
+type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+/** Holds the cashbook (FOR SHARE) so it cannot be moved to the recycle bin or closed meanwhile. */
+async function lockLiveBook(tx: Tx, bookId: number) {
+  const [book] = await tx.select({ id: cashbooks.id }).from(cashbooks).where(and(activeRows.cashbooks, eq(cashbooks.id, bookId))).for("share");
+  if (!book) throw new Error("Kassenbuch nicht verfügbar.");
 }
 
 export async function listWorkingFiles(entryId: number) {
@@ -54,9 +62,11 @@ export async function addWorkingFile(user: User, entryId: number, file: File) {
   const saved = await saveNamedBuffer(`cashbooks/${book.id}/${entry.id}/working`, filename, Buffer.from(await file.arrayBuffer()), mime);
   try {
     await db.transaction(async (tx) => {
+      // Lock order as everywhere: cashbook (no trash/close meanwhile), then entry.
+      await lockLiveBook(tx, book.id);
       const [locked] = await tx.select({ id: cashbookEntries.id }).from(cashbookEntries).where(eq(cashbookEntries.id, entry.id)).for("update");
       if (!locked) throw new Error("Vorgang nicht verfügbar.");
-      const live = await requireCashbookEntry(user, entry.id);
+      const live = await requireCashbookEntry(await liveCashbookActor(tx, user), entry.id);
       if (!canAddWorkingFiles(live.permission, !!live.book.closedAt)) throw new Error("Du darfst hier keine Bearbeitungshilfen hochladen.");
       const [{ total }] = await tx.select({ total: count() }).from(cashbookWorkingFiles).where(eq(cashbookWorkingFiles.entryId, entry.id));
       if (total >= MAX_WORKING_FILES) throw new Error(`Höchstens ${MAX_WORKING_FILES} Bearbeitungshilfen je Vorgang.`);
@@ -103,9 +113,10 @@ export async function addWorkingLink(user: User, entryId: number, rawUrl: unknow
   const url = parseWorkingLink(rawUrl);
   const filename = linkLabel(rawLabel, url);
   await db.transaction(async (tx) => {
+    await lockLiveBook(tx, book.id);
     const [locked] = await tx.select({ id: cashbookEntries.id }).from(cashbookEntries).where(eq(cashbookEntries.id, entry.id)).for("update");
     if (!locked) throw new Error("Vorgang nicht verfügbar.");
-    const live = await requireCashbookEntry(user, entry.id);
+    const live = await requireCashbookEntry(await liveCashbookActor(tx, user), entry.id);
     if (!canAddWorkingFiles(live.permission, !!live.book.closedAt)) throw new Error("Du darfst hier keine Bearbeitungshilfen hinzufügen.");
     const [{ total }] = await tx.select({ total: count() }).from(cashbookWorkingFiles).where(eq(cashbookWorkingFiles.entryId, entry.id));
     if (total >= MAX_WORKING_FILES) throw new Error(`Höchstens ${MAX_WORKING_FILES} Bearbeitungshilfen je Vorgang.`);
@@ -118,13 +129,14 @@ export async function removeWorkingFile(user: User, entryId: number, fileId: num
   const invalid = deleteConfirmationError(confirmation);
   if (invalid) throw new Error(invalid.error);
   // Parent first: without access to the entry, nothing about its files is revealed.
-  await requireCashbookEntry(user, entryId);
+  const parent = await requireCashbookEntry(user, entryId);
   if (!isDbId(fileId)) throw new Error("Datei nicht mehr vorhanden.");
   const path = await db.transaction(async (tx) => {
+    await lockLiveBook(tx, parent.book.id);
     const [row] = await tx.select().from(cashbookWorkingFiles).where(and(eq(cashbookWorkingFiles.id, fileId), eq(cashbookWorkingFiles.entryId, entryId))).for("update");
     if (!row) throw new Error("Datei nicht mehr vorhanden.");
     // Live recheck under the row lock (rights may have changed meanwhile).
-    const { book, permission } = await requireCashbookEntry(user, entryId);
+    const { book, permission } = await requireCashbookEntry(await liveCashbookActor(tx, user), entryId);
     if (!canRemoveWorkingFile(permission, !!book.closedAt, user.id, row.uploadedBy)) throw new Error("Du darfst diese Bearbeitungshilfe nicht löschen.");
     await tx.delete(cashbookWorkingFiles).where(eq(cashbookWorkingFiles.id, row.id));
     if (row.url) await activity(tx, user, book.id, entryId, "working_link_removed", { label: row.filename, url: row.url });

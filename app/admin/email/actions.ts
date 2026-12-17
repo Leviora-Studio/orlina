@@ -12,7 +12,8 @@ import { boards, inventoryBoards, smtpSettings, emailConfirmationSettings, email
 import { encryptSecret } from "@/lib/crypto";
 import { emailAddressSchema } from "@/lib/email-validation";
 import { mailTransport } from "@/lib/email";
-import { isCanonicalHost, isPublicHost } from "@/lib/url-guard";
+import { isCanonicalHost, isPublicHost, smtpTargetError } from "@/lib/url-guard";
+import { rateLimit } from "@/lib/rate-limit";
 import { sanitizeSingleLine } from "@/lib/text";
 export type EmailState = { error?: string; success?: string };
 
@@ -24,6 +25,9 @@ export async function saveSmtpAction(_previous: EmailState, form: FormData): Pro
   // Zahlen-Hosts wie 2130706433 oder 0x8.8.8.8 würden die TLS-Pflicht unterlaufen.
   if (!isCanonicalHost(data.host)) return { error: "Bitte den SMTP-Host als Namen oder als IP-Adresse in üblicher Schreibweise angeben." };
   if (data.security === "none" && isPublicHost(data.host)) return { error: "Für öffentliche SMTP-Server ist TLS oder STARTTLS erforderlich." };
+  // Aufgelöste Adressen prüfen: Link-Local/Metadata nie, unverschlüsselt nur intern.
+  const targetError = await smtpTargetError(data.host, data.security);
+  if (targetError) return { error: targetError };
   const [old] = await db.select().from(smtpSettings).where(eq(smtpSettings.id, 1));
   if (data.username && data.username !== old?.username && !data.password) return { error: "Bei neuem Benutzernamen bitte auch das Passwort eingeben." };
   // Das gespeicherte Passwort nie ungefragt an einen anderen Server oder über eine schwächere Verbindung senden.
@@ -36,9 +40,13 @@ export async function saveSmtpAction(_previous: EmailState, form: FormData): Pro
   return { success: "SMTP-Einstellungen gespeichert." };
 }
 export async function verifySmtpAction(_previous: EmailState): Promise<EmailState> {
-  await requireAdmin();
+  const user = await requireAdmin();
+  if (!rateLimit(`smtp-verify:${user.id}`, 5, 60_000)) return { error: "Zu viele Verbindungstests. Bitte kurz warten." };
   const [config] = await db.select().from(smtpSettings).where(eq(smtpSettings.id, 1));
   if (!config) return { error: "Bitte zuerst SMTP speichern." };
+  const security = config.security === "tls" || config.security === "starttls" ? config.security : "none";
+  const targetError = await smtpTargetError(config.host, security);
+  if (targetError) return { error: targetError };
   const transport = mailTransport(config);
   try { await transport.verify(); return { success: "Verbindung und Anmeldung erfolgreich geprüft. Es wurde keine E-Mail versendet." }; }
   catch { return { error: "SMTP-Verbindung oder Anmeldung fehlgeschlagen. Bitte Einstellungen prüfen." }; }

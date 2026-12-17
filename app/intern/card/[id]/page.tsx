@@ -124,7 +124,8 @@ export default async function AntragDetailPage({
   const visibleSet = new Set(visible);
   if (board.attachmentFields == null || board.attachmentFields.includes("receipts")) visibleSet.add("receipts");
   const priorities = await getPriorities();
-  const accounts = await getAccounts();
+  // Nur Kennung und Name an Client-Komponenten: IBANs und Katalogzuordnungen der Konten bleiben serverseitig.
+  const accounts = (await getAccounts()).map(({ id, name }) => ({ id, name }));
   // Einplanung: nur freigegebene Konten des Boards (plus bereits gespeicherte), Katalog des Haushaltsjahres.
   const boardAccountIds = (await db.select({ accountId: boardAccounts.accountId }).from(boardAccounts).where(trashAnd(activeRows.boardAccounts, eq(boardAccounts.boardId, board.id)))).map((row) => row.accountId);
   const allowedAccountIds = boardAccountIds.length ? boardAccountIds : (await yearAccountIds(board)) ?? [];

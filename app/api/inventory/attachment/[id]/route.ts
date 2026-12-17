@@ -31,8 +31,9 @@ export async function GET(
   if (!item) return new Response("Not found", { status: 404 });
 
   const board = await getInventoryBoardById(item.boardId);
+  // Fehlende und fremde Anhänge sind nicht unterscheidbar (keine ID-Aufzählung).
   if (!board || !(await canAccessInventoryBoard(user, board))) {
-    return new Response("Forbidden", { status: 403 });
+    return new Response("Not found", { status: 404 });
   }
 
   let buf: Buffer;

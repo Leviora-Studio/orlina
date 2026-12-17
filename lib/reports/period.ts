@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Leviora Studio
 import { z } from "zod";
-export const reportOptionsSchema=z.object({year:z.number().int().min(1900).max(9998).optional(),month:z.number().int().min(1).max(12).nullable(),modules:z.array(z.enum(["ledger","titles","budget","documents","protocols"])).min(1).max(5).refine(items=>new Set(items).size===items.length),financeBoardId:z.number().int().positive().nullable()}).strict();
+export const reportOptionsSchema=z.object({year:z.number().int().min(1900).max(9998).optional(),month:z.number().int().min(1).max(12).nullable(),modules:z.array(z.enum(["ledger","titles","budget","documents","protocols"])).min(1).max(5).refine(items=>new Set(items).size===items.length),financeBoardId:z.number().int().positive().max(2147483647).nullable()}).strict();
 export type ReportOptions=z.infer<typeof reportOptionsSchema>;
 export function reportPeriod(year:number,month:number|null) {const start=`${year}-${String(month??1).padStart(2,"0")}-01`,end=month==null||month===12?`${year+1}-01-01`:`${year}-${String(month+1).padStart(2,"0")}-01`;return {start,end,label:month?`${new Intl.DateTimeFormat("de-DE",{month:"long",timeZone:"UTC"}).format(new Date(Date.UTC(year,month-1,1)))} ${year}`:String(year),fraction:(month??12)/12};}
 export function berlinDay(date:Date){const parts=new Intl.DateTimeFormat("sv-SE",{timeZone:"Europe/Berlin",year:"numeric",month:"2-digit",day:"2-digit"}).format(date);return parts;}
