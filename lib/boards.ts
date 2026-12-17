@@ -95,6 +95,9 @@ export async function createLoanBoardForInventory(
   return boardId;
 }
 
+/** Fachliche, für Nutzer bestimmte Ablehnung beim Anlegen eines Boards. */
+export class BoardCreationError extends Error {}
+
 /**
  * Neues Board aus einem Template: kopiert dessen Spalten (inkl. Archiv-Trigger),
  * setzt aktuelle Kartenfelder sichtbar (ohne alte Einzelfelder für Finanzen)
@@ -110,9 +113,9 @@ export async function createBoardFromTemplate(
 ): Promise<number> {
   if (application) {
     const [creator] = await db.select().from(users).where(eq(users.id, ownerId));
-    if (!creator?.isActive || creator.role !== "admin") throw new Error("Nur Administrationskonten dürfen Antragsboards erstellen.");
+    if (!creator?.isActive || creator.role !== "admin") throw new BoardCreationError("Nur Administrationskonten dürfen Antragsboards erstellen.");
     const allowed = ["finance_request","annex_a","annex_b","student_card","receipts"];
-    if (application.attachmentFields.some(key=>!allowed.includes(key)) || new Set(application.attachmentFields).size!==application.attachmentFields.length) throw new Error("Ungültige Anhangstypen.");
+    if (application.attachmentFields.some(key=>!allowed.includes(key)) || new Set(application.attachmentFields).size!==application.attachmentFields.length) throw new BoardCreationError("Ungültige Anhangstypen.");
   }
   const templateStatuses = templateId
     ? await db
@@ -126,7 +129,7 @@ export async function createBoardFromTemplate(
     // Haushaltsjahr (Migration 0119): nur offene, nicht archivierte Jahre.
     if (application?.fiscalYearId != null) {
       const [year] = await tx.select().from(fiscalYears).where(eq(fiscalYears.id, application.fiscalYearId)).for("share");
-      if (!year || year.archivedAt) throw new Error("Bitte ein offenes Haushaltsjahr wählen.");
+      if (!year || year.archivedAt) throw new BoardCreationError("Bitte ein offenes Haushaltsjahr wählen.");
     }
     const [board] = await tx
       .insert(boards)

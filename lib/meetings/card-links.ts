@@ -6,7 +6,7 @@ import { boards, cards, cardActivity, cardMeetingLinks, meetingAreas, meetings, 
 import { canAccessBoard } from "@/lib/authz";
 import { getVisibleFieldKeys } from "@/lib/board-fields";
 import { activeRows } from "@/lib/trash-visibility";
-import { accessibleMeetings, canManageMeeting, requireMeeting } from "./access";
+import { accessibleMeetings, canManageMeeting, meetingAccessLevel, requireMeeting } from "./access";
 import { touchMeeting } from "./service";
 import { berlinInputDate } from "./validation";
 import { scheduleFinancialCard, finishFinancialMove, type FinancialMove } from "./finance-status";
@@ -51,15 +51,19 @@ export async function linkCardMeeting(user:User,cardId:number,meetingId:number|n
       const hidden=!manage&&!!existing&&(existing.confidential||!!existingParent?.confidential);
       if(live.state==="closed"&&(!existing||hidden))throw new Error("Diese Sitzung ist abgeschlossen. Für eine neue Einplanung muss ihre Verwaltung sie zuerst wieder öffnen.");
       if(live.state!=="closed"){
+        const [area]=await tx.select().from(meetingAreas).where(eq(meetingAreas.id,live.areaId));
+        // The read-access shortcut only covers areas without a finance board or bound to this board.
+        // Another board's committee agenda changes only with write access to the meeting.
+        const changesAgenda=!existing||existing.state==="withdrawn";
+        if(changesAgenda&&area.financeBoardId!=null&&area.financeBoardId!==liveBoard.id&&await meetingAccessLevel(actor,live)!=="write")throw new Error("Dieser Sitzungsbereich ist mit einem anderen Antragsboard verknüpft. Die Einplanung erfordert Schreibzugriff auf die Sitzung.");
         let [root]=await tx.select().from(meetingTopics).where(and(activeRows.meetingTopics,eq(meetingTopics.meetingId,live.id),eq(meetingTopics.isFinanceTopic,true),eq(meetingTopics.transferred,false)));
         if(hidden||root?.confidential&&!manage)throw new Error("Der Finanzanträge-TOP ist für dich nicht zugänglich.");
         await touchMeeting(tx,live.id);
         const [max]=await tx.select({n:sql<number>`coalesce(max(${meetingTopics.position}),-1)+1`}).from(meetingTopics).where(and(activeRows.meetingTopics,eq(meetingTopics.meetingId,live.id)));
         if(!root)[root]=await tx.insert(meetingTopics).values({meetingId:live.id,title:"Finanzanträge",isFinanceTopic:true,kind:"decision",state:"scheduled",createdBy:actor.id,position:max.n}).returning();
         if(!["scheduled","treated"].includes(root.state))throw new Error("Der Finanzanträge-Haupt-TOP muss zunächst wieder eingeplant werden.");
-        if(!existing){const [area]=await tx.select().from(meetingAreas).where(eq(meetingAreas.id,live.areaId));const [topic]=await tx.insert(meetingTopics).values({meetingId:live.id,parentId:root.id,section:root.section,confidential:root.confidential,title:"Finanzantrag",isFinanceItem:true,financeCardId:cardId,motion:area.financeMotionTemplate,kind:"decision",state:"scheduled",createdBy:actor.id,position:max.n+1}).returning();await tx.insert(meetingTopicCards).values({topicId:topic.id,cardId});}
+        if(!existing){const [topic]=await tx.insert(meetingTopics).values({meetingId:live.id,parentId:root.id,section:root.section,confidential:root.confidential,title:"Finanzantrag",isFinanceItem:true,financeCardId:cardId,motion:area.financeMotionTemplate,kind:"decision",state:"scheduled",createdBy:actor.id,position:max.n+1}).returning();await tx.insert(meetingTopicCards).values({topicId:topic.id,cardId});}
         else if(existing.state==="withdrawn")await tx.update(meetingTopics).set({state:"scheduled",parentId:root.id}).where(eq(meetingTopics.id,existing.id));
-        const [area]=await tx.select().from(meetingAreas).where(eq(meetingAreas.id,live.areaId));
         // Configured status transitions retain the normal source restrictions and card lock rules.
         if(!card.lockedAt&&area.financeBoardId===liveBoard.id&&area.financeTargetStatusId&&(!area.financeSourceStatusIds.length||area.financeSourceStatusIds.includes(card.statusId)))move=await scheduleFinancialCard(tx,actor,cardId,live,root.id);
       }

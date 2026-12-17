@@ -2,15 +2,15 @@
 // Copyright (C) 2026 Leviora Studio
 
 import { randomUUID } from "node:crypto";
-import { sql } from "drizzle-orm";
-import { db } from "@/lib/db";
-import { mcpClients } from "@/lib/db/schema";
-import { registrationSchema } from "@/lib/mcp-oauth";
+import { insertMcpClient, registrationSchema } from "@/lib/mcp-oauth";
 import { apiJson } from "@/lib/api-card-extras";
 import { oauthError, oauthJson, oauthRate } from "@/lib/mcp-http";
 export const runtime = "nodejs";
+/** Registrierungen je Client-IP: kurzfristig und je Tag begrenzt (anonymer Endpunkt). */
+const REGISTER_PER_MINUTE = 10;
+const REGISTER_PER_DAY = 30;
 export async function POST(req: Request) {
-  if (!oauthRate(req, "register", 10))
+  if (!oauthRate(req, "register", REGISTER_PER_MINUTE) || !oauthRate(req, "register-day", REGISTER_PER_DAY, 86_400_000))
     return oauthError(
       "temporarily_unavailable",
       "Zu viele Registrierungen.",
@@ -24,17 +24,7 @@ export async function POST(req: Request) {
     );
   const p = parsed.data,
     id = randomUUID();
-  const inserted = await db.transaction(async (tx) => {
-    await tx.execute(sql`select pg_advisory_xact_lock(18352026)`);
-    const [{ count }] = await tx
-      .select({ count: sql<number>`count(*)::int` })
-      .from(mcpClients);
-    if (count >= 10000) return false;
-    await tx
-      .insert(mcpClients)
-      .values({ id, name: p.client_name, redirectUris: p.redirect_uris });
-    return true;
-  });
+  const inserted = await insertMcpClient({ id, name: p.client_name, redirectUris: p.redirect_uris });
   if (!inserted)
     return oauthError(
       "temporarily_unavailable",

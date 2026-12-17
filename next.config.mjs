@@ -67,6 +67,12 @@ const nextConfig = {
           },
         ],
       },
+      // Swagger-UIs: strikte CSP (nur eigene Skripte, kein Inline-Skript; lib/swagger-ui.ts).
+      // Muss nach der Sammelregel stehen, sonst gewinnt deren frame-ancestors-Wert.
+      ...["/api/v1/docs", "/api/public/docs"].map(source => ({
+        source,
+        headers: [{ key: "Content-Security-Policy", value: "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; font-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'" }],
+      })),
       { source: "/oauth/:path*", headers: [{ key: "Referrer-Policy", value: "no-referrer" }, { key: "Cache-Control", value: "no-store" }] },
       { source: "/api/v1/:path*", headers: [{ key: "Cache-Control", value: "no-store" }] },
       { source: "/api/mcp", headers: [{ key: "Cache-Control", value: "no-store" }] },
@@ -81,7 +87,17 @@ const nextConfig = {
       },
       // Keep the session-bound document routes' privacy contract. The global
       // rule otherwise overrides the no-referrer value set by their handlers.
-      ...["/api/meetings/:path*", "/api/meeting-areas/:path*", "/api/meeting-document/:path*"].map(source => ({
+      // Gleiches gilt für alle internen Datei-, Export- und Berichtsrouten (inline geöffnete
+      // PDFs mit externen Links sollen keinen Referrer mitsenden).
+      ...[
+        "/api/meetings/:path*", "/api/meeting-areas/:path*", "/api/meeting-document/:path*",
+        "/api/v1/:path*", "/api/attachment/:path*", "/api/card/:path*", "/api/cashbook/:path*",
+        "/api/inventory/:path*", "/api/signature", "/api/receipt-logo", "/api/avatar/:path*",
+        "/api/form-document/:path*", "/api/board/:path*",
+        "/finanzen/:id/export", "/finanzen/:id/antragsexport/:path*",
+        "/intern/kassenbuch/:id/export", "/intern/kassenbuch/:id/report/:path*",
+        "/intern/sitzungen/:id/antragsexport/:path*",
+      ].map(source => ({
         source,
         headers: [{ key: "Referrer-Policy", value: "no-referrer" }],
       })),

@@ -4,6 +4,7 @@
 "use server";
 
 import { moveToTrash } from "@/lib/trash";
+import { TrashError } from "@/lib/trash-error";
 import { activeRows } from "@/lib/trash-visibility";
 import { and as trashAnd } from "drizzle-orm";
 
@@ -137,7 +138,7 @@ export async function deactivateLoanTrackingAction(
   if(typeof confirmation!=="string"||confirmation.trim()!=="LÖSCHEN")return {error:"Bitte LÖSCHEN eingeben."};
   if(board.loanBoardId==null)return;
   try { await moveToTrash(user,"board",board.loanBoardId,confirmation,{trackingInventoryId:boardId}); }
-  catch(error){return {error:error instanceof Error?error.message:"Verschieben fehlgeschlagen."};}
+  catch(error){return {error:error instanceof TrashError?error.message:"Verschieben fehlgeschlagen."};}
   revLoanBoard(boardId);
 }
 
@@ -152,7 +153,7 @@ export async function deleteInventoryBoardConfirmedAction(
 ): Promise<{ error?: string } | void> {
   const {user} = await requireInventoryBoardManage(boardId);
   try { await moveToTrash(user, "inventory", boardId, confirmation, { inventoryName }); }
-  catch(error) { return {error:error instanceof Error ? error.message : "Verschieben in den Papierkorb fehlgeschlagen."}; }
+  catch(error) { return {error:error instanceof TrashError ? error.message : "Verschieben in den Papierkorb fehlgeschlagen."}; }
   revalidatePath("/intern", "layout"); redirect("/intern/inventar");
 }
 

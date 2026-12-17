@@ -26,7 +26,7 @@ import { env } from "../lib/env";
 after(()=>pool.end());
 
 test("recycle bin preserves all resource types, enforces words/admin-only application deletion and keeps deleted data inaccessible",async()=>{
- assert.match(new URL(process.env.DATABASE_URL!).pathname,/^\/orlina_workflows_test_/);assert.match(env.UPLOAD_DIR,/^\/private\/tmp\/orlina-cashbook-test-/);await mkdir(env.UPLOAD_DIR,{recursive:true});
+ assert.match(new URL(process.env.DATABASE_URL!).pathname,/^\/orlina_workflows_test_/);assert.match(env.UPLOAD_DIR,/^\/(private\/)?tmp\/orlina-cashbook-test-/);await mkdir(env.UPLOAD_DIR,{recursive:true});
  await pool.query("delete from maintenance_runs where name='trash'");
  const [admin,owner,reader]=await db.insert(s.users).values([{username:randomUUID(),role:"admin"},{username:randomUUID()},{username:randomUUID()}]).returning();
  const insert=async(table:any,values:any)=>((await db.insert(table).values(values).returning()) as unknown as any[])[0];

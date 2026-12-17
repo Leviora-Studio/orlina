@@ -7,6 +7,7 @@ import { ArrowRight } from "lucide-react";
 import { DeleteConfirm } from "@/components/DeleteConfirm";
 import Link from "next/link";
 import { notFound } from "next/navigation";
+import { requireUser } from "@/lib/auth";
 import { canEditInventoryBoard, requireInventoryBoardAccess } from "@/lib/inventory";
 import { getInventoryItemById } from "@/lib/inventory-items";
 import {
@@ -50,6 +51,8 @@ export default async function InventoryLoanPage({
 }: {
   params: Promise<{ loanId: string }>;
 }) {
+  // Anmeldung vor jeder Abfrage; fehlende und fremde Vorgänge ergeben 404.
+  await requireUser();
   const { loanId } = await params;
   // getLoanById liefert den öffentlichen Status-Token (inventory_loans.token) bewusst
   // nicht: Sonst könnte das Gremium im Namen des Entleihers handeln.

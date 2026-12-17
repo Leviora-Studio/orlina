@@ -5,9 +5,11 @@
  * Serverseitige HTML→PDF-Erzeugung mit Chromium (playwright-core, Apache-2.0).
  *
  * Sicherheitsmodell: Gerendert werden ausschließlich serverseitig erzeugte
- * Templates mit escapten Nutzerdaten. Jede Anfrage außer `data:`-URLs wird
- * abgebrochen (kein Netzwerk, keine Dateien), eine CSP verbietet Skripte im
- * Dokument. Chromium läuft als ein geteilter Prozess, Seiten werden pro
+ * Templates mit escapten Nutzerdaten. Jede Anfrage außer eingebetteten
+ * Bild-/Schrift-`data:`-URLs wird abgebrochen (kein Netzwerk, keine Dateien),
+ * Seiten-JavaScript ist im Browserkontext abgeschaltet (auch in Kopf-/Fußzeilen,
+ * die die Dokument-CSP nicht erben), und eine CSP verbietet Skripte im
+ * Dokument. Die Warteschlange ist begrenzt (`PdfRendererBusy`). Chromium läuft als ein geteilter Prozess, Seiten werden pro
  * Dokument isoliert erzeugt und sofort geschlossen. Nach einer Leerlaufzeit
  * wird der Browser beendet.
  *
@@ -23,6 +25,8 @@
  * `PdfRendererUnavailable`-Fehler; die Aufrufer fallen dann auf die
  * bisherigen pdf-lib-Generatoren zurück.
  */
+import { AsyncLocalStorage } from "node:async_hooks";
+import { randomUUID } from "node:crypto";
 import type { Browser } from "playwright-core";
 import { PDFArray, PDFDict, PDFDocument, PDFHexString, PDFName, PDFNumber, PDFString } from "pdf-lib";
 
@@ -30,6 +34,14 @@ export class PdfRendererUnavailable extends Error {
   constructor(cause: unknown) {
     super(`Chromium für die PDF-Erzeugung ist nicht verfügbar: ${cause instanceof Error ? cause.message : String(cause)}`);
     this.name = "PdfRendererUnavailable";
+  }
+}
+
+/** Zu viele gleichzeitige PDF-Aufträge: verständliche Meldung statt unbegrenzter Warteschlange. */
+export class PdfRendererBusy extends Error {
+  constructor() {
+    super("Die PDF-Erzeugung ist gerade ausgelastet. Bitte in Kürze erneut versuchen.");
+    this.name = "PdfRendererBusy";
   }
 }
 
@@ -52,11 +64,43 @@ export type RenderOptions = {
 const IDLE_MS = Number(process.env.PDF_CHROMIUM_IDLE_MS) || (process.env.NODE_TEST_CONTEXT ? 300 : 60_000);
 const MAX_PARALLEL = 2;
 const RENDER_TIMEOUT_MS = 60_000;
+/**
+ * Warteschlange begrenzen: Aufträge über dieser Länge oder nach dieser Wartezeit
+ * werden mit `PdfRendererBusy` abgewiesen statt unbegrenzt Speicher zu belegen.
+ * Öffentliche (anonyme) Aufträge nutzen höchstens MAX_PARALLEL - 1 Plätze und eine
+ * kürzere Schlange, damit interne Exporte und Hintergrundaufträge (Antragssiegel,
+ * Belege) immer einen Platz behalten.
+ */
+const MAX_WAITING = 24;
+const MAX_PUBLIC_WAITING = 8;
+const QUEUE_TIMEOUT_MS = 60_000;
+
+export type PdfPriority = "public" | "internal";
+const priorityStore = new AsyncLocalStorage<PdfPriority>();
+/** Führt `fn` mit öffentlicher Priorität aus (anonyme Statusseiten, Vorschau, Entwurfslink). */
+export function withPublicPdfPriority<T>(fn: () => Promise<T>): Promise<T> {
+  return priorityStore.run("public", fn);
+}
+
+/**
+ * Öffentliche PDF-Route: erzeugt das PDF mit öffentlicher Priorität und antwortet bei
+ * ausgelasteter Warteschlange mit 503 + Retry-After statt mit einem Serverfehler.
+ */
+export async function publicPdfResponse(fn: () => Promise<Response>, headers: Record<string, string> = {}): Promise<Response> {
+  try {
+    return await withPublicPdfPriority(fn);
+  } catch (error) {
+    if (!(error instanceof PdfRendererBusy)) throw error;
+    return new Response(error.message, { status: 503, headers: { ...headers, "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "private, no-store", "Retry-After": "30" } });
+  }
+}
 
 let browserPromise: Promise<Browser> | null = null;
 let idleTimer: ReturnType<typeof setTimeout> | null = null;
 let active = 0;
-const waiting: (() => void)[] = [];
+let activePublic = 0;
+type Waiter = { priority: PdfPriority; resolve: () => void };
+const waiting: Waiter[] = [];
 
 async function launch(): Promise<Browser> {
   try {
@@ -88,18 +132,55 @@ function getBrowser(): Promise<Browser> {
   return browserPromise;
 }
 
-async function acquire() {
+function canStart(priority: PdfPriority) {
+  return active < MAX_PARALLEL && (priority === "internal" || activePublic < MAX_PARALLEL - 1);
+}
+
+function start(priority: PdfPriority) {
+  active++;
+  if (priority === "public") activePublic++;
+}
+
+async function acquire(): Promise<PdfPriority> {
+  const priority = priorityStore.getStore() ?? "internal";
   if (idleTimer) {
     clearTimeout(idleTimer);
     idleTimer = null;
   }
-  if (active >= MAX_PARALLEL) await new Promise<void>((resolve) => waiting.push(resolve));
-  active++;
+  if (canStart(priority) && !waiting.some((w) => w.priority === "internal" || priority === "public")) {
+    start(priority);
+    return priority;
+  }
+  const queued = priority === "public" ? waiting.filter((w) => w.priority === "public").length : waiting.length;
+  if (queued >= (priority === "public" ? MAX_PUBLIC_WAITING : MAX_WAITING)) throw new PdfRendererBusy();
+  await new Promise<void>((resolve, reject) => {
+    const waiter: Waiter = { priority, resolve: () => { clearTimeout(timer); resolve(); } };
+    const timer = setTimeout(() => {
+      const index = waiting.indexOf(waiter);
+      if (index >= 0) waiting.splice(index, 1);
+      reject(new PdfRendererBusy());
+    }, QUEUE_TIMEOUT_MS);
+    timer.unref?.();
+    waiting.push(waiter);
+  });
+  return priority;
 }
 
-function release() {
+/** Startet wartende Aufträge in Reihenfolge; interne dürfen öffentliche überholen, wenn deren Kontingent belegt ist. */
+function dispatch() {
+  for (let index = 0; index < waiting.length && active < MAX_PARALLEL; ) {
+    const waiter = waiting[index];
+    if (!canStart(waiter.priority)) { index++; continue; }
+    waiting.splice(index, 1);
+    start(waiter.priority);
+    waiter.resolve();
+  }
+}
+
+function release(priority: PdfPriority) {
   active--;
-  waiting.shift()?.();
+  if (priority === "public") activePublic--;
+  dispatch();
   if (active === 0 && waiting.length === 0) {
     idleTimer = setTimeout(() => {
       const current = browserPromise;
@@ -108,6 +189,18 @@ function release() {
     }, IDLE_MS);
     idleTimer.unref?.();
   }
+}
+
+/** Nur eingebettete Bilder und Schriften laden; alles andere (auch data:text/html) abbrechen. */
+const ALLOWED_DATA_URL = /^data:(?:image\/(?:png|jpeg|gif|webp|svg\+xml)|font\/[a-z0-9.+-]+)[;,]/i;
+
+/** Gemeinsame Kontext-/Seiteneinrichtung: offline, ohne Seiten-JavaScript (Kopf-/Fußzeilen erben die Dokument-CSP nicht). */
+async function openPage(browser: Browser) {
+  const context = await browser.newContext({ offline: true, javaScriptEnabled: false, locale: "de-DE", timezoneId: "Europe/Berlin" });
+  const page = await context.newPage();
+  page.setDefaultTimeout(RENDER_TIMEOUT_MS);
+  await page.route("**/*", (route) => (ALLOWED_DATA_URL.test(route.request().url()) ? route.continue() : route.abort()));
+  return { context, page };
 }
 
 /** Setzt die Dokument-Metadaten, die Chromium selbst nicht schreibt. */
@@ -133,7 +226,8 @@ export type MeasuredPdfBox = {
   hRatio: number;
 };
 
-const MEASURE_URI_PREFIX = "https://orlina-measure.invalid/";
+/** Präfix der Mess-Links; je Rendervorgang mit zufälliger Kennung, damit Inhalte keine Messpunkte vortäuschen können. */
+const measureUriPrefix = () => `https://orlina-measure.invalid/${randomUUID()}/`;
 
 /**
  * Extrahiert die von Chromium tatsächlich paginierten Rechtecke der
@@ -144,6 +238,7 @@ const MEASURE_URI_PREFIX = "https://orlina-measure.invalid/";
 function extractMeasuredBoxes(
   doc: PDFDocument,
   selectors: readonly string[],
+  prefix: string,
   targetSize?: [number, number],
 ): Record<string, MeasuredPdfBox | null> {
   const boxes: Record<string, MeasuredPdfBox | null> = Object.fromEntries(selectors.map((s) => [s, null]));
@@ -164,8 +259,8 @@ function extractMeasuredBoxes(
       const action = dict.lookupMaybe(PDFName.of("A"), PDFDict);
       const uriObj = action?.lookup(PDFName.of("URI"));
       const uri = uriObj instanceof PDFString || uriObj instanceof PDFHexString ? uriObj.decodeText() : null;
-      if (!uri || !uri.startsWith(MEASURE_URI_PREFIX)) continue;
-      const index = Number(uri.slice(MEASURE_URI_PREFIX.length));
+      if (!uri || !uri.startsWith(prefix)) continue;
+      const index = Number(uri.slice(prefix.length));
       if (!Number.isInteger(index) || index < 0 || index >= selectors.length) continue;
       const rect = dict.lookupMaybe(PDFName.of("Rect"), PDFArray);
       if (!rect || rect.size() < 4) continue;
@@ -198,14 +293,11 @@ export async function renderPdfWithBoxes(
   selectors: readonly string[],
   options: RenderOptions = {},
 ): Promise<{ pdf: Uint8Array; boxes: Record<string, MeasuredPdfBox | null> }> {
-  await acquire();
+  const priority = await acquire();
   try {
     const browser = await getBrowser();
-    const context = await browser.newContext({ offline: true, locale: "de-DE", timezoneId: "Europe/Berlin" });
+    const { context, page } = await openPage(browser);
     try {
-      const page = await context.newPage();
-      page.setDefaultTimeout(RENDER_TIMEOUT_MS);
-      await page.route("**/*", (route) => (route.request().url().startsWith("data:") ? route.continue() : route.abort()));
       const margin = options.margin ?? { top: 20, right: 18, bottom: 20, left: 18 };
       const [shortSide, longSide] = (options.format ?? "A4") === "A3" ? [297, 420] : [210, 297];
       const [width, height] = options.landscape ? [longSide, shortSide] : [shortSide, longSide];
@@ -235,6 +327,7 @@ export async function renderPdfWithBoxes(
 
       // 2. Layout-neutrale Link-Marker (position: absolute; inset: 0) injizieren
       // und die tatsächlich paginierten PDF-Rechtecke direkt aus Chromium lesen.
+      const prefix = measureUriPrefix();
       await page.evaluate(
         ({ list, prefix }: { list: readonly string[]; prefix: string }) => {
           list.forEach((selector, index) => {
@@ -249,12 +342,12 @@ export async function renderPdfWithBoxes(
             el.appendChild(anchor);
           });
         },
-        { list: selectors, prefix: MEASURE_URI_PREFIX },
+        { list: selectors, prefix },
       );
 
       const measureBytes = await page.pdf({ ...pdfOptions, tagged: false });
       const measureDoc = await PDFDocument.load(measureBytes, { updateMetadata: false });
-      const boxes = extractMeasuredBoxes(measureDoc, selectors, exactSize);
+      const boxes = extractMeasuredBoxes(measureDoc, selectors, prefix, exactSize);
       return { pdf, boxes };
     } finally {
       await context.close().catch(() => undefined);
@@ -266,20 +359,17 @@ export async function renderPdfWithBoxes(
     }
     throw error;
   } finally {
-    release();
+    release(priority);
   }
 }
 
 /** Rendert ein vollständiges HTML-Dokument zu PDF-Bytes. */
 export async function renderPdf(html: string, options: RenderOptions = {}): Promise<Uint8Array> {
-  await acquire();
+  const priority = await acquire();
   try {
     const browser = await getBrowser();
-    const context = await browser.newContext({ offline: true, locale: "de-DE", timezoneId: "Europe/Berlin" });
+    const { context, page } = await openPage(browser);
     try {
-      const page = await context.newPage();
-      page.setDefaultTimeout(RENDER_TIMEOUT_MS);
-      await page.route("**/*", (route) => (route.request().url().startsWith("data:") ? route.continue() : route.abort()));
       await page.setContent(html, { waitUntil: "load" });
       await page.evaluate(() => document.fonts.ready.then(() => undefined));
       const margin = options.margin ?? { top: 20, right: 18, bottom: 20, left: 18 };
@@ -312,7 +402,7 @@ export async function renderPdf(html: string, options: RenderOptions = {}): Prom
     }
     throw error;
   } finally {
-    release();
+    release(priority);
   }
 }
 

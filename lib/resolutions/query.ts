@@ -6,7 +6,7 @@
 // öffentliche zeigt nur als öffentlich markierte Beschlüsse aktiver Unterregister.
 import { and, asc, count, desc, eq, inArray, isNull, or, sql, type SQL } from "drizzle-orm";
 import { db } from "@/lib/db";
-import { resolutionRegisters, resolutions } from "@/lib/db/schema";
+import { resolutionRegisters, resolutions, type Resolution } from "@/lib/db/schema";
 import { todayInBerlin } from "@/lib/dates";
 
 export const RESOLUTION_PAGE_SIZE = 25;
@@ -154,19 +154,37 @@ export async function resolutionYears(scope: ResolutionScope): Promise<number[]>
   return rows.map((row) => Number(row.year)).sort((a, b) => b - a);
 }
 
+/**
+ * Spalten der öffentlichen Fassung (Whitelist): keine interne Notiz, keine Sitzungsverknüpfung,
+ * keine Bearbeitenden. Neue Spalten sind damit automatisch nicht öffentlich.
+ */
+const publicResolutionColumns = {
+  id: resolutions.id, registerId: resolutions.registerId, number: resolutions.number, title: resolutions.title, body: resolutions.body,
+  decidedOn: resolutions.decidedOn, meetingLabel: resolutions.meetingLabel, votesYes: resolutions.votesYes, votesNo: resolutions.votesNo,
+  votesAbstain: resolutions.votesAbstain, effectiveFrom: resolutions.effectiveFrom, repealedOn: resolutions.repealedOn, repealNote: resolutions.repealNote,
+};
+export type PublicResolution = Pick<Resolution, keyof typeof publicResolutionColumns>;
+
 /** Ein öffentlich sichtbarer Beschluss eines aktiven Unterregisters. */
-export async function getPublicResolution(id: number) {
+export async function getPublicResolution(id: number): Promise<{ resolution: PublicResolution; registerName: string } | null> {
   if (!Number.isSafeInteger(id) || id < 1 || id > 2147483647) return null;
   const [row] = await db
-    .select({ resolution: resolutions, registerName: resolutionRegisters.name })
+    .select({ resolution: publicResolutionColumns, registerName: resolutionRegisters.name })
     .from(resolutions)
     .innerJoin(resolutionRegisters, eq(resolutionRegisters.id, resolutions.registerId))
     .where(and(eq(resolutions.id, id), isNull(resolutions.deletedAt), isNull(resolutionRegisters.deletedAt), eq(resolutions.isPublic, true)));
-  // Interne Notizen gehören nie in die öffentliche Fassung, auch nicht in Props.
-  return row ? { ...row, resolution: { ...row.resolution, internalNote: null } } : null;
+  return row ?? null;
 }
 
-/** Aktive Unterregister für die öffentliche Filterauswahl. */
-export async function publicRegisters() {
-  return db.select({ id: resolutionRegisters.id, name: resolutionRegisters.name }).from(resolutionRegisters).where(isNull(resolutionRegisters.deletedAt)).orderBy(asc(resolutionRegisters.position), asc(resolutionRegisters.name));
+const hasPublicResolution = sql`exists (select 1 from ${resolutions} where ${resolutions.registerId} = ${resolutionRegisters.id} and ${resolutions.isPublic} and ${resolutions.deletedAt} is null)`;
+
+/**
+ * Aktive Unterregister für die Filterauswahl: mit mindestens einem öffentlichen Beschluss,
+ * im internen Gesamtregister zusätzlich die eigenen freigegebenen (`readableIds`).
+ * Namen von Unterregistern ohne öffentliche Beschlüsse erscheinen nie öffentlich.
+ */
+export async function publicRegisters(readableIds: number[] = []) {
+  return db.select({ id: resolutionRegisters.id, name: resolutionRegisters.name }).from(resolutionRegisters)
+    .where(and(isNull(resolutionRegisters.deletedAt), readableIds.length ? or(hasPublicResolution, inArray(resolutionRegisters.id, readableIds)) : hasPublicResolution))
+    .orderBy(asc(resolutionRegisters.position), asc(resolutionRegisters.name));
 }

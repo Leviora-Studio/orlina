@@ -59,6 +59,10 @@ export async function saveInventoryPdfEditsAction(
   if (!att || !item || !board || !(await canEditInventoryBoard(user, board))) {
     return { ok: false, error: "Kein Zugriff." };
   }
+  // Wie bei Karten: Ausweisdokumente werden weder bearbeitet, signiert noch kopiert.
+  if (att.kind === "student_card") {
+    return { ok: false, error: "Der Studierendenausweis kann nicht bearbeitet werden." };
+  }
   if (att.mime !== "application/pdf") {
     return { ok: false, error: "Nur PDF-Dateien können bearbeitet werden." };
   }

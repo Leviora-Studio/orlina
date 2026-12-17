@@ -4,6 +4,7 @@
 "use server";
 
 import { moveToTrash } from "@/lib/trash";
+import { TrashError } from "@/lib/trash-error";
 import { activeRows } from "@/lib/trash-visibility";
 import { and as trashAnd } from "drizzle-orm";
 
@@ -14,6 +15,8 @@ import { z } from "zod";
 import { db } from "@/lib/db";
 import { boardTemplates, boardTemplateStatuses } from "@/lib/db/schema";
 import { requireTemplateManager } from "@/lib/auth";
+import { normalizeOrderIds } from "@/lib/board-order";
+import { isDbId } from "@/lib/db-id";
 
 export type State = { error?: string; success?: string };
 
@@ -85,7 +88,7 @@ export async function renameTemplateAction(
 export async function deleteTemplateAction(templateId: number, confirmation?: unknown,entityName?:unknown): Promise<{ error?: string } | void> {
   const user=await requireTemplateManager();
   try { await moveToTrash(user, "board_template", templateId, confirmation,{entityName}); }
-  catch(error) { return {error:error instanceof Error ? error.message : "Verschieben in den Papierkorb fehlgeschlagen."}; }
+  catch(error) { return {error:error instanceof TrashError ? error.message : "Verschieben in den Papierkorb fehlgeschlagen."}; }
   revalidatePath("/vorlagen/boards"); revalidatePath("/intern", "layout"); revalidatePath("/");
 }
 
@@ -134,13 +137,16 @@ export async function reorderTemplateStatusesAction(
   orderedIds: number[],
 ): Promise<void> {
   await requireTemplateManager();
+  if (!isDbId(templateId)) return;
   const rows = await db
     .select({ id: boardTemplateStatuses.id })
     .from(boardTemplateStatuses)
     .where(trashAnd(activeRows.boardTemplateStatuses, eq(boardTemplateStatuses.templateId, templateId)));
   const valid = new Set(rows.map((r) => r.id));
-  const ordered = orderedIds.filter((id) => valid.has(id));
-  for (const r of rows) if (!ordered.includes(r.id)) ordered.push(r.id);
+  // Eindeutige, zur Vorlage gehörende IDs; fehlende Spalten hinten anhängen.
+  const ordered = normalizeOrderIds(orderedIds).filter((id) => valid.has(id));
+  const placed = new Set(ordered);
+  for (const r of rows) if (!placed.has(r.id)) ordered.push(r.id);
   await db.transaction(async (tx) => {
     for (let i = 0; i < ordered.length; i++) {
       await tx

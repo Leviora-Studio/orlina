@@ -6,22 +6,32 @@ import { readFile } from "node:fs/promises";
 import { and, eq } from "drizzle-orm";
 import { db } from "@/lib/db";
 import { cashbookWorkingFiles } from "@/lib/db/schema";
-import { requireUser } from "@/lib/auth";
+import { getCurrentUser } from "@/lib/auth";
 import { requireCashbookEntry } from "@/lib/cashbook/access";
 import { absPath, contentDisposition } from "@/lib/attachments";
+import { isDbId } from "@/lib/db-id";
+
+const headers = { "Cache-Control": "private, no-store", "Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff" };
 
 export async function GET(_request: Request, { params }: { params: Promise<{ id: string; fileId: string }> }) {
+  const user = await getCurrentUser();
+  if (!user) return new Response("Bitte zuerst anmelden.", { status: 401, headers });
   const { id, fileId } = await params;
+  let entry;
   try {
-    const { entry } = await requireCashbookEntry(await requireUser(), Number(id));
+    ({ entry } = await requireCashbookEntry(user, Number(id)));
+  } catch {
+    return new Response("Sie haben nicht die nötigen Rechte.", { status: 403, headers });
+  }
+  try {
     const numericFileId = Number(fileId);
-    const [file] = Number.isSafeInteger(numericFileId) && numericFileId > 0 && numericFileId <= 2147483647
+    const [file] = isDbId(numericFileId)
       ? await db.select().from(cashbookWorkingFiles).where(and(eq(cashbookWorkingFiles.id, numericFileId), eq(cashbookWorkingFiles.entryId, entry.id)))
       : [];
-    if (!file?.path || !file.mime) return new Response("Datei nicht verfügbar.", { status: 404 });
+    if (!file?.path || !file.mime) return new Response("Datei nicht verfügbar.", { status: 404, headers });
     const bytes = await readFile(absPath(file.path));
-    return new Response(new Uint8Array(bytes), { headers: { "Content-Type": file.mime, "Content-Disposition": contentDisposition(file.filename, "attachment"), "Cache-Control": "private, no-store", "Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff" } });
+    return new Response(new Uint8Array(bytes), { headers: { ...headers, "Content-Type": file.mime, "Content-Disposition": contentDisposition(file.filename, "attachment") } });
   } catch {
-    return new Response("Sie haben nicht die nötigen Rechte.", { status: 403 });
+    return new Response("Datei nicht verfügbar.", { status: 404, headers });
   }
 }

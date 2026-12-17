@@ -157,6 +157,16 @@ export type SubmissionOptions<T> = {
     validated: ValidatedApplicationFields,
   ) => Promise<T | null>;
   /**
+   * Optionaler, rein lesender Vorabcheck VOR Kartennummer-Reservierung und
+   * Dateispeicherung (z. B. Idempotenz-Replay/-Konflikt). Ein Ergebnis bricht
+   * ohne jeden Schreibzugriff ab; `preflightTx` bleibt die verbindliche,
+   * gesperrte Prüfung für parallele Requests.
+   */
+  preflightRead?: (
+    prepared: PreparedUpload[],
+    validated: ValidatedApplicationFields,
+  ) => Promise<T | null>;
+  /**
    * Läuft am ENDE derselben Transaktion, nachdem Karte, Aktivität, Nummer und
    * Anhänge geschrieben sind. Genutzt, um den Idempotenz-Datensatz atomar mit
    * der Karte anzulegen.
@@ -198,7 +208,7 @@ export async function listPublicLocations(options:{includeFinance?:boolean}={}):
  .innerJoin(applicationFormModules,and(eq(applicationFormModules.id,1),eq(applicationFormModules.activeModule,locations.module)))
  .innerJoin(boardStatuses,trashAnd(activeRows.boardStatuses, and(eq(boardStatuses.id,locations.targetStatusId),eq(boardStatuses.boardId,locations.targetBoardId))))
  .innerJoin(boards,trashAnd(activeRows.boards, eq(boards.id,locations.targetBoardId)))
- .where(trashAnd(activeRows.locations, and(eq(locations.enabled,true),isNull(boards.inventoryBoardId),sql`(${locations.module}='locations' OR ${boards.isApplicationBoard}=true)`))).orderBy(asc(locations.position),asc(locations.id));
+ .where(trashAnd(activeRows.locations, and(eq(locations.enabled,true),isNull(boards.inventoryBoardId),isNull(boards.closedAt),sql`(${locations.module}='locations' OR ${boards.isApplicationBoard}=true)`))).orderBy(asc(locations.position),asc(locations.id));
  const fieldRows=rows.length?await db.select({boardId:boardCardFields.boardId,key:boardCardFields.fieldKey}).from(boardCardFields).where(and(inArray(boardCardFields.boardId,rows.map(row=>row.boardId)),eq(boardCardFields.visible,true))):[];
  const result:PublicApplicationLocation[]=[];
  for(const row of rows){
@@ -286,15 +296,19 @@ export async function submitPublicApplication<T = never>(
                 eq(boardStatuses.id, location.targetStatusId),
                 eq(boardStatuses.boardId, location.targetBoardId),
                 isNull(boards.inventoryBoardId),
+                isNull(boards.closedAt),
               )),
             )
             .limit(1)
         )[0]
       : undefined;
   // Finanzanträge werden ausschließlich über das Antragsportal gestellt. Der Hinweis nur
-  // für Standorte, die das Portal gerade ohnehin öffentlich anbietet; deaktivierte oder
-  // ruhende Standorte erhalten dieselbe Meldung wie nicht vorhandene (kein Existenzorakel).
-  if (location?.module === "finance" && location.enabled && moduleState?.activeModule === "finance") {
+  // für Standorte, die das Portal gerade tatsächlich anbietet (aktiviert und vollständig
+  // geroutet); alle anderen erhalten dieselbe Meldung wie nicht vorhandene (kein Existenzorakel).
+  if (
+    location?.module === "finance" && location.enabled && moduleState?.activeModule === "finance" &&
+    (await listPublicLocations({ includeFinance: true })).some(entry => entry.id === location.id)
+  ) {
     return {
       ok: false,
       reason: "location",
@@ -411,6 +425,16 @@ export async function submitPublicApplication<T = never>(
   const writtenPaths: string[] = [];
   const savedUploads: {upload:PreparedUpload;saved:Awaited<ReturnType<typeof saveAntragBuffer>>}[]=[];
 
+  if (opts.preflightRead) {
+    const early = await opts.preflightRead(prepared, {
+      locationId: parsed.data.locationId,
+      title: parsed.data.title,
+      applicant: parsed.data.applicant,
+      email: parsed.data.email,
+    });
+    if (early != null) return { ok: false, reason: "aborted", value: early };
+  }
+
   try {
     const reserved=await db.execute(sql`SELECT nextval(pg_get_serial_sequence('cards','id'))::integer AS id`);
     cardId=Number(reserved.rows[0].id);
@@ -424,7 +448,7 @@ export async function submitPublicApplication<T = never>(
           const [freshBoard]=await tx.select().from(boards).where(trashAnd(activeRows.boards, eq(boards.id,targetBoardId))).for("share");
           const [freshLocation]=await tx.select().from(locations).where(trashAnd(activeRows.locations, eq(locations.id,location.id))).for("share");
           const [freshStatus]=await tx.select().from(boardStatuses).where(trashAnd(activeRows.boardStatuses, and(eq(boardStatuses.id,targetStatusId),eq(boardStatuses.boardId,targetBoardId)))).for("share");
-          if(!freshModule||freshModule.activeModule!==location.module||!freshLocation?.enabled||freshLocation.module!==location.module||freshLocation.targetBoardId!==targetBoardId||freshLocation.targetStatusId!==targetStatusId||!freshBoard||freshBoard.inventoryBoardId!=null||!freshStatus||(location.module==="finance"&&!freshBoard.isApplicationBoard))throw new ApplicationRoutingChangedError("Das Formular wurde zwischenzeitlich umgestellt. Bitte die Seite neu laden und den Standort erneut auswählen.");
+          if(!freshModule||freshModule.activeModule!==location.module||!freshLocation?.enabled||freshLocation.module!==location.module||freshLocation.targetBoardId!==targetBoardId||freshLocation.targetStatusId!==targetStatusId||!freshBoard||freshBoard.inventoryBoardId!=null||freshBoard.closedAt!=null||!freshStatus||(location.module==="finance"&&!freshBoard.isApplicationBoard))throw new ApplicationRoutingChangedError("Das Formular wurde zwischenzeitlich umgestellt. Bitte die Seite neu laden und den Standort erneut auswählen.");
           // Vor JEDEM Schreibzugriff: Aufrufer darf abbrechen (Idempotenz).
           // Die Transaktion bleibt dann schreibfrei — ein Commit ohne Wirkung.
           if (opts.preflightTx) {

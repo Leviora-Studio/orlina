@@ -3,11 +3,11 @@
 "use server";
 import {requireAdmin} from "@/lib/auth";
 import {revalidatePath} from "next/cache";
-import {setApplicationModule,type ApplicationModule} from "@/lib/application-form-modules";
+import {ApplicationModuleError,setApplicationModule,type ApplicationModule} from "@/lib/application-form-modules";
 export async function changeApplicationModuleAction(module:ApplicationModule,enabled:boolean,revision:number,confirmation:string){
  const user=await requireAdmin();
  try{await setApplicationModule(user,module,enabled,revision,confirmation);}
- catch(error){return {error:error instanceof Error?error.message:"Modul konnte nicht geändert werden."};}
+ catch(error){return {error:error instanceof ApplicationModuleError?error.message:"Modul konnte nicht geändert werden."};}
  for(const path of ["/","/admin/standorte","/admin/finanzantraege-formular"])revalidatePath(path);
  return {success:true};
 }

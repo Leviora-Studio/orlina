@@ -4,6 +4,9 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { and, eq, isNull, sql } from "drizzle-orm";
+import { inventoryAttachments, inventoryLoans } from "@/lib/db/schema";
+import { activeRows } from "@/lib/trash-visibility";
 import { allowFormRequest } from "@/lib/rate-limit";
 import { AUSWEIS_MIME } from "@/lib/constants";
 import { validateUploadContent } from "@/lib/attachments";
@@ -20,6 +23,7 @@ import {
 export type PublicContractState = { error?: string; ok?: boolean };
 
 const MAX_SIGNED_UPLOADS = 5;
+class PublicUploadRejected extends Error {}
 
 /**
  * Entleiher lädt den unterschriebenen Leihvertrag (Scan/Foto) hoch. Append-only,
@@ -61,7 +65,20 @@ export async function uploadSignedContractAction(
     return { error: "Maximale Anzahl erreicht." };
   }
 
-  await addInventoryAttachment(loan.itemId, "loan_contract", file, null, loan.id, { publicContract: "Unterschriebener Leihvertrag über den Status-Link" });
+  // Status und Höchstzahl erneut unter Zeilensperre des Vorgangs prüfen: parallele
+  // Uploads überschreiten den Deckel nicht und treffen keinen inzwischen beendeten Vorgang.
+  try {
+    await addInventoryAttachment(loan.itemId, "loan_contract", file, null, loan.id, { publicContract: "Unterschriebener Leihvertrag über den Status-Link" }, async (tx) => {
+      const [locked] = await tx.select({ status: inventoryLoans.status }).from(inventoryLoans).where(eq(inventoryLoans.id, loan.id)).for("update");
+      if (!locked || (locked.status !== "requested" && locked.status !== "contract_provided")) throw new PublicUploadRejected("Für diesen Vorgang sind keine Uploads mehr möglich.");
+      const [count] = await tx.select({ value: sql<number>`count(*)::int` }).from(inventoryAttachments)
+        .where(and(activeRows.inventoryAttachments, eq(inventoryAttachments.loanId, loan.id), eq(inventoryAttachments.kind, "loan_contract"), isNull(inventoryAttachments.uploadedBy)));
+      if ((count?.value ?? 0) >= MAX_SIGNED_UPLOADS) throw new PublicUploadRejected("Maximale Anzahl erreicht.");
+    });
+  } catch (error) {
+    if (error instanceof PublicUploadRejected) return { error: error.message };
+    throw error;
+  }
   // Nur anhängen — den Status stellt der Entleiher bewusst per „Vertrag
   // einsenden" weiter (submitContractAction), nicht schon beim Hochladen.
   revalidatePath(`/inventar/status/${token}`);

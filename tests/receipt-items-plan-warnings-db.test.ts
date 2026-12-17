@@ -104,7 +104,7 @@ test("receipt items and over-planning warnings", { timeout: 240_000 }, () => wit
     const reserveRows = [{ itemId: rolls.id, amount: "1", budgetTitle: "1500", accountId: account.id }];
     const reserve = await budgetPlanWarnings(admin, cardId, reserveRows, { explicitItems: true });
     assert.deepEqual(reserve.map((w) => [w.level, w.budgetTitle, w.reserve, w.liveAfter]), [["reserve", "1500", 99990, 1500]]);
-    assert.equal((await budgetPlanWarnings(writer, cardId, reserveRows, { explicitItems: true }))[0].reserve, null, "no amounts without finance access");
+    assert.deepEqual(await budgetPlanWarnings(writer, cardId, reserveRows, { explicitItems: true }), [], "no warnings without finance access");
 
     // 1200: Live 40 € + 25 € > 50 € (Überplanung), gebucht 0 € + 25 € ≤ 50 €.
     // 1300: schon diese Einplanung allein (60 €) übersteigt 50 € (Überbuchung). 1400: ausreichend.
@@ -113,10 +113,8 @@ test("receipt items and over-planning warnings", { timeout: 240_000 }, () => wit
     const t1200 = warnings.find((w) => w.budgetTitle === "1200")!;
     assert.deepEqual([t1200.planned, t1200.liveAfter, t1200.bookedAfter, t1200.titleName], [5000, 6500, 2500, "Veranstaltungen"]);
 
-    // Board-Schreibende ohne Finanzfreigabe erhalten Hinweise ohne Beträge; Lesende keine Prüfung.
-    const anonymous = await budgetPlanWarnings(writer, cardId, rows, { explicitItems: true });
-    assert.equal(anonymous.length, 2);
-    assert.ok(anonymous.every((w) => w.planned == null && w.liveAfter == null && w.bookedAfter == null));
+    // Ohne Finanzfreigabe keine Hinweise (die Einstufung allein verriete den Spielraum, ORL-R2-033); Lesende keine Prüfung.
+    assert.deepEqual(await budgetPlanWarnings(writer, cardId, rows, { explicitItems: true }), []);
     assert.deepEqual(await budgetPlanWarnings(reader, cardId, rows, { explicitItems: true }), []);
 
     // Nach dem Speichern wächst nichts mehr: dieselbe Einplanung löst keine Hinweise aus.

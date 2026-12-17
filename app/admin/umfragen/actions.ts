@@ -4,6 +4,7 @@
 "use server";
 
 import { moveToTrash } from "@/lib/trash";
+import { TrashError } from "@/lib/trash-error";
 import { activeRows } from "@/lib/trash-visibility";
 import { and as trashAnd } from "drizzle-orm";
 
@@ -11,9 +12,9 @@ import { revalidatePath } from "next/cache";
 import { and, eq, max } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "@/lib/db";
-import { boards, boardStatuses, feedbackAreas } from "@/lib/db/schema";
+import { feedbackAreas } from "@/lib/db/schema";
 import { FEEDBACK_REQUIRED_CARD_FIELD_KEYS } from "@/lib/constants";
-import { lockLocationBoard, missingBoardFields, missingBoardFieldsMessage } from "@/lib/location-board-fields";
+import { lockRoutingTarget, missingBoardFields, missingBoardFieldsMessage } from "@/lib/location-board-fields";
 import { requireAdmin } from "@/lib/auth";
 import { isForeignKeyViolation, isUniqueViolation } from "@/lib/db-errors";
 import { sanitizeSingleLine } from "@/lib/text";
@@ -120,7 +121,7 @@ export async function renameFeedbackAreaAction(
 export async function deleteFeedbackAreaAction(areaId: number, confirmation?: unknown): Promise<{ error?: string } | void> {
   const user=await requireAdmin();
   try { await moveToTrash(user, "feedback", areaId, confirmation); }
-  catch(error) { return {error:error instanceof Error ? error.message : "Verschieben in den Papierkorb fehlgeschlagen."}; }
+  catch(error) { return {error:error instanceof TrashError ? error.message : "Verschieben in den Papierkorb fehlgeschlagen."}; }
   revalidatePath("/admin/umfragen"); revalidatePath("/intern", "layout"); revalidatePath("/");
 }
 
@@ -157,31 +158,13 @@ export async function setFeedbackAreaTargetAction(
   if (!Number.isInteger(statusId) || statusId <= 0) {
     return { error: "Ungültige Ziel-Spalte." };
   }
-  // Wie beim Standort-Routing: Leih-System-Boards scheiden als Ziel aus
-  // (Begründung in app/admin/standorte/actions.ts).
-  const [zielBoard] = await db
-    .select({ inventoryBoardId: boards.inventoryBoardId })
-    .from(boards)
-    .where(trashAnd(activeRows.boards, eq(boards.id, boardId)))
-    .limit(1);
-  if (!zielBoard) return { error: "Ungültiges Ziel-Board." };
-  if (zielBoard.inventoryBoardId != null) {
-    return {
-      error:
-        "Leihvorgang-Boards können kein Ziel sein — sie werden über das Inventar verwaltet. Bitte ein normales Board wählen.",
-    };
-  }
-  const [status] = await db
-    .select({ id: boardStatuses.id })
-    .from(boardStatuses)
-    .where(trashAnd(activeRows.boardStatuses, and(eq(boardStatuses.id, statusId), eq(boardStatuses.boardId, boardId))))
-    .limit(1);
-  if (!status) {
-    return { error: "Die Spalte gehört nicht zum gewählten Board." };
-  }
+  // Wie beim Standort-Routing: Leih-System-Boards und gesperrte Boards scheiden
+  // als Ziel aus; geprüft unter der Board-Sperre (Begründung in
+  // app/admin/standorte/actions.ts).
   try {
     const result=await db.transaction(async tx=>{
-      await lockLocationBoard(tx,boardId);
+      const target=await lockRoutingTarget(tx,boardId,statusId);
+      if("error" in target)return target;
       const missing=await missingBoardFields(boardId,FEEDBACK_REQUIRED_CARD_FIELD_KEYS,tx);
       if(missing.length)return {error:missingBoardFieldsMessage(missing)};
       await tx.update(feedbackAreas).set({targetBoardId:boardId,targetStatusId:statusId}).where(eq(feedbackAreas.id,areaId));
@@ -218,8 +201,9 @@ export async function toggleFeedbackAreaEnabledAction(
   // ließe sich ein Bereich aktivieren, dem ein zweiter Admin gerade das
   // Routingziel entzogen hat.
   const geaendert = await db.transaction(async tx=>{
-    if(!area.enabled&&area.targetBoardId){
-      await lockLocationBoard(tx,area.targetBoardId);
+    if(!area.enabled&&area.targetBoardId&&area.targetStatusId){
+      const target=await lockRoutingTarget(tx,area.targetBoardId,area.targetStatusId);
+      if("error" in target)return target;
       const missing=await missingBoardFields(area.targetBoardId,FEEDBACK_REQUIRED_CARD_FIELD_KEYS,tx);
       if(missing.length)return {error:missingBoardFieldsMessage(missing)};
     }

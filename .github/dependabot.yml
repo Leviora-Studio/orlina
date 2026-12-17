@@ -1,5 +1,5 @@
-# Hält die per SHA/Digest gepinnten Actions und das Basis-Image aktuell
-# (Pull Requests, kein automatisches Mergen).
+# Hält npm-Abhängigkeiten, die per SHA/Digest gepinnten Actions und das
+# Basis-Image aktuell (Pull Requests, kein automatisches Mergen).
 version: 2
 updates:
   - package-ecosystem: github-actions
@@ -10,3 +10,8 @@ updates:
     directory: /
     schedule:
       interval: weekly
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 10

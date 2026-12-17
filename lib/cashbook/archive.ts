@@ -7,9 +7,9 @@ import { z } from "zod";
 import { db, pool, schema } from "@/lib/db";
 import { cashbookArchive, cashbookArchiveJobs, cashbookActivity, cashbookEntries, cashbooks, cashbookSupplementArchives, cashbookSupplements, users, type User } from "@/lib/db/schema";
 import { encryptSecret, decryptSecret } from "@/lib/crypto";
-import { isSafeExternalUrl } from "@/lib/url-guard";
 import { uploadAntragArchive, testConnection } from "@/lib/nextcloud";
-import { nextcloudConfigError, retainedNextcloudPassword } from "@/lib/nextcloud-config";
+import { withArchiveDeliverySlot } from "@/lib/archive-delivery-slots";
+import { isAllowedNextcloudUrl, nextcloudConfigError, retainedNextcloudPassword } from "@/lib/nextcloud-config";
 import { sanitizeSegment } from "@/lib/attachment-organization";
 import { requireCashbook } from "./access";
 import { verifyCashbookFiles } from "./source-files";
@@ -40,7 +40,7 @@ export async function cashbookArchiveSettings(user: User, bookId: number): Promi
 export async function saveCashbookArchive(user: User, bookId: number, revision: number, raw: unknown) {
  const input = cashbookArchiveConfigSchema.parse(raw);
  if (!Number.isSafeInteger(revision) || revision < 0) throw new Error("Bitte die Einstellungen neu laden.");
- if (input.ncUrl && (!isSafeExternalUrl(input.ncUrl) || new URL(input.ncUrl).protocol !== "https:")) throw new Error("Bitte eine öffentliche HTTPS-WebDAV-URL eingeben.");
+ if (input.ncUrl && !isAllowedNextcloudUrl(input.ncUrl)) throw new Error("Bitte eine öffentliche HTTPS-WebDAV-URL ohne Zugangsdaten, Parameter oder Anker eingeben.");
  if ([input.ncUrl,input.ncUsername,input.targetFolder].some(value => /[\x00-\x1f\x7f]/.test(value))) throw new Error("URL, Benutzername und Stammordner dürfen keine Steuerzeichen enthalten.");
  const invalid = nextcloudConfigError({ ncUrl: input.ncUrl || null, ncUsername: input.ncUsername || null, targetFolder: input.targetFolder || null });
  if (invalid) throw new Error(invalid);
@@ -78,6 +78,9 @@ export function cashbookArchiveFolder(bookingNumber:string, number:string) { ret
 export async function maybeArchiveCashbookEntry(entryId:number) {
  if (!Number.isSafeInteger(entryId)||entryId<1||entryId>2147483647) return;
  await syncCashbookDocuments(entryId);
+ await withArchiveDeliverySlot(()=>deliverCashbookEntry(entryId));
+}
+async function deliverCashbookEntry(entryId:number) {
  const client=await pool.connect();
  try {
   const lock=await client.query<{locked:boolean}>("select pg_try_advisory_lock($1,$2) as locked",[LOCK_NS,entryId]);
@@ -136,16 +139,18 @@ export async function archiveSupplementDocuments() {
  .innerJoin(cashbookSupplements,eq(cashbookSupplements.entryId,cashbookEntries.id))
  .where(and(activeRows.cashbooks,isNull(cashbookSupplementArchives.archivedAt),isNotNull(cashbookArchiveJobs.archivedAt),eq(cashbookArchive.enabled,true)));
  for(const row of jobs){
-  const file=row.supplement.files.find(f=>f.id===row.job.fileId);if(!file||!row.entry.bookingDate||!row.config.ncUrl||!row.config.ncUsername||!row.config.ncPasswordEnc||!row.config.targetFolder)continue;
+  const file=row.supplement.files.find(f=>f.id===row.job.fileId);const {ncUrl,ncUsername,ncPasswordEnc,targetFolder}=row.config;if(!file||!row.entry.bookingDate||!ncUrl||!ncUsername||!ncPasswordEnc||!targetFolder)continue;
+  await withArchiveDeliverySlot(async()=>{
   const client=await pool.connect();
-  try{const locked=await client.query<{locked:boolean}>("select pg_try_advisory_lock($1,$2) locked",[LOCK_NS,row.entry.id]);if(!locked.rows[0]?.locked)continue;
+  try{const locked=await client.query<{locked:boolean}>("select pg_try_advisory_lock($1,$2) locked",[LOCK_NS,row.entry.id]);if(!locked.rows[0]?.locked)return;
    try{
     const [fresh]=await db.select().from(cashbookSupplementArchives).where(and(eq(cashbookSupplementArchives.entryId,row.entry.id),eq(cashbookSupplementArchives.fileId,file.id)));
-    if(fresh?.archivedAt)continue;await verifyCashbookFiles([{...file,obsolete:false}]);
+    if(fresh?.archivedAt)return;await verifyCashbookFiles([{...file,obsolete:false}]);
     const target=row.main.archivePath!;const slash=target.lastIndexOf("/");
-    await uploadAntragArchive({creds:{url:row.config.ncUrl,username:row.config.ncUsername,password:decryptSecret(row.config.ncPasswordEnc)},targetFolder:slash<0?"/":target.slice(0,slash)||"/",subfolder:target.slice(slash+1),folders:[],files:[{id:1,relPath:file.path,filename:file.filename,folderId:null}]});
+    await uploadAntragArchive({creds:{url:ncUrl,username:ncUsername,password:decryptSecret(ncPasswordEnc)},targetFolder:slash<0?"/":target.slice(0,slash)||"/",subfolder:target.slice(slash+1),folders:[],files:[{id:1,relPath:file.path,filename:file.filename,folderId:null}]});
     await db.transaction(async tx=>{await tx.update(cashbookSupplementArchives).set({archivedAt:new Date()}).where(and(eq(cashbookSupplementArchives.entryId,row.entry.id),eq(cashbookSupplementArchives.fileId,file.id)));await tx.insert(cashbookActivity).values({cashbookId:row.book.id,entryId:row.entry.id,userId:row.book.ownerId,type:"nextcloud_archived",detail:{comment:`Unterlage nacharchiviert: ${file.filename}`,sha256:file.sha256}});});
    }finally{await client.query("select pg_advisory_unlock($1,$2)",[LOCK_NS,row.entry.id]);}
   }catch(error){console.error("[cashbook-archive] Supplement delivery remains queued",error instanceof Error?error.name:"Error");}finally{client.release();}
+  });
  }
 }

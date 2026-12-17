@@ -135,6 +135,19 @@ export const POST = withPublicApi500(async function POST(req: Request) {
     },
     {
       activityDetail: "Antrag über die öffentliche API eingereicht",
+      // Ungesperrter Vorabcheck vor Dateispeicherung und ID-Reservierung: Replays und
+      // Konflikte schreiben so keine Dateien. Verbindlich bleibt preflightTx.
+      preflightRead: async (prepared, validated) => {
+        const hit = await db.transaction(tx => findIdempotencyRecordTx(
+          tx,
+          SCOPE_PUBLIC_APPLICATION,
+          keyHash,
+          computeRequestFingerprint(validated, prepared),
+          clientHash,
+        ));
+        if (!hit) return null;
+        return hit.conflict ? { kind: "conflict" } : { kind: "replay", cardId: hit.cardId };
+      },
       // Läuft als Erstes in der Transaktion — vor jedem Schreibzugriff.
       preflightTx: async (tx, prepared, validated) => {
         // Serialisiert parallele Requests mit demselben Key: der zweite wartet
@@ -189,11 +202,11 @@ export const POST = withPublicApi500(async function POST(req: Request) {
       .where(trashAnd(activeRows.cards, eq(cards.id, result.value.cardId)))
       .limit(1);
     if (!card?.token) {
-      // Karte zwischenzeitlich gelöscht (Cascade räumt den Schlüssel normal
-      // mit ab) — generisch bleiben, nichts Internes preisgeben.
+      // Karte zwischenzeitlich gelöscht (Papierkorb oder endgültig) — der Schlüssel
+      // bleibt verbraucht; generisch bleiben, nichts Internes preisgeben.
       return publicApiError(
-        500,
-        "Beim Einreichen ist ein Fehler aufgetreten. Bitte versuche es erneut.",
+        409,
+        "Die Einreichung zu diesem Idempotency-Key ist nicht mehr verfügbar. Bitte einen neuen Schlüssel verwenden.",
       );
     }
     return NextResponse.json(

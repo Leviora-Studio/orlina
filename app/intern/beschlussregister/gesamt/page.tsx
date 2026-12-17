@@ -18,9 +18,11 @@ const BASE = "/intern/beschlussregister/gesamt";
  */
 export default async function InternalTotalRegisterPage({ searchParams }: { searchParams: Promise<Record<string, string | string[] | undefined>> }) {
   const user = await requireUser();
-  const [registers, readable] = await Promise.all([publicRegisters(), accessibleRegisters(user)]);
-  const ids = registers.map((register) => register.id);
+  const readable = await accessibleRegisters(user);
   const internalIds = readable.map((register) => register.id);
+  // Unterregister mit öffentlichen Beschlüssen plus die eigenen freigegebenen.
+  const registers = await publicRegisters(internalIds);
+  const ids = registers.map((register) => register.id);
   const filters = parseResolutionFilters(await searchParams, ids);
   const scope: ResolutionScope = { registerIds: ids, publicOnly: true, internalRegisterIds: internalIds };
   const [result, years] = await Promise.all([listResolutions(scope, filters), resolutionYears(scope)]);
@@ -35,7 +37,7 @@ export default async function InternalTotalRegisterPage({ searchParams }: { sear
           : "Alle öffentlichen Beschlüsse aller Unterregister, genau wie im öffentlichen Beschlussregister."}
       />
       {registers.length === 0 ? (
-        <div className="card px-6 py-10 text-center text-sm text-muted">Es gibt noch kein Unterregister.</div>
+        <div className="card px-6 py-10 text-center text-sm text-muted">Aktuell gibt es keine Beschlüsse, die du hier sehen kannst.</div>
       ) : (
         <>
           <ResolutionFilterForm action={BASE} q={filters.q} status={filters.status} statuses={STATUS_FILTERS} sort={filters.sort} sorts={SORT_OPTIONS} year={filters.year ? String(filters.year) : ""} years={years} registers={registers} selectedRegisters={filters.registerIds} visibility={filters.visibility} showVisibility={withInternal} />

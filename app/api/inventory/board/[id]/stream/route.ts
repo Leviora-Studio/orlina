@@ -19,13 +19,13 @@ export async function GET(
   { params }: { params: Promise<{ id: string }> },
 ) {
   const user = await getCurrentUser();
-  if (!user) return new Response("Unauthorized", { status: 401 });
+  if (!user) return new Response("Unauthorized", { status: 401, headers: { "Cache-Control": "private, no-store" } });
 
   const { id } = await params;
   const boardId = Number(id);
   const board = await getInventoryBoardById(boardId);
   if (!board || !(await canAccessInventoryBoard(user, board))) {
-    return new Response("Forbidden", { status: 403 });
+    return new Response("Forbidden", { status: 403, headers: { "Cache-Control": "private, no-store" } });
   }
 
   const session = await getSession();

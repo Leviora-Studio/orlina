@@ -194,6 +194,7 @@ export const extraSchemas = {
       "id",
       "cardId",
       "kind",
+      "uploadPurpose",
       "filename",
       "mime",
       "size",

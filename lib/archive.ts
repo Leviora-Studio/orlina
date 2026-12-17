@@ -21,6 +21,7 @@ import {
 } from "@/lib/db/schema";
 import { decryptSecret } from "@/lib/crypto";
 import { uploadAntragArchive } from "@/lib/nextcloud";
+import { withArchiveDeliverySlot } from "@/lib/archive-delivery-slots";
 import { loadBudgetPositions } from "@/lib/card-budget-db";
 import { budgetTitles } from "@/lib/card-budget";
 import { isBoardTriggerAvailable } from "@/lib/board-trigger-policy";
@@ -95,24 +96,28 @@ export async function maybeArchive(cardId: number): Promise<void> {
   await db.execute(sql`select queue_nextcloud_archive(${cardId})`);
   // Lock auf einer fest ausgecheckten Verbindung halten (session-scoped), damit
   // Erwerb und Freigabe garantiert auf demselben pg-Client laufen.
-  const client = await pool.connect();
-  try {
-    const res = await client.query<{ locked: boolean }>(
-      "SELECT pg_try_advisory_lock($1, $2) AS locked",
-      [ARCHIVE_LOCK_NS, cardId],
-    );
-    if (!res.rows[0]?.locked) return; // andere Archivierung dieser Karte läuft bereits
+  // Begrenzte Zahl gleichzeitiger Zustellungen (je eine gehaltene Verbindung);
+  // ohne freien Platz bleibt der Auftrag für den Worker gespeichert.
+  await withArchiveDeliverySlot(async () => {
+    const client = await pool.connect();
     try {
-      await archiveLocked(cardId, drizzle(client, { schema }));
+      const res = await client.query<{ locked: boolean }>(
+        "SELECT pg_try_advisory_lock($1, $2) AS locked",
+        [ARCHIVE_LOCK_NS, cardId],
+      );
+      if (!res.rows[0]?.locked) return; // andere Archivierung dieser Karte läuft bereits
+      try {
+        await archiveLocked(cardId, drizzle(client, { schema }));
+      } finally {
+        await client.query("SELECT pg_advisory_unlock($1, $2)", [
+          ARCHIVE_LOCK_NS,
+          cardId,
+        ]);
+      }
     } finally {
-      await client.query("SELECT pg_advisory_unlock($1, $2)", [
-        ARCHIVE_LOCK_NS,
-        cardId,
-      ]);
+      client.release();
     }
-  } finally {
-    client.release();
-  }
+  });
 }
 
 /** Cancel only after a fresh check under the card lock. A concurrent move

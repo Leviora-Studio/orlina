@@ -8,8 +8,7 @@ import { eq } from "drizzle-orm";
 import { db } from "@/lib/db";
 import { cards, attachments } from "@/lib/db/schema";
 import { absPath, contentDisposition } from "@/lib/attachments";
-import { resolveApplicationCardId } from "@/lib/public-status";
-import { PUBLIC_ATTACHMENT_KINDS } from "@/lib/constants";
+import { isPublicStatusAttachment, resolveApplicationCardId } from "@/lib/public-status";
 import { verifyStoredApplicationPdf } from "@/lib/application-portal/verify";
 import { parseApiId } from "@/lib/api";
 import { isValidStatusToken } from "@/lib/public-status-url";
@@ -17,7 +16,6 @@ import { rateLimit, requestClientKey } from "@/lib/rate-limit";
 
 export const dynamic = "force-dynamic";
 
-const PUBLIC = new Set<string>(PUBLIC_ATTACHMENT_KINDS);
 
 /**
  * Öffentlicher Datei-Abruf über den Status-Token.
@@ -48,7 +46,7 @@ export async function GET(
 
   // Antragsportal: frühere Fassungen sind öffentlich, der Antragsbescheid erst nach der Kartensperre.
   const portalVisible = row?.att.kind === "previous_version" || (row?.att.kind === "decision" && row.lockedAt != null);
-  if (!row || row.cardToken !== token || (!PUBLIC.has(row.att.kind) && !portalVisible)) {
+  if (!row || row.cardToken !== token || (!isPublicStatusAttachment(row.att) && !portalVisible)) {
     return new Response("Not found", { status: 404 });
   }
   // Feedback-Tokens gehören NICHT hierher: Eine Feedback-Karte ist eine ganz

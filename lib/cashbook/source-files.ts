@@ -5,7 +5,7 @@ import { activeRows } from "@/lib/trash-visibility";
 import { and as trashAnd } from "drizzle-orm";
 import {createHash,randomUUID} from "node:crypto";
 import {mkdir,open,link,unlink,readFile} from "node:fs/promises";
-import {dirname} from "node:path";
+import {dirname,posix} from "node:path";
 import {and,eq,sql} from "drizzle-orm";
 import {db} from "@/lib/db";
 import {attachments,boards,cards,cashbookEntries,type User} from "@/lib/db/schema";
@@ -33,7 +33,7 @@ export async function copyAttachment(bookId:number,cardId:number,source:typeof a
  const matches=await db.select({files:cashbookEntries.files}).from(cashbookEntries).where(trashAnd(activeRows.cashbookEntries, and(eq(cashbookEntries.cashbookId,bookId),sql`exists(select 1 from jsonb_array_elements(${cashbookEntries.files}) f where f->>'sourceAttachmentId'=${String(source.id)} and f->>'sourceCardId'=${String(cardId)})`))).limit(1);
  const existing=matches[0]?.files.find(f=>f.sourceAttachmentId===source.id&&f.sourceCardId===cardId&&f.kind===kind);
  if(existing){
-  if(!existing.path.startsWith(`cashbooks/${bookId}/`))throw new Error("Die gespeicherte Datei liegt nicht im Kassenbuchbereich.");
+  if(posix.normalize(existing.path)!==existing.path||!existing.path.startsWith(`cashbooks/${bookId}/`))throw new Error("Die gespeicherte Datei liegt nicht im Kassenbuchbereich.");
   await verifyCashbookFiles([{...existing,obsolete:false}]);
   return {...existing,obsolete:false};
  }

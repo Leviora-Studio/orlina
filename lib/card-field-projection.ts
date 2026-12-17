@@ -30,10 +30,32 @@ export function maskHiddenFinanceCardFields<T extends object>(value: T, visible:
   return maskHiddenCardFields(value, new Set([...visible, ...FINANCE_DISCLOSED_FIELDS]));
 }
 
+/**
+ * Antragsnummer für generierte Dateinamen (z. B. `<Nr>_Q<n>.pdf`): bei ausgeblendetem
+ * Feld `number` entfällt der Präfix, damit der Name die verborgene Nummer nicht verrät.
+ */
+export function visibleCardNumber(number: string | null, visible: ReadonlySet<string>): string | null {
+  return visible.has("number") ? number : null;
+}
+
+/**
+ * Erstellungs-/Statustexte sind Momentaufnahmen. Verweise auf andere Karten (Ersatzantrag)
+ * oder Boards (Jahresübertrag) werden verallgemeinert: Der Leser der Karte hat dort
+ * nicht zwingend Zugriff, und die Nummer folgt der Feldsichtbarkeit des anderen Boards.
+ */
+function projectLifecycleDetail(detail: string | null): string | null {
+  if (detail == null) return null;
+  const replaced = /^(Antrag über das Antragsportal eingereicht) \(ersetzt Antrag [^\n]*\)$/.exec(detail);
+  if (replaced) return `${replaced[1]} (ersetzt einen früheren Antrag)`;
+  const transferred = /^In das Haushaltsjahr (\d{4}) übertragen: /.exec(detail);
+  if (transferred) return `In das Haushaltsjahr ${transferred[1]} übertragen`;
+  return detail;
+}
+
 /** Historical free-form details can retain disabled values and private paths. */
 export function visibleActivityDetail(event: { type: string; detail: string | null }, visible: ReadonlySet<string>, applicationBoard = false): string | null {
   if (event.type === "budget_plan" || event.type === "budget_plan_correction") return applicationBoard ? event.detail : event.type === "budget_plan" ? "Haushaltstitel-Einplanung aktualisiert" : "Korrektureintrag der Einplanung";
-  if (event.type === "status" || event.type === "created") return event.detail;
+  if (event.type === "status" || event.type === "created") return projectLifecycleDetail(event.detail);
   if (event.type === "assignee") return visible.has("assignee") ? event.detail : null;
   if (event.type === "deadline") return visible.has("deadline") ? event.detail : null;
   const labels: Record<string, string> = {

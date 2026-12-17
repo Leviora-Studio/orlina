@@ -32,9 +32,11 @@ export function OverviewTable({ items, total, hiddenPrices = 0 }: { items: Overv
                 <td className={T.tdId}>{it.number ?? DASH}</td>
                 <td className={`${T.td} min-w-[14rem] font-medium text-primary`}>{it.name}</td>
                 <td className={`${T.td} whitespace-nowrap`}>
-                  <span className={`inline-flex h-6 items-center whitespace-nowrap rounded-md px-2 text-xs font-medium ${conditionClass(it.condition)}`}>
-                    {conditionLabel(it.condition)}
-                  </span>
+                  {it.condition == null ? DASH : (
+                    <span className={`inline-flex h-6 items-center whitespace-nowrap rounded-md px-2 text-xs font-medium ${conditionClass(it.condition)}`}>
+                      {conditionLabel(it.condition)}
+                    </span>
+                  )}
                 </td>
                 <td className={T.tdId}>{it.serialNumber ?? DASH}</td>
                 <td className={`${T.td} whitespace-nowrap tabular-nums text-secondary`}>

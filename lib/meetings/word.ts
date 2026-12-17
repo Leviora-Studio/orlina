@@ -9,6 +9,7 @@ import {db} from "@/lib/db";
 import {meetingAreas,meetingDocuments,meetings,type User} from "@/lib/db/schema";
 import {absPath,deleteStoredFile,displayFileName,saveNamedBuffer} from "@/lib/attachments";
 import {MAX_UPLOAD_BYTES} from "@/lib/constants";
+import {reportErrorMessage} from "@/lib/reports/errors";
 import {env} from "@/lib/env";
 import {MeetingError,lockAreaSettings,requireArea,requireMeeting,visibleTopics} from "./access";
 import {agendaTopics} from "./agenda";
@@ -27,7 +28,7 @@ export async function uploadWordTemplate(user:User,areaId:number,file:File,revis
   await requireArea(user,areaId,"settings");checkRevision(revision);
   if(!/\.(docx|dotx)$/i.test(file.name)||!file.size||file.size>MAX_UPLOAD_BYTES)throw new MeetingError("Bitte eine DOCX- oder DOTX-Vorlage bis 25 MB auswählen.");
   const bytes=Buffer.from(await file.arrayBuffer());let configuration:MeetingWordConfiguration;
-  try{configuration=inspectWordTemplate(bytes).configuration;}catch(error){throw new MeetingError(error instanceof Error?error.message:"Ungültige Wordvorlage.");}
+  try{configuration=inspectWordTemplate(bytes).configuration;}catch(error){throw new MeetingError(reportErrorMessage(error,"Ungültige Wordvorlage.","word-template-upload"));}
   const stored=await saveNamedBuffer(`meeting-areas/${areaId}/word-templates`,displayFileName(file.name),bytes,"application/octet-stream");
   let oldPath:string|null=null;
   try{
@@ -44,7 +45,7 @@ export async function uploadWordTemplate(user:User,areaId:number,file:File,revis
 export async function saveWordConfiguration(user:User,areaId:number,configuration:MeetingWordConfiguration,revision:number){
   const area=await requireArea(user,areaId,"settings");checkRevision(revision);
   if(!area.wordTemplatePath)throw new MeetingError("Bitte zuerst eine Wordvorlage hochladen.");
-  try{validateWordConfiguration(await readFile(absPath(area.wordTemplatePath)),configuration);}catch(error){throw new MeetingError(error instanceof Error?error.message:"Ungültige Vorlageneinstellungen.");}
+  try{validateWordConfiguration(await readFile(absPath(area.wordTemplatePath)),configuration);}catch(error){throw new MeetingError(reportErrorMessage(error,"Ungültige Vorlageneinstellungen.","word-template-configuration"));}
   await db.transaction(async tx=>{
     const current=await lockAreaSettings(tx,user,areaId);
     if(!current||current.wordTemplateRevision!==revision||current.wordTemplatePath!==area.wordTemplatePath)throw new MeetingError("Die Vorlage wurde zwischenzeitlich geändert. Bitte neu laden.");
@@ -86,7 +87,7 @@ export async function buildMeetingAgendaWord(user:User,id:number):Promise<Buffer
   }
   const date=meeting.startsAt,values={SITZUNGSTITEL:meeting.title,GREMIUM:meeting.committee,ORT:meeting.location,SITZUNGSLEITUNG:meeting.chair,DATUM:date?date.toLocaleDateString("de-DE",{timeZone:"Europe/Berlin"}):"",BEGINN:date?date.toLocaleTimeString("de-DE",{timeZone:"Europe/Berlin",hour:"2-digit",minute:"2-digit"}):"",ISO_DATUM:date?.toISOString()??""};
   let output:Buffer;
-  try{output=buildWordFromTemplate(template,area.wordConfiguration,{topics:items,settings:meeting,values});}catch(error){throw new MeetingError(error instanceof Error?error.message:"Der Wordexport konnte nicht erstellt werden.");}
+  try{output=buildWordFromTemplate(template,area.wordConfiguration,{topics:items,settings:meeting,values});}catch(error){throw new MeetingError(reportErrorMessage(error,"Der Wordexport konnte nicht erstellt werden.","word-export"));}
   const current=await requireMeeting(user,id,"manage"),currentArea=await requireArea(user,meeting.areaId,"manage");
   if(current.revision!==meeting.revision||currentArea.wordTemplateRevision!==area.wordTemplateRevision)throw new MeetingError("Die Sitzung oder Vorlage wurde zwischenzeitlich geändert. Bitte den Export erneut starten.");
   return output;

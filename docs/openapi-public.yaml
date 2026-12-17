@@ -227,8 +227,9 @@ paths:
         "409":
           description: "Der `Idempotency-Key` wurde bereits für eine andere Einreichung verwendet — entweder
             mit abweichenden Daten oder von einem anderen Client. Ein Replay gibt den geheimen
-            Status-Link zurück und ist deshalb an den ursprünglichen Einreicher gebunden. Abhilfe in
-            beiden Fällen: einen neuen Schlüssel erzeugen."
+            Status-Link zurück und ist deshalb an den ursprünglichen Einreicher gebunden. Ebenfalls
+            `409`, wenn die ursprüngliche Einreichung inzwischen gelöscht wurde. Abhilfe in allen
+            Fällen: einen neuen Schlüssel erzeugen."
           content:
             application/json:
               schema:
@@ -442,8 +443,9 @@ paths:
         "409":
           description: "Der `Idempotency-Key` wurde bereits für eine andere Einreichung verwendet — entweder
             mit abweichenden Daten oder von einem anderen Client. Ein Replay gibt den geheimen
-            Status-Link zurück und ist deshalb an den ursprünglichen Einreicher gebunden. Abhilfe in
-            beiden Fällen: einen neuen Schlüssel erzeugen."
+            Status-Link zurück und ist deshalb an den ursprünglichen Einreicher gebunden. Ebenfalls
+            `409`, wenn die ursprüngliche Einreichung inzwischen gelöscht wurde. Abhilfe in allen
+            Fällen: einen neuen Schlüssel erzeugen."
           content:
             application/json:
               schema:
@@ -789,8 +791,9 @@ components:
                 - integer
                 - "null"
               minimum: 0
-              description: Genehmigter Gesamtbetrag in Cent; null = nicht eingetragen, 0 = ausdrücklich null Euro.
-                Keine Konten oder Einzelpositionen.
+              description: Genehmigter Gesamtbetrag in Cent; null = nicht eingetragen, Feld am Board ausgeblendet
+                oder Antrag auf einem Antragsboard mit Sperrspalten noch nicht gesperrt; 0 =
+                ausdrücklich null Euro. Keine Konten oder Einzelpositionen.
         status:
           type: object
           required:

@@ -162,11 +162,12 @@ export async function applyTriggerAssignments(
     await db.transaction(async (tx) => {
       // Kartensperre serialisiert gleichzeitige Trigger derselben Karte.
       const [locked] = await tx
-        .select({ id: cards.id })
+        .select({ id: cards.id, lockedAt: cards.lockedAt })
         .from(cards)
         .where(trashAnd(activeRows.cards, eq(cards.id, cardId)))
         .for("update");
-      if (!locked) return;
+      // Inzwischen dauerhaft gesperrte Karten bleiben eingefroren (Prüfung unter der Sperre).
+      if (!locked || locked.lockedAt) return;
       const current = (
         await tx
           .select({ userId: cardAssignees.userId })

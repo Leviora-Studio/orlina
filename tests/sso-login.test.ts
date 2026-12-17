@@ -14,6 +14,8 @@ test("OIDC callback accepts optional offline access and retains live SSO validat
   const entry = join(dir, "callback.cjs");
   type Fixture = {
     session: Record<string, unknown>;
+    oauth: Record<string, unknown> | undefined;
+    revoked: string[];
     tokens: Record<string, unknown>;
     introspection: Record<string, unknown> | null;
     userinfo: { sub: string } | null;
@@ -25,7 +27,7 @@ test("OIDC callback accepts optional offline access and retains live SSO validat
   const context = globalThis as unknown as { __loginTest: Fixture };
   const mocks: Record<string, string> = {
     "@/lib/env": 'export const env={APP_BASE_URL:"https://orlina.example",OIDC_CLIENT_ID:"orlina"}',
-    "@/lib/auth/session": 'export async function getSession(){return globalThis.__loginTest.session} export async function saveSession(){globalThis.__loginTest.saved++}',
+    "@/lib/auth/session": 'export async function getSession(){return globalThis.__loginTest.session} export async function saveSession(){globalThis.__loginTest.saved++} export async function readOidcState(){return globalThis.__loginTest.oauth} export async function clearOidcState(){globalThis.__loginTest.oauth=undefined}',
     "@/lib/auth/provision": 'export async function provisionUser(){return globalThis.__loginTest.provision}',
     "@/lib/oidc": `
       export async function exchangeCode(uri,code,verifier){
@@ -37,6 +39,7 @@ test("OIDC callback accepts optional offline access and retains live SSO validat
         return {sub:"subject"};
       }
       export async function introspectSsoToken(){return globalThis.__loginTest.introspection}
+      export async function revokeToken(token){globalThis.__loginTest.revoked.push(token)}
       export async function fetchUserInfo(){return globalThis.__loginTest.userinfo}
     `,
   };
@@ -56,16 +59,16 @@ test("OIDC callback accepts optional offline access and retains live SSO validat
   function reset(refresh = true) {
     const token = `synthetic-${++sequence}`;
     context.__loginTest = {
-      session: { userId: 99, accessToken: "stale-access", refreshToken: "stale-refresh", ...refreshIdentity("stale-subject", "stale-refresh"),
-        oauth: { state: "state", nonce: "nonce", verifier: "verifier", redirectUri: "https://orlina.example/api/auth/callback", next: "/intern/konto" } },
+      session: { userId: 99, accessToken: "stale-access", refreshToken: "stale-refresh", ...refreshIdentity("stale-subject", "stale-refresh") },
+      oauth: { state: "state", nonce: "nonce", verifier: "verifier", redirectUri: "https://orlina.example/api/auth/callback", next: "/intern/konto" }, revoked: [],
       tokens: { id_token: "verified-id", access_token: token, expires_in: 3600, scope: "openid profile email", ...(refresh ? { refresh_token: token } : {}) },
       introspection: { active: true, client_id: "orlina", sub: "subject", exp: Math.floor(Date.now() / 1000) + 3600 },
       userinfo: { sub: "subject" }, provision: { ok: true, userId: 1, sessionVersion: 3 }, saved: 0, exchanges: 0, verified: true,
     };
     return context.__loginTest;
   }
-  async function login(state = "state") {
-    const response = await loaded.exports.GET({ nextUrl: new URL(`https://orlina.example/api/auth/callback?code=code&state=${state}`) });
+  async function login(state = "state", extra = "") {
+    const response = await loaded.exports.GET({ nextUrl: new URL(`https://orlina.example/api/auth/callback?code=code&state=${state}${extra}`) });
     return response.headers.get("location");
   }
   try {
@@ -77,7 +80,9 @@ test("OIDC callback accepts optional offline access and retains live SSO validat
       assert.equal(f.session.refreshToken, f.tokens.refresh_token);
       assert.deepEqual({ ssoSubject: f.session.ssoSubject, refreshTokenHash: f.session.refreshTokenHash }, refreshIdentity("subject", f.tokens.refresh_token as string));
       assert.ok(Number(f.session.authExpiresAt) >= before + SESSION_TTL_SECONDS * 1000);
-      assert.equal(f.session.oauth, undefined); assert.equal(f.saved, 1);
+      assert.equal(f.oauth, undefined); assert.equal(f.saved, 1);
+      // Tokens der früheren Anmeldung werden am SSO widerrufen.
+      assert.deepEqual(f.revoked.sort(), ["stale-access", "stale-refresh"]);
     });
     await t.test("offline refresh tokens without exp or sub retain their verified identity binding", async () => {
       const f = reset(); f.tokens.scope += " offline_access";
@@ -123,6 +128,11 @@ test("OIDC callback accepts optional offline access and retains live SSO validat
       const f = reset();
       assert.equal(await login("wrong"), "https://orlina.example/login?error=state");
       assert.equal(f.exchanges, 0);
+      // ORL-R2-035: fremde Aufrufe (auch mit ?error=) verbrauchen den laufenden Login-State nicht.
+      assert.equal(await login("wrong", "&error=access_denied"), "https://orlina.example/login?error=state");
+      assert.ok(f.oauth, "pending login state survives a forged callback");
+      assert.equal(await login("state", "&error=access_denied"), "https://orlina.example/login?error=access_denied");
+      assert.equal(f.oauth, undefined);
       reset().provision = { ok: false, error: "inactive" };
       assert.equal(await login(), "https://orlina.example/login?error=inactive");
     });

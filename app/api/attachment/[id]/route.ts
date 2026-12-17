@@ -10,7 +10,7 @@ import { db } from "@/lib/db";
 import { cards, attachments } from "@/lib/db/schema";
 import { getCurrentUser } from "@/lib/auth";
 import { canAccessBoard, getBoardById } from "@/lib/authz";
-import { absPath, contentDisposition } from "@/lib/attachments";
+import { absPath, fileResponseHeaders } from "@/lib/attachments";
 import { getVisibleFieldKeys } from "@/lib/board-fields";
 import { isCardAttachmentVisible } from "@/lib/card-attachment-visibility";
 import { parseApiId } from "@/lib/api";
@@ -61,8 +61,7 @@ export async function GET(
 
   return new Response(new Uint8Array(buf), {
     headers: {
-      "Content-Type": att.mime,
-      "Content-Disposition": contentDisposition(att.filename, "inline"),
+      ...fileResponseHeaders(att.mime, att.filename),
       "Content-Length": String(buf.length),
       "X-Content-Type-Options": "nosniff",
       // Interne Anhänge (inkl. Studierendenausweis) nie in Browser-/Proxy-Caches.

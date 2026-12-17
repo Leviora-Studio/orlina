@@ -79,11 +79,12 @@ export const pageQuerySchema = z.object({
     .transform(Number)
     .pipe(z.number().int().min(0).max(1000000))
     .default(0),
-});
-export function pagination(req: Request) {
-  return pageQuerySchema.safeParse(
-    Object.fromEntries(new URL(req.url).searchParams),
-  );
+}).strict();
+/** Strict like the card search: unknown query parameters are rejected (`allowed` lists endpoint extras). */
+export function pagination(req: Request, allowed: string[] = []) {
+  const params = Object.fromEntries(new URL(req.url).searchParams);
+  for (const key of allowed) delete params[key];
+  return pageQuerySchema.safeParse(params);
 }
 
 function fieldVisible(key: string): SQL {
@@ -110,7 +111,10 @@ export async function queryApiCards(
     tokenAllowsBoard(ctx, b.id),
   );
   const boardId = options.boardId ?? p.boardId;
-  if (boardId && !accessible.some((b) => b.id === boardId))
+  // `options.boardId` stammt aus einer bereits per canAccessBoard geprüften Pfad-Route
+  // (wie GET /boards/{id} und /cards/{id}, auch Archiv-Lesezugriff); freie Filter
+  // müssen in der Liste der zugänglichen Boards liegen.
+  if (boardId && boardId !== options.boardId && !accessible.some((b) => b.id === boardId))
     return apiError(404, "Board nicht gefunden.");
   const ids = boardId ? [boardId] : accessible.map((b) => b.id);
   const paged = options.paginated || p.limit != null || p.offset != null;

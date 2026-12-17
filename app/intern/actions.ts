@@ -8,7 +8,7 @@ import { db } from "@/lib/db";
 import { userBoardOrder } from "@/lib/db/schema";
 import { requireUser } from "@/lib/auth";
 import { getAccessibleBoards } from "@/lib/authz";
-import { savePersonalOrder } from "@/lib/board-order";
+import { normalizeOrderIds, savePersonalOrder } from "@/lib/board-order";
 import { accessibleAreas } from "@/lib/meetings/access";
 import { accessibleRegisters } from "@/lib/resolutions/access";
 import { accessibleCashbooks } from "@/lib/cashbook/access";
@@ -17,7 +17,9 @@ import { accessibleCashbooks } from "@/lib/cashbook/access";
 export async function reorderBoardsAction(orderedIds: number[]): Promise<void> {
   const user = await requireUser();
   const accessible = new Set((await getAccessibleBoards(user)).map((b) => b.id));
-  const valid = orderedIds.filter((id) => accessible.has(id));
+  // Nur eindeutige, zugängliche IDs (höchstens so viele wie sichtbare Boards).
+  const valid = normalizeOrderIds(orderedIds).filter((id) => accessible.has(id));
+  if (!valid.length) return;
   await db.transaction(async (tx) => {
     for (let i = 0; i < valid.length; i++) {
       await tx

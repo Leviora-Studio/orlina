@@ -18,11 +18,11 @@ export function oauthError(error: string, description: string, status = 400) {
 // Dieselbe Herleitung der echten Client-IP wie überall (lib/client-ip.ts):
 // X-Real-IP bzw. der LETZTE X-Forwarded-For-Eintrag, nie der fälschbare erste.
 const MCP_RATE_KEY = deriveKey("mcp-rate-limit");
-export function oauthRate(req: Request, scope: string, limit = 60) {
+export function oauthRate(req: Request, scope: string, limit = 60, windowMs = 60_000) {
   const key = createHmac("sha256", MCP_RATE_KEY)
     .update(clientIpFromHeaders(req.headers))
     .digest("hex");
-  return rateLimit(`mcp-${scope}:${key}`, limit, 60_000);
+  return rateLimit(`mcp-${scope}:${key}`, limit, windowMs);
 }
 export async function oauthForm(req: Request) {
   if (

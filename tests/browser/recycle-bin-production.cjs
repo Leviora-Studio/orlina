@@ -24,8 +24,8 @@ const assert=require('node:assert/strict');
   const suffix=randomUUID();for(const role of ['admin','user']){const id=(await q('insert into users(username,role) values ($1,$2) returning id',[`trash-${role}-${suffix}`,role])).rows[0].id;users.push(id);await q('update users set sub=$1 where id=$2',['synthetic:'+id,id]);}const[admin,owner]=users;
   browser=await chromium.launch({executablePath:process.env.CHROME_PATH,headless:true});
   for(const width of [1400,390]){
-   const context=await browser.newContext({viewport:{width,height:1000}});await context.addCookies([{name:'orlina_session',value:await sealData(sso.session(admin),{password:process.env.AUTH_SECRET}),url:base,httpOnly:true,sameSite:'Lax'}]);const page=await context.newPage();
-   const ownerContext=await browser.newContext({viewport:{width,height:1000}});await ownerContext.addCookies([{name:'orlina_session',value:await sealData(sso.session(owner),{password:process.env.AUTH_SECRET}),url:base,httpOnly:true,sameSite:'Lax'}]);const ownerPage=await ownerContext.newPage();
+   const context=await browser.newContext({viewport:{width,height:1000}});await context.addCookies([{name:'__Host-orlina_session',secure:true,value:await sealData(sso.session(admin),{password:process.env.AUTH_SECRET}),url:base,httpOnly:true,sameSite:'Lax'}]);const page=await context.newPage();
+   const ownerContext=await browser.newContext({viewport:{width,height:1000}});await ownerContext.addCookies([{name:'__Host-orlina_session',secure:true,value:await sealData(sso.session(owner),{password:process.env.AUTH_SECRET}),url:base,httpOnly:true,sameSite:'Lax'}]);const ownerPage=await ownerContext.newPage();
    const name=`Papierkorb Test ${width} ${suffix}`;
    const id=(await q('insert into boards(name,owner_id,is_application_board) values ($1,$2,true) returning id',[name,owner])).rows[0].id;resources.push(['board',id]);
    const status=(await q("insert into board_statuses(board_id,name,is_lock_column) values ($1,'Angenommen',true) returning id",[id])).rows[0].id;

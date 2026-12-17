@@ -3,6 +3,7 @@
 
 import { bookedFinalStatusError } from "@/lib/card-final-status";
 import { moveToTrash } from "@/lib/trash";
+import { boardAllowedAccountIds } from "@/lib/fiscal-years";
 import { activeRows } from "@/lib/trash-visibility";
 import { and as trashAnd } from "drizzle-orm";
 import { effectiveDoneStatusId } from "@/lib/board-trigger-policy";
@@ -142,6 +143,7 @@ async function buildCardValues(
   board: Board,
   input: CardWriteInput,
   memberIds: Set<number>,
+  currentAccountId: number | null = null,
 ): Promise<ApiResult<{ value: CardColumns; assigneeUserIds?: number[] }>> {
   // Nur am Board AKTIVIERTE optionale Felder dürfen geschrieben werden — sonst
   // erlaubte die API mehr als die Web-UI (die deaktivierte Felder ausblendet
@@ -233,6 +235,9 @@ async function buildCardValues(
         .where(trashAnd(activeRows.accounts, eq(accounts.id, input.accountId)))
         .limit(1);
       if (!a) return fail(400, `accountId ${input.accountId} existiert nicht.`);
+      // Same rule as the web editor: board/fiscal-year account selection; the current account stays valid.
+      const allowed = input.accountId === currentAccountId ? null : await boardAllowedAccountIds(board);
+      if (allowed !== null && !allowed.includes(input.accountId)) return fail(400, `accountId ${input.accountId} ist für dieses Board nicht freigegeben.`);
       v.accountId = input.accountId;
     }
   }
@@ -433,6 +438,7 @@ export async function updateCardViaApi(
     board,
     input,
     new Set(members.map((m) => m.id)),
+    card.accountId,
   );
   if (!built.ok) return built;
   const { value: builtCols, assigneeUserIds } = built.value;
@@ -457,7 +463,7 @@ export async function updateCardViaApi(
       .where(trashAnd(activeRows.boardStatuses, eq(boardStatuses.id, card.statusId)))
       .limit(1);
     oldStatusName = old?.name ?? "?";
-    if (!card.lockedAt) update.resubmittedAt = null; // Statuswechsel hebt „Nachgereicht" auf
+    // „Nachgereicht" is cleared inside the transaction once the lock state is known (see below).
     // newStatusId statt target.id: target kann (TOCTOU – Spalte zwischenzeitlich
     // gelöscht) undefined sein; newStatusId ist garantiert gesetzt.
     update.doneSince = doneSinceForStatus(
@@ -483,6 +489,14 @@ export async function updateCardViaApi(
     const fresh = await guardBudgetCardUpdate(tx, card.id, update);
     if (fresh.lockedAt && Object.keys(input).some(key => !["statusId", "position"].includes(key))) throw new CardFrozenError();
     if (!fullWrite && (!(await canMoveBoardCard(user, board, fresh, input.statusId!, tx)) || fresh.statusId !== card.statusId)) throw new OfficeMoveDenied();
+    // Re-evaluate the move under the card lock: a concurrent move, booking or lock must not
+    // produce duplicate activities/triggers, a trigger error (500) or a wrongly cleared flag.
+    if (moveTo) {
+      if (fresh.statusId !== card.statusId) throw new CardMovedConcurrently();
+      const finalError = await bookedFinalStatusError(card.id, board, moveTo.id, tx);
+      if (finalError) throw new CardMoveRejected(finalError);
+      if (!fresh.lockedAt) update.resubmittedAt = null; // Statuswechsel hebt „Nachgereicht" auf
+    }
     if (input.budgetPositions) await writeBudgetPositions(tx, fresh, input.budgetPositions, input.budgetRevision!, visible!);
     if (Object.keys(update).length > 0) {
       await tx.update(cards).set(update).where(eq(cards.id, card.id));
@@ -499,6 +513,8 @@ export async function updateCardViaApi(
   }); } catch (e) {
     if (e instanceof CardFrozenError) return fail(409, e.message);
     if (e instanceof OfficeMoveDenied) return fail(403, "Dieser Statuswechsel ist nicht mehr erlaubt. Bitte neu laden.");
+    if (e instanceof CardMovedConcurrently) return fail(409, "Die Karte wurde zwischenzeitlich verschoben. Bitte neu laden.");
+    if (e instanceof CardMoveRejected) return fail(409, e.message);
     if (e instanceof BudgetValidationError) return fail(400, e.message);
     throw e;
   }
@@ -531,3 +547,5 @@ export async function updateCardViaApi(
 }
 
 class OfficeMoveDenied extends Error {}
+class CardMovedConcurrently extends Error {}
+class CardMoveRejected extends Error {}

@@ -693,6 +693,20 @@ test("extended API and OAuth/MCP enforce live rights, privacy, file safety and t
         assert.ok(init.result.serverInfo);
         const list = await (await call("tools/list")).json();
         assert.equal(list.result.tools.length, mcpTools.length);
+        // JSON-RPC batches would multiply tool calls per rate-limited request (ORL-R2-007).
+        const batch = await mcp(
+          new Request(resource, {
+            method: "POST",
+            headers: {
+              authorization: `Bearer ${access}`,
+              "content-type": "application/json",
+              accept: "application/json, text/event-stream",
+            },
+            body: JSON.stringify([1, 2].map((id) => ({ jsonrpc: "2.0", id, method: "tools/list", params: {} }))),
+          }),
+        );
+        assert.equal(batch.status, 400);
+        assert.equal((await batch.json()).error.code, -32600);
         const info = await (
           await call("tools/call", { name: "get_api_info", arguments: {} })
         ).json();

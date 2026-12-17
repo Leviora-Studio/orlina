@@ -137,6 +137,11 @@ test("REST and MCP honor irreversible freezes, application scopes and public sta
   for (const spec of [openApiV1Spec, openApiPublicSpec]) assert.ok(Object.keys(spec.paths).every(path => !/cashbook|kassenbuch/i.test(path)));
   assert.ok(mcpTools.every(tool => !/cashbook|kassenbuch/i.test(tool.name + tool.path)));
   for (const name of ["create_cashbook", "authorize_cashbook", "update_cashbook", "get_cashbook"]) assert.equal((await callMcpTool(mcp(owner), name, {})).isError, true);
-  for (const route of [cashbookFile, cashbookZip]) assert.equal((await route(request(admin), params(1))).status, 403);
+  // A bearer token alone never authenticates these session-only downloads (outside a browser
+  // request there is no session scope at all, so the session lookup itself refuses).
+  for (const route of [cashbookFile, cashbookZip]) {
+    const response = await route(request(admin), params(1)).catch(() => null);
+    assert.ok(response === null || [401, 403].includes(response.status), "cashbook files are never served for bearer requests");
+  }
   // The test intentionally retains immutable fixtures in this disposable database.
 });

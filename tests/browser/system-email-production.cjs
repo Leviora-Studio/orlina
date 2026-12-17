@@ -39,7 +39,7 @@ const assert = require('node:assert/strict');
     await query("insert into board_statuses(board_id,name) values ($1,'Loans')",[systemId]);
     browser = await chromium.launch({ executablePath: process.env.CHROME_PATH, headless: true });
     const context = await browser.newContext({viewport:{width:1400,height:1000}});
-    await context.addCookies([{name:'orlina_session',value:await sealData(sso.session(userId),{password:process.env.AUTH_SECRET}),url:base,httpOnly:true,sameSite:'Lax'}]);
+    await context.addCookies([{name:'__Host-orlina_session',secure:true,value:await sealData(sso.session(userId),{password:process.env.AUTH_SECRET}),url:base,httpOnly:true,sameSite:'Lax'}]);
     const page = await context.newPage(); const errors=[]; page.on('pageerror',error=>errors.push(error.message));
     assert.equal((await page.goto(`${base}/admin/email`)).status(),200);
     await page.getByLabel('SMTP-Host',{exact:true}).fill('localhost');

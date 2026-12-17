@@ -26,6 +26,14 @@ export const INVENTORY_ATTACHMENT_LABELS: Record<
 };
 
 /**
+ * Arten, die intern direkt am Gegenstand hochgeladen werden dürfen. Der
+ * Studierendenausweis entsteht ausschließlich mit der öffentlichen Leihanfrage
+ * (am Vorgang) und wird intern weder hochgeladen noch bearbeitet.
+ */
+export const INTERNAL_INVENTORY_UPLOAD_KINDS: readonly InventoryAttachmentKind[] =
+  INVENTORY_ATTACHMENT_KINDS.filter((kind) => kind !== "student_card");
+
+/**
  * Arten, die über den öffentlichen Status-Token abrufbar sind. Bewusst als
  * Whitelist: Ein neu ergänzter kind ist damit standardmäßig NICHT öffentlich.
  * `student_card` (Ausweisdokument) darf hier niemals auftauchen.

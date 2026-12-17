@@ -13,8 +13,10 @@
 --
 -- Läuft in EINER Transaktion und bricht ab, wenn die Demo-Daten schon existieren.
 -- Alles Angelegte ist mit „Demo" bzw. dem Benutzerpräfix „demo." erkennbar.
--- Demo-Nutzer haben kein SSO-Subject und können sich nicht anmelden; sie dienen
--- nur als Zuweisungen, Gruppenmitglieder und Freigabeempfänger.
+-- Demo-Nutzer sind lokal deaktiviert und tragen ein nicht übernehmbares
+-- Platzhalter-Subject („demo:…“): Ein gleichnamiges SSO-Konto kann sie beim
+-- ersten Login nicht übernehmen (JIT-Adoption greift nur bei leerem Subject).
+-- Sie dienen nur als Zuweisungen, Gruppenmitglieder und Freigabeempfänger.
 -- Dateianhänge werden bewusst NICHT erzeugt (sie bräuchten Dateien im Upload-Volume).
 
 BEGIN;
@@ -67,11 +69,11 @@ BEGIN
   END IF;
 
   -- ---------------------------------------------------------------- Nutzer & Gruppen
-  INSERT INTO users (username, name, email, role) VALUES
-    ('demo.anna',  'Anna Becker',   'anna.becker@example.org',  'user'),
-    ('demo.ben',   'Ben Schulz',    'ben.schulz@example.org',   'user'),
-    ('demo.clara', 'Clara Neumann', 'clara.neumann@example.org','template_manager'),
-    ('demo.david', 'David Wolf',    'david.wolf@example.org',   'user')
+  INSERT INTO users (username, sub, name, email, role, is_active) VALUES
+    ('demo.anna',  'demo:anna',  'Anna Becker',   'anna.becker@example.org',  'user', false),
+    ('demo.ben',   'demo:ben',   'Ben Schulz',    'ben.schulz@example.org',   'user', false),
+    ('demo.clara', 'demo:clara', 'Clara Neumann', 'clara.neumann@example.org','template_manager', false),
+    ('demo.david', 'demo:david', 'David Wolf',    'david.wolf@example.org',   'user', false)
   ON CONFLICT (username) DO NOTHING;
   v_anna := pg_temp.uid('demo.anna');
   v_ben := pg_temp.uid('demo.ben');

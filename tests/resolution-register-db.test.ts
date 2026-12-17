@@ -131,7 +131,7 @@ test("resolution register: admin setup, grants, numbering, validity, public view
     assert.equal(resolutionState(repealed, "2026-08-01"), "repealed");
     assert.equal(resolutionState(repealed, "2026-06-15"), "expiring");
     assert.equal(resolutionState({ effectiveFrom: "2026-09-01", repealedOn: null }, "2026-08-01"), "upcoming");
-    await assert.rejects(repealResolution(reader, first.id, { repealedOn: "2026-07-01", note: "" }, repealed.revision), /Kein Zugriff/);
+    await assert.rejects(repealResolution(reader, first.id, { repealedOn: "2026-07-01", note: "" }, repealed.revision), /Kein Schreibzugriff/);
     // „In Kraft ab“ darf auch beim Bearbeiten nicht hinter „Außer Kraft ab“ liegen.
     await assert.rejects(updateResolution(writer, first.id, input({ meeting: String(meeting.id), title: "Musikanlage (geändert)", effectiveFrom: "2026-08-01" }), repealed.revision), /nach dem Datum „Außer Kraft ab“/);
 

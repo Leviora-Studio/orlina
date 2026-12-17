@@ -19,7 +19,8 @@ const keys = HOME_SECTIONS.map(section => section.key);
 /** Fill old or malformed JSON preferences without hiding newly introduced sections. */
 export function normalizeHomePref(input: unknown): HomePref {
   const source = input && typeof input === "object" && !Array.isArray(input) ? input as Record<string, unknown> : {};
-  const requested = Array.isArray(source.order) ? source.order : [];
+  // Nur so viele Einträge wie es Abschnitte gibt (verhindert quadratischen Aufwand bei übergroßen Listen).
+  const requested = Array.isArray(source.order) ? source.order.slice(0, keys.length * 2) : [];
   const order = requested.filter((key, index): key is HomeSectionKey => typeof key === "string" && keys.includes(key as HomeSectionKey) && requested.indexOf(key) === index);
   for (const key of keys) if (!order.includes(key)) order.push(key);
   const visible = Object.fromEntries(keys.map(key => [key, source[key] !== false])) as Record<HomeSectionKey, boolean>;

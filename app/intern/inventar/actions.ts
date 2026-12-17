@@ -9,6 +9,7 @@ import { z } from "zod";
 import { db } from "@/lib/db";
 import { userInventoryBoardOrder } from "@/lib/db/schema";
 import { requireUser } from "@/lib/auth";
+import { normalizeOrderIds } from "@/lib/board-order";
 import {
   createInventoryBoard,
   getAccessibleInventoryBoards,
@@ -49,7 +50,8 @@ export async function reorderInventoryBoardsAction(
   const accessible = new Set(
     (await getAccessibleInventoryBoards(user)).map((b) => b.id),
   );
-  const valid = orderedIds.filter((id) => accessible.has(id));
+  const valid = normalizeOrderIds(orderedIds).filter((id) => accessible.has(id));
+  if (!valid.length) return;
   await db.transaction(async (tx) => {
     for (let i = 0; i < valid.length; i++) {
       await tx

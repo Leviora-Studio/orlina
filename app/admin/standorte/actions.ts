@@ -4,15 +4,16 @@
 "use server";
 
 import { moveToTrash } from "@/lib/trash";
+import { TrashError } from "@/lib/trash-error";
 import { activeRows } from "@/lib/trash-visibility";
 import { and as trashAnd } from "drizzle-orm";
 
-import { missingBoardFields, missingBoardFieldsMessage, lockLocationBoard } from "@/lib/location-board-fields";
+import { missingBoardFields, missingBoardFieldsMessage, lockRoutingTarget } from "@/lib/location-board-fields";
 import { revalidatePath } from "next/cache";
 import { and, eq, max } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "@/lib/db";
-import { boards, boardStatuses, locations } from "@/lib/db/schema";
+import { locations } from "@/lib/db/schema";
 import { requireAdmin } from "@/lib/auth";
 import { isForeignKeyViolation, isUniqueViolation } from "@/lib/db-errors";
 import { APPLICATION_REQUIRED_CARD_FIELD_KEYS } from "@/lib/constants";
@@ -108,7 +109,7 @@ export async function renameLocationAction(
 export async function deleteLocationAction(locationId: number, confirmation?: unknown): Promise<{ error?: string } | void> {
   const user=await requireAdmin();
   try { await moveToTrash(user, "location", locationId, confirmation); }
-  catch(error) { return {error:error instanceof Error ? error.message : "Verschieben in den Papierkorb fehlgeschlagen."}; }
+  catch(error) { return {error:error instanceof TrashError ? error.message : "Verschieben in den Papierkorb fehlgeschlagen."}; }
   revalidatePath("/admin/standorte"); revalidatePath("/intern", "layout"); revalidatePath("/");
 }
 
@@ -150,32 +151,15 @@ export async function setLocationTargetAction(
   // Karten von dort mit 404 ab (lib/public-status.ts). Ein dorthin gerouteter
   // Antrag würde zwar angelegt, sein Status-Link führte aber sofort ins Leere —
   // die REST-API lehnt das Anlegen dort aus demselben Grund mit 409 ab.
+  // Gesperrte Boards (abgeschlossenes Haushaltsjahr) nehmen keine Karten mehr an.
+  // Alle Prüfungen laufen unter der Board-Sperre (parallel gelöscht/gesperrt).
   const [sourceLocation] = await db.select().from(locations).where(trashAnd(activeRows.locations, eq(locations.id,locationId)));
   if(!sourceLocation)return {error:"Standort nicht gefunden."};
-  const [zielBoard] = await db
-    .select()
-    .from(boards)
-    .where(trashAnd(activeRows.boards, eq(boards.id, boardId)))
-    .limit(1);
-  if (!zielBoard) return { error: "Ungültiges Ziel-Board." };
-  if(sourceLocation.module==="finance"&&!zielBoard.isApplicationBoard)return {error:"Im Finanzanträge-Formular sind nur Antragsboards als Ziel erlaubt."};
-  if (zielBoard.inventoryBoardId != null) {
-    return {
-      error:
-        "Leihvorgang-Boards können kein Ziel sein — sie werden über das Inventar verwaltet. Bitte ein normales Board wählen.",
-    };
-  }
-  const [status] = await db
-    .select({ id: boardStatuses.id })
-    .from(boardStatuses)
-    .where(trashAnd(activeRows.boardStatuses, and(eq(boardStatuses.id, statusId), eq(boardStatuses.boardId, boardId))))
-    .limit(1);
-  if (!status) {
-    return { error: "Die Spalte gehört nicht zum gewählten Board." };
-  }
   try {
     const result=await db.transaction(async (tx) => {
-      await lockLocationBoard(tx, boardId);
+      const target=await lockRoutingTarget(tx, boardId, statusId, { applicationBoard: sourceLocation.module==="finance" });
+      if("error" in target)return target;
+      const zielBoard=target.board;
       const missing=await missingBoardFields(boardId,sourceLocation.module==="finance"?APPLICATION_REQUIRED_CARD_FIELD_KEYS.filter(key=>!["finance_request","student_card"].includes(key)||zielBoard.attachmentFields==null||zielBoard.attachmentFields.includes(key)):APPLICATION_REQUIRED_CARD_FIELD_KEYS,tx);
       if(missing.length)return {error:missingBoardFieldsMessage(missing)};
       await tx.update(locations)
@@ -218,11 +202,12 @@ export async function toggleLocationEnabledAction(
   // geprüft, und beim Aktivieren muss das Ziel in derselben Anweisung noch
   // gesetzt sein.
   const geaendert = await db.transaction(async (tx) => {
-    if (!loc.enabled && loc.targetBoardId){
-      await lockLocationBoard(tx, loc.targetBoardId);
-      const [targetBoard]=await tx.select().from(boards).where(trashAnd(activeRows.boards, eq(boards.id,loc.targetBoardId)));
-      if(loc.module==="finance"&&!targetBoard?.isApplicationBoard)return {error:"Bitte ein Antragsboard als Ziel wählen."};
-      const required=loc.module==="finance"?APPLICATION_REQUIRED_CARD_FIELD_KEYS.filter(key=>!["finance_request","student_card"].includes(key)||targetBoard?.attachmentFields==null||targetBoard.attachmentFields.includes(key)):APPLICATION_REQUIRED_CARD_FIELD_KEYS;
+    if (!loc.enabled && loc.targetBoardId && loc.targetStatusId){
+      // Ziel unter der Board-Sperre erneut prüfen (gelöscht, gesperrt, Spalte).
+      const target=await lockRoutingTarget(tx, loc.targetBoardId, loc.targetStatusId, { applicationBoard: loc.module==="finance" });
+      if("error" in target)return target;
+      const targetBoard=target.board;
+      const required=loc.module==="finance"?APPLICATION_REQUIRED_CARD_FIELD_KEYS.filter(key=>!["finance_request","student_card"].includes(key)||targetBoard.attachmentFields==null||targetBoard.attachmentFields.includes(key)):APPLICATION_REQUIRED_CARD_FIELD_KEYS;
       const missing=await missingBoardFields(loc.targetBoardId,required,tx);
       if(missing.length)return {error:missingBoardFieldsMessage(missing)};
     }

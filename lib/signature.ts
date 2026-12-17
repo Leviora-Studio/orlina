@@ -5,10 +5,11 @@ import sharp from "sharp";
 import { mkdir, readFile, unlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { randomUUID } from "node:crypto";
-import { env } from "@/lib/env";
+import { absPath } from "@/lib/attachments";
 
+/** Wie `absPath`: nur Pfade innerhalb von UPLOAD_DIR. */
 export function signatureAbsPath(relPath: string): string {
-  return join(env.UPLOAD_DIR, relPath);
+  return absPath(relPath);
 }
 
 /**

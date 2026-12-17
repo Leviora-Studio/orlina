@@ -9,7 +9,8 @@ import {
 } from "@/lib/inventory";
 import { getInventoryItemById } from "@/lib/inventory-items";
 import { getInventoryAttachmentById } from "@/lib/inventory-attachments";
-import { absPath, contentDisposition } from "@/lib/attachments";
+import { absPath, fileResponseHeaders } from "@/lib/attachments";
+import { parseApiId } from "@/lib/api";
 
 export const dynamic = "force-dynamic";
 
@@ -21,7 +22,9 @@ export async function GET(
   if (!user) return new Response("Unauthorized", { status: 401 });
 
   const { id } = await params;
-  const att = await getInventoryAttachmentById(Number(id));
+  const attId = parseApiId(id);
+  if (attId == null) return new Response("Not found", { status: 404 });
+  const att = await getInventoryAttachmentById(attId);
   if (!att) return new Response("Not found", { status: 404 });
 
   const item = await getInventoryItemById(att.itemId);
@@ -41,8 +44,7 @@ export async function GET(
 
   return new Response(new Uint8Array(buf), {
     headers: {
-      "Content-Type": att.mime,
-      "Content-Disposition": contentDisposition(att.filename, "inline"),
+      ...fileResponseHeaders(att.mime, att.filename),
       "Content-Length": String(buf.length),
       "X-Content-Type-Options": "nosniff",
       "Cache-Control": "private, no-store",

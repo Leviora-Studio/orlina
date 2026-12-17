@@ -14,7 +14,7 @@ permissions:
 # Drittanbieter-Actions sind auf vollständige Commit-SHAs gepinnt (Versions-
 # kommentar dahinter); Dependabot (.github/dependabot.yml) hält sie aktuell.
 jobs:
-  # Qualitäts-Gate: Lint + Typecheck (blockiert den Build bei Fehlern).
+  # Qualitäts-Gate: Lint, Typecheck und Abhängigkeitsprüfung (blockiert den Build bei Fehlern).
   check:
     runs-on: ubuntu-latest
     permissions:
@@ -28,11 +28,59 @@ jobs:
       - run: npm ci
       - run: npm run lint
       - run: npx tsc --noEmit
+      # Bekannte Schwachstellen in Abhängigkeiten blockieren den Build.
+      - run: npm audit --audit-level=moderate
+
+  # Regressions- und Sicherheitstests gegen eine wegwerfbare, isolierte Datenbank
+  # (Service-Container). Jede Testdatei erhält ein eigenes leeres Upload-Verzeichnis.
+  test:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: orlina
+          POSTGRES_PASSWORD: ci-only-password
+          POSTGRES_DB: orlina_workflows_test_ci
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U orlina -d orlina_workflows_test_ci"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      DATABASE_URL: postgres://orlina:ci-only-password@localhost:5432/orlina_workflows_test_ci
+      AUTH_SECRET: ci-test-secret-ci-test-secret-ci-test-secret-0123
+      ENCRYPTION_KEY: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+      OIDC_ISSUER: https://sso.example.test/realms/test
+      OIDC_CLIENT_ID: orlina-test
+      OIDC_CLIENT_SECRET: ci-test
+      APP_BASE_URL: http://localhost:3000
+      PUBLIC_BASE_URL: http://localhost:3000
+      NODE_ENV: test
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run db:migrate
+      - name: Tests (seriell, je Datei eigenes Upload-Verzeichnis)
+        run: |
+          status=0
+          for file in tests/*.test.ts; do
+            export UPLOAD_DIR="$(mktemp -d /tmp/orlina-cashbook-test-XXXXXX)"
+            npx tsx --test "$file" || { echo "::error file=$file::Test fehlgeschlagen"; status=1; }
+            rm -rf "$UPLOAD_DIR"
+          done
+          exit $status
 
   # Image bauen + nach GitHub Container Registry (ghcr.io) pushen.
   # Läuft nur auf main-Pushes und auf Tags (v*), nicht auf Pull Requests.
   build:
-    needs: check
+    needs: [check, test]
     if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
     runs-on: ubuntu-latest
     permissions:

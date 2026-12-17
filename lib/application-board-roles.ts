@@ -4,9 +4,10 @@
 // Pflichtspalten auf Antragsboards (docs/ANTRAGSPORTAL_PLAN.md, Phase 1).
 // Eine Quelle für Einstellungen, Erstellen, Portal-Routing, Rückzug,
 // Änderungseinreichung und Jahresabschluss.
-import { asc, eq } from "drizzle-orm";
+import { and, asc, eq } from "drizzle-orm";
 import { db } from "@/lib/db";
 import { boardStatuses, type Board } from "@/lib/db/schema";
+import { isArchiveTriggerEnabled } from "@/lib/board-trigger-policy";
 export { TEMPLATE_ROLES, ROLE_LABELS, suggestRole, type TemplateRole } from "@/lib/application-board-role-types";
 
 export type RoleBoard = Pick<Board, "isApplicationBoard" | "attachmentFields" | "completedStatusId" | "expiredStatusId" | "rejectedStatusId" | "withdrawnStatusId" | "receiptToStatusId" | "resubmitStatusId">;
@@ -62,6 +63,9 @@ export function applicationRoleIssues(board: RoleBoard, statuses: RoleStatus[], 
     if (!statuses.some(status => status.isReceiptTrigger)) issues.push("Es ist keine Spalte festgelegt, in der Quittungen eingereicht werden können.");
     if (!has(board.receiptToStatusId)) issues.push("Die Quittungs-Zielspalte fehlt.");
   }
+  // Die Nachreichungsspalte zählt als Änderungsspalte (amendmentStatusIds): gleiche Grenzen.
+  const resubmit = board.resubmitStatusId != null && board.resubmitStatusId !== board.withdrawnStatusId ? byId.get(board.resubmitStatusId) : undefined;
+  if (resubmit && (resubmit.isLockColumn || finals.includes(resubmit.id))) issues.push(`Die Nachreichungsspalte darf keine Sperr- oder Abschlussspalte sein: ${resubmit.name}.`);
   const blockedAmendments = statuses.filter(status => status.allowsAmendment && (status.isLockColumn || finals.includes(status.id)));
   if (blockedAmendments.length) issues.push(`Änderungsspalten dürfen keine Sperr- oder Abschlussspalten sein: ${blockedAmendments.map(status => status.name).join(", ")}.`);
   return issues;
@@ -75,6 +79,18 @@ export async function loadRoleStatuses(boardId: number, reader: Reader = db): Pr
 export async function boardRoleIssues(board: RoleBoard & { id: number }, reader: Reader = db): Promise<string[]> {
   if (!board.isApplicationBoard) return [];
   return applicationRoleIssues(board, await loadRoleStatuses(board.id, reader));
+}
+
+/**
+ * Spalte, in der über den Status-Link nichts mehr verändert werden darf: Abschlussspalten
+ * (Zahlungen abgeschlossen, Verfallen, Abgelehnt, Zurückgezogen) und aktive
+ * Nextcloud-Archiv-Trigger. `statusId` ist der bestätigte öffentliche Status.
+ */
+export async function isPublicFinalStatus(board: Pick<Board, "id" | "isApplicationBoard" | "inventoryBoardId" | "completedStatusId" | "expiredStatusId" | "rejectedStatusId" | "withdrawnStatusId">, statusId: number | null, reader: Reader = db): Promise<boolean> {
+  if (statusId == null) return false;
+  if (finalStatusIds(board).includes(statusId)) return true;
+  const [status] = await reader.select({ isArchiveTrigger: boardStatuses.isArchiveTrigger }).from(boardStatuses).where(and(eq(boardStatuses.id, statusId), eq(boardStatuses.boardId, board.id)));
+  return isArchiveTriggerEnabled(board, status);
 }
 
 export class ApplicationRolesMissingError extends Error {

@@ -15,6 +15,7 @@ import { absPath, canonicalUploadName, displayFileName, resolveMime, uploadConte
 import { clientIpHmac } from "@/lib/client-ip";
 import { deriveKey } from "@/lib/crypto";
 import { generateToken } from "@/lib/token";
+import { rateLimit } from "@/lib/rate-limit";
 import { activeRows } from "@/lib/trash-visibility";
 import { DRAFT_RETENTION_DAYS, MAX_DRAFTS_PER_DAY, emptyDraft, normalizeDraft, type DraftData } from "@/lib/application-portal/model";
 import { listPortalLocations, type PortalLocation } from "@/lib/application-portal/settings";
@@ -38,8 +39,18 @@ export function draftTokenFromInput(input: string): string | null {
   return TOKEN_PATTERN.test(token) ? token : null;
 }
 
+/**
+ * Speichername eines Entwurfsuploads: UUID plus gekürzter, bereinigter Anzeigename
+ * (Dateisysteme erlauben höchstens 255 Bytes je Namensbestandteil).
+ */
+function draftDiskName(name: string): string {
+  let base = displayFileName(name).replace(/[\\/]/g, "_");
+  while (Buffer.byteLength(base) > 120) base = base.slice(0, -1);
+  return `${randomUUID()}-${base}`;
+}
+
 async function saveDraftFile(bytes: Buffer, name: string): Promise<string> {
-  const rel = join("drafts", randomUUID(), `${randomUUID()}-${displayFileName(name).replace(/[\\/]/g, "_")}`);
+  const rel = join("drafts", randomUUID(), draftDiskName(name));
   const abs = absPath(rel);
   await mkdir(dirname(abs), { recursive: true });
   await writeFile(abs, bytes, { flag: "wx" });
@@ -64,29 +75,47 @@ async function prepareStudentCard(file: File): Promise<PreparedCard> {
   return { path, name: canonicalUploadName(displayFileName(file.name), mime), mime, size: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex") };
 }
 
-async function insertDraft(input: { mode: ApplicationDraftMode; sourceCardId: number | null; locationId: number | null; data: DraftData; card: PreparedCard | null }): Promise<string> {
-  const clientHash = await draftClientHash();
-  const since = new Date(Date.now() - 24 * 60 * 60 * 1000);
-  const [count] = await db.select({ value: sql<number>`count(*)::int` }).from(applicationDrafts).where(and(eq(applicationDrafts.clientHash, clientHash), gte(applicationDrafts.createdAt, since)));
-  if ((count?.value ?? 0) >= MAX_DRAFTS_PER_DAY) {
-    await removeDraftFile(input.card?.path ?? null);
-    throw new DraftError("Von deinem Netzwerk wurden heute bereits sehr viele Entwürfe angelegt. Bitte versuche es morgen erneut oder setze einen vorhandenen Entwurf fort.");
-  }
+const DRAFT_QUOTA_MESSAGE = "Von deinem Netzwerk wurden heute bereits sehr viele Entwürfe angelegt. Bitte versuche es morgen erneut oder setze einen vorhandenen Entwurf fort.";
+
+/**
+ * Tageskontingent je Client, VOR jeder Dateiarbeit: Der Prozesszähler zählt Anlageversuche
+ * unabhängig davon, ob Entwürfe später eingereicht (und damit gelöscht) werden.
+ */
+function takeDraftQuota(clientHash: string) {
+  if (!rateLimit(`application-draft-create:${clientHash}`, MAX_DRAFTS_PER_DAY, 24 * 60 * 60 * 1000)) throw new DraftError(DRAFT_QUOTA_MESSAGE);
+}
+
+async function insertDraft(input: { mode: ApplicationDraftMode; sourceCardId: number | null; locationId: number | null; data: DraftData; card: PreparedCard | null }, clientHash: string): Promise<string> {
   const token = generateToken();
   try {
-    await db.insert(applicationDrafts).values({
-      tokenHash: hashDraftToken(token), mode: input.mode, sourceCardId: input.sourceCardId, locationId: input.locationId, data: input.data,
-      studentCardPath: input.card?.path ?? null, studentCardName: input.card?.name ?? null, studentCardMime: input.card?.mime ?? null,
-      studentCardSize: input.card?.size ?? null, studentCardSha256: input.card?.sha256 ?? null, clientHash, expiresAt: expiry(),
+    // Zählen und Anlegen unter einer Sperre je Client: parallele Anfragen überschreiten den Deckel nicht.
+    const created = await db.transaction(async (tx) => {
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(${0x445246}, hashtext(${clientHash}))`);
+      const since = new Date(Date.now() - 24 * 60 * 60 * 1000);
+      const [count] = await tx.select({ value: sql<number>`count(*)::int` }).from(applicationDrafts).where(and(eq(applicationDrafts.clientHash, clientHash), gte(applicationDrafts.createdAt, since)));
+      if ((count?.value ?? 0) >= MAX_DRAFTS_PER_DAY) return false;
+      await tx.insert(applicationDrafts).values({
+        tokenHash: hashDraftToken(token), mode: input.mode, sourceCardId: input.sourceCardId, locationId: input.locationId, data: input.data,
+        studentCardPath: input.card?.path ?? null, studentCardName: input.card?.name ?? null, studentCardMime: input.card?.mime ?? null,
+        studentCardSize: input.card?.size ?? null, studentCardSha256: input.card?.sha256 ?? null, clientHash, expiresAt: expiry(),
+      });
+      return true;
     });
+    if (!created) throw new DraftError(DRAFT_QUOTA_MESSAGE);
   } catch (error) { await removeDraftFile(input.card?.path ?? null); throw error; }
   return token;
 }
 
-/** Neuer Entwurf: entsteht erst mit dem hochgeladenen Studierendenausweis. */
+/**
+ * Neuer Entwurf: entsteht erst mit dem hochgeladenen Studierendenausweis und nur, solange
+ * das Antragsportal aktiv ist und mindestens einen wählbaren Standort hat.
+ */
 export async function createDraft(file: File): Promise<string> {
+  if (!(await listPortalLocations()).length) throw new DraftError("Anträge können derzeit nicht gestellt werden.");
+  const clientHash = await draftClientHash();
+  takeDraftQuota(clientHash);
   const card = await prepareStudentCard(file);
-  return insertDraft({ mode: "new", sourceCardId: null, locationId: null, data: emptyDraft(), card });
+  return insertDraft({ mode: "new", sourceCardId: null, locationId: null, data: emptyDraft(), card }, clientHash);
 }
 
 export async function loadDraft(token: string): Promise<ApplicationDraft | null> {
@@ -186,15 +215,17 @@ export async function purgeExpiredDrafts(now = new Date()): Promise<number> {
 export async function createDraftFromCard(cardId: number, mode: "amendment" | "replacement", data: DraftData, locationId: number | null): Promise<string> {
   const [card] = await db.select({ id: cards.id }).from(cards).where(and(activeRows.cards, eq(cards.id, cardId)));
   if (!card) throw new DraftError("Antrag nicht gefunden.");
+  const clientHash = await draftClientHash();
+  takeDraftQuota(clientHash);
   const [studentCard] = await db.select().from(attachments).where(and(eq(attachments.cardId, cardId), eq(attachments.kind, "student_card")));
   let prepared: PreparedCard | null = null;
   if (studentCard) {
-    const rel = join("drafts", randomUUID(), `${randomUUID()}-${studentCard.filename.replace(/[\\/]/g, "_")}`);
+    const rel = join("drafts", randomUUID(), draftDiskName(studentCard.filename));
     await mkdir(dirname(absPath(rel)), { recursive: true });
     await copyFile(absPath(studentCard.path), absPath(rel));
     const bytes = await readFile(absPath(rel));
     prepared = { path: rel, name: studentCard.filename, mime: studentCard.mime, size: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex") };
   }
-  return insertDraft({ mode, sourceCardId: cardId, locationId, data: { ...data, invoiceChosen: true, receiptConfirmed: true }, card: prepared });
+  return insertDraft({ mode, sourceCardId: cardId, locationId, data: { ...data, invoiceChosen: true, receiptConfirmed: true }, card: prepared }, clientHash);
 }
 

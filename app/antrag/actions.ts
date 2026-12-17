@@ -17,7 +17,7 @@ import { resolveApplicationCardId } from "@/lib/public-status";
 import { createDraft, createDraftFromCard, draftTokenFromInput, DraftError, loadDraft, replaceDraftStudentCard, saveDraft } from "@/lib/application-portal/drafts";
 import { amendmentGateTx, draftState, submitDraft, SubmissionError, type SubmitInput } from "@/lib/application-portal/submission";
 import { withdrawApplication, withdrawalGate, WithdrawalError } from "@/lib/application-portal/withdrawal";
-import { currentVersion, draftFromVersion, versionItems, versionPayload } from "@/lib/application-portal/versions";
+import { currentVersion, publicDraftFromVersion, versionItems, versionPayload } from "@/lib/application-portal/versions";
 import { stepIssues, type StepKey } from "@/lib/application-portal/model";
 
 type State = { error?: string; guard?: { ts: string; sig: string } };
@@ -94,7 +94,7 @@ export async function startAmendmentAction(statusToken: string): Promise<{ error
   const gate = await amendmentGateTx(db, found.card, board);
   if (!gate.allowed) return { error: gate.reason };
   let token: string;
-  try { token = await createDraftFromCard(found.card.id, "amendment", draftFromVersion(found.version, await versionItems(found.version.id)), versionPayload(found.version).locationId); }
+  try { token = await createDraftFromCard(found.card.id, "amendment", publicDraftFromVersion(found.version, await versionItems(found.version.id)), versionPayload(found.version).locationId); }
   catch (error) { return { error: message(error, "Der Entwurf konnte nicht angelegt werden.") }; }
   redirect(`/antrag/entwurf/${token}?neu=1`);
 }
@@ -107,7 +107,7 @@ export async function startReplacementAction(statusToken: string): Promise<{ err
   const gate = await withdrawalGate(found.card);
   if (!gate.allowed) return { error: gate.reason };
   let token: string;
-  try { token = await createDraftFromCard(found.card.id, "replacement", draftFromVersion(found.version, await versionItems(found.version.id)), versionPayload(found.version).locationId); }
+  try { token = await createDraftFromCard(found.card.id, "replacement", publicDraftFromVersion(found.version, await versionItems(found.version.id)), versionPayload(found.version).locationId); }
   catch (error) { return { error: message(error, "Der Entwurf konnte nicht angelegt werden.") }; }
   redirect(`/antrag/entwurf/${token}?neu=1`);
 }

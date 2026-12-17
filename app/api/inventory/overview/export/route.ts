@@ -24,7 +24,7 @@ const COMPARATORS: Record<string, (a: OverviewItem, b: OverviewItem) => number> 
       a.name.localeCompare(b.name, "de"),
     name: (a, b) => a.name.localeCompare(b.name, "de"),
     number: (a, b) => (a.number ?? "").localeCompare(b.number ?? "", "de"),
-    condition: (a, b) => a.condition.localeCompare(b.condition),
+    condition: (a, b) => (a.condition ?? "").localeCompare(b.condition ?? ""),
     purchase_date: (a, b) =>
       (a.purchaseDate ?? "").localeCompare(b.purchaseDate ?? ""),
     vendor: (a, b) => (a.vendor ?? "").localeCompare(b.vendor ?? "", "de"),
@@ -39,7 +39,8 @@ export async function GET(request: Request) {
   const requested = new URL(request.url).searchParams.get("sort") ?? "board";
   const sort = Object.hasOwn(COMPARATORS, requested) ? requested : "board";
   const cmp = COMPARATORS[sort];
-  // Bereits je Inventar maskiert (ausgeblendete Felder) — Sortierung danach.
+  // Bereits je Inventar maskiert (ausgeblendete Felder einschließlich Zustand) —
+  // Sortierung danach, ausgeblendete Werte sortieren daher nur als leer.
   const { items: unsorted, total, hiddenPrices } = await getOverviewItems();
   const items = [...unsorted].sort(cmp);
   const header = [
@@ -56,7 +57,7 @@ export async function GET(request: Request) {
     it.boardName,
     it.number,
     it.name,
-    conditionLabel(it.condition),
+    it.condition == null ? "" : conditionLabel(it.condition),
     it.serialNumber,
     it.purchaseDate,
     it.vendor,

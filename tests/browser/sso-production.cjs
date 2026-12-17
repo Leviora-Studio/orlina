@@ -21,13 +21,13 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright');
   for(const role of ['admin','user','user']){const sub=randomUUID(),username='sso-browser-'+randomUUID();people.push((await q('insert into users(username,sub,role) values ($1,$2,$3) returning *',[username,sub,role])).rows[0]);}
   const [admin,target,revoked]=people;for(const u of [admin,target])identities.set('token:'+u.sub,u.sub);
   const seal=(u,extra={})=>sealData({userId:u.id,sessionVersion:0,refreshToken:'token:'+u.sub,...extra},{password:process.env.AUTH_SECRET});
-  const targetCookie=await seal(target);const call=(cookie,path='/api/board/0/stream')=>fetch(base+path,{headers:{cookie:'orlina_session='+cookie},redirect:'manual'});
+  const targetCookie=await seal(target);const call=(cookie,path='/api/board/0/stream')=>fetch(base+path,{headers:{cookie:'__Host-orlina_session='+cookie},redirect:'manual'});
   assert.equal((await call(targetCookie)).status,403);assert.equal((await call(targetCookie)).status,403);assert.equal(checks,1,'successful checks are cached across requests');
   assert.equal((await call(await seal(revoked))).status,401);
   offline=true;assert.equal((await call(await seal(target,{refreshToken:'uncached-outage-token'}))).status,401);offline=false;
   board=(await q("insert into boards(name,owner_id) values ('SSO stream fixture',$1) returning id",[target.id])).rows[0].id;
-  const abort=new AbortController();const stream=await fetch(base+'/api/board/'+board+'/stream',{headers:{cookie:'orlina_session='+targetCookie},signal:abort.signal});assert.equal(stream.status,200);const reader=stream.body.getReader();assert.ok(!(await reader.read()).done);
-  browser=await chromium.launch({executablePath:'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',headless:true});const ctx=await browser.newContext({viewport:{width:1440,height:1000}});await ctx.addCookies([{name:'orlina_session',value:await seal(admin),url:base,httpOnly:true,sameSite:'Lax'}]);const page=await ctx.newPage();page.setDefaultTimeout(10000);await page.goto(base+'/admin/users');
+  const abort=new AbortController();const stream=await fetch(base+'/api/board/'+board+'/stream',{headers:{cookie:'__Host-orlina_session='+targetCookie},signal:abort.signal});assert.equal(stream.status,200);const reader=stream.body.getReader();assert.ok(!(await reader.read()).done);
+  browser=await chromium.launch({executablePath:'/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',headless:true});const ctx=await browser.newContext({viewport:{width:1440,height:1000}});await ctx.addCookies([{name:'__Host-orlina_session',secure:true,value:await seal(admin),url:base,httpOnly:true,sameSite:'Lax'}]);const page=await ctx.newPage();page.setDefaultTimeout(10000);await page.goto(base+'/admin/users');
   let card=page.locator('.card').filter({has:page.getByText(target.username,{exact:true})});await card.getByRole('button',{name:'Deaktivieren',exact:true}).click();await page.getByRole('button',{name:'Nutzer deaktivieren',exact:true}).click();await card.getByText('inaktiv',{exact:true}).waitFor();
   assert.equal((await call(targetCookie)).status,401);
   await q("select pg_notify('card_change',$1)",[JSON.stringify({boardId:board,token:'synthetic-card-token'})]);

@@ -18,17 +18,27 @@ export interface SessionData {
   // are bounded by its lifetime. Both token modes are revoked at logout.
   accessToken?: string;
   refreshToken?: string;
-  // Transienter OIDC-Flow-State zwischen /login-Redirect und /callback
-  oauth?: {
-    state: string;
-    nonce: string;
-    verifier: string;
-    redirectUri: string;
-    next: string;
-  };
 }
 
-export const SESSION_COOKIE = "orlina_session";
+/** Transienter OIDC-Flow-State zwischen /login-Redirect und /callback (eigenes Cookie). */
+export type OidcLoginState = {
+  state: string;
+  nonce: string;
+  verifier: string;
+  redirectUri: string;
+  next: string;
+};
+
+/**
+ * In Produktion mit `__Host-`-Präfix: Der Browser akzeptiert das Cookie nur mit
+ * Secure, Path=/ und ohne Domain. Eine Schwester-Subdomain kann so kein
+ * gleichnamiges Cookie für die Elterndomain unterschieben (Cookie Tossing).
+ * Lokal (http) ohne Präfix, sonst hielte der Login dort nicht.
+ */
+const COOKIE_PREFIX = process.env.NODE_ENV === "production" ? "__Host-" : "";
+export const SESSION_COOKIE = `${COOKIE_PREFIX}orlina_session`;
+export const OIDC_STATE_COOKIE = `${COOKIE_PREFIX}orlina_oidc`;
+const OIDC_STATE_TTL_SECONDS = 10 * 60;
 /**
  * Name aus der Zeit vor Orlina. Er wird nicht mehr gelesen: Mit dem Update meldet
  * sich jede Person einmal neu an. Ein noch vorhandenes altes Cookie wird beim
@@ -94,9 +104,38 @@ export async function getSession() {
 }
 
 
+/**
+ * Login-State in einem eigenen, kurzlebigen Cookie: Ein (auch fremd ausgelöster)
+ * Aufruf von /api/auth/login verändert die bestehende Anmeldung nicht und kürzt
+ * nicht deren Laufzeit.
+ */
+async function oidcStateSession() {
+  const ttl = OIDC_STATE_TTL_SECONDS;
+  return getIronSession<{ oauth?: OidcLoginState }>(await cookies(), {
+    password: env.AUTH_SECRET,
+    cookieName: OIDC_STATE_COOKIE,
+    ttl,
+    cookieOptions: { httpOnly: true, sameSite: "lax", path: "/", secure: await isHttps(), maxAge: ttl },
+  });
+}
+
+export async function writeOidcState(state: OidcLoginState): Promise<void> {
+  const session = await oidcStateSession();
+  session.oauth = state;
+  await session.save();
+}
+
+export async function readOidcState(): Promise<OidcLoginState | undefined> {
+  return (await oidcStateSession()).oauth;
+}
+
+export async function clearOidcState(): Promise<void> {
+  (await oidcStateSession()).destroy();
+}
+
 /** Preserve the original login deadline when other actions update the cookie. */
 export async function saveSession(session: IronSession<SessionData>): Promise<void> {
-  const ttl = session.oauth ? 10 * 60 : typeof session.authExpiresAt === "number"
+  const ttl = typeof session.authExpiresAt === "number"
     ? Math.max(1, Math.ceil((session.authExpiresAt - Date.now()) / 1000)) : SESSION_TTL_SECONDS;
   // The ID token is only a logout hint; reserve room for OAuth metadata.
   // The stable refresh token and verified subject are sufficient for live SSO checks.

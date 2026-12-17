@@ -5,7 +5,7 @@ import type { ReactNode } from "react";
 import { clsx } from "clsx";
 import { CircleSlash } from "lucide-react";
 import { Icon } from "@/components/ui/Icon";
-import { resolutionState } from "@/lib/resolutions/query";
+import { resolutionState, type PublicResolution } from "@/lib/resolutions/query";
 import type { Resolution } from "@/lib/db/schema";
 
 export const formatResolutionDate = (iso: string | null) => (iso ? iso.split("-").reverse().join(".") : null);
@@ -47,7 +47,7 @@ type Fact = { label: string; value: ReactNode; wide?: boolean };
  * `secondary` steht mobil zuletzt (z. B. Verlauf).
  */
 export function ResolutionDetail({ resolution, registerName, meeting, extra, children, aside, secondary }: {
-  resolution: Resolution;
+  resolution: PublicResolution;
   registerName: string;
   /** Optional ersetzt (intern: Link zur Sitzung). */
   meeting?: ReactNode;

@@ -6,6 +6,7 @@ import { publicBaseUrl } from "@/lib/public-api";
 import { buildFeedbackConfirmationPdf } from "@/lib/pdf";
 import { getFeedbackByToken } from "@/lib/public-feedback-submission";
 import { allowFormRequest } from "@/lib/rate-limit";
+import { publicPdfResponse } from "@/lib/pdf-render/chromium";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -31,6 +32,7 @@ export async function GET(
   // Kein Feedback zu diesem Token (oder ein Antrags-Token) → 404.
   if (!fb) return new Response("Not found", { status: 404 });
 
+  return publicPdfResponse(async () => {
   const pdf = await buildFeedbackConfirmationPdf({
     areaName: fb.areaName,
     submitterName: fb.submitterName,
@@ -48,5 +50,6 @@ export async function GET(
       // Enthält Name und Feedbacktext — nicht in Caches ablegen.
       "Cache-Control": "private, no-store",
     },
+  });
   });
 }

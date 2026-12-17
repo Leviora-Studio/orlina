@@ -71,7 +71,7 @@ function readZipEntries(buffer) {
     const instructionAttachment=(await query("insert into attachments(card_id,kind,upload_purpose,filename,path,mime,size,uploaded_by) values ($1,'other','instruction','Anweisung 1.pdf',$2,'application/pdf',$3,$4) returning id",[card.id,instructionPath,instructionBytes.length,ownerId])).rows[0];
     browser=await chromium.launch({ executablePath:process.env.CHROME_PATH || undefined,headless:true });
     const page=await browser.newPage({viewport:{width:1400,height:1000}});
-    await page.context().addCookies([{name:'orlina_session',value:await sealData(sso.session(ownerId),{password:process.env.AUTH_SECRET}),url:base,httpOnly:true,sameSite:'Lax'}]);
+    await page.context().addCookies([{name:'__Host-orlina_session',secure:true,value:await sealData(sso.session(ownerId),{password:process.env.AUTH_SECRET}),url:base,httpOnly:true,sameSite:'Lax'}]);
     for (const route of ['/intern/protokolle', '/intern/protokolle/neu', '/intern/protokolle/1', '/intern/protokolle/1/einstellungen', '/intern/protokolle/1/sitzung/1', '/vorlagen/protokolle', '/dokumente/1/1', '/dokumente/1/1/ergebnis', '/api/protokolle/1/logos/1', '/api/protokolle/1/sitzung/1/image', '/api/protokolle/1/sitzung/1/pdf', '/api/protokolle/1/sitzung/1/pdf/fields']) {
       assert.equal((await page.request.get(base + route)).status(), 404, `${route}: removed minutes route must not exist`);
     }

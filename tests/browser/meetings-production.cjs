@@ -34,7 +34,7 @@ async function assertMenuReachable(page) {
     const attachmentId=(await query("insert into attachments(card_id,kind,filename,path,mime,size) values ($1,'other','Shared fixture.pdf',$2,'application/pdf',$3) returning id",[cardId,rel,bytes.length])).rows[0].id;
     browser=await chromium.launch({executablePath:process.env.CHROME_PATH,headless:true});
     const context=await browser.newContext({viewport:{width:1400,height:1000}});
-    await context.addCookies([{name:'orlina_session',value:await sealData(sso.session(owner),{password:process.env.AUTH_SECRET}),url:base,httpOnly:true,sameSite:'Lax'}]);
+    await context.addCookies([{name:'__Host-orlina_session',secure:true,value:await sealData(sso.session(owner),{password:process.env.AUTH_SECRET}),url:base,httpOnly:true,sameSite:'Lax'}]);
     const page=await context.newPage();const errors=[];page.on('pageerror',e=>{errors.push(e.message);console.error('Browser error at '+page.url()+': '+e.stack);});
     await page.goto(base+'/intern/sitzungen');await page.getByText('+ Neuer Sitzungsbereich',{exact:true}).click();
     await page.getByLabel('Bezeichnung',{exact:true}).fill(`Test committee ${suffix}`);
@@ -110,7 +110,7 @@ async function assertMenuReachable(page) {
       await page.goto(`${base}/intern/sitzungen/${meetingId}/einstellungen`);assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),'settings must fit viewport');
     }
     for(const [kind,userId] of [['reader',reader],['writer',writer],['board-only',boardOnly]]){
-      const ctx=await browser.newContext({viewport:{width:1400,height:1000}});await ctx.addCookies([{name:'orlina_session',value:await sealData(sso.session(userId),{password:process.env.AUTH_SECRET}),url:base,httpOnly:true,sameSite:'Lax'}]);const p=await ctx.newPage();
+      const ctx=await browser.newContext({viewport:{width:1400,height:1000}});await ctx.addCookies([{name:'__Host-orlina_session',secure:true,value:await sealData(sso.session(userId),{password:process.env.AUTH_SECRET}),url:base,httpOnly:true,sameSite:'Lax'}]);const p=await ctx.newPage();
       const response=await p.goto(`${base}/intern/sitzungen/${meetingId}`);
       if(kind==='board-only'){assert.equal(response.status(),404);assert.equal((await ctx.request.get(`${base}/api/meeting-document/${document.id}`)).status(),404);}
       else {
@@ -217,7 +217,7 @@ async function assertMenuReachable(page) {
     await page.getByRole('tab',{name:/Tagesordnung/}).click();await privateSection.getByRole('link',{name:/Shared agenda topic/}).waitFor();
     for(const width of [1400,390]){await page.setViewportSize({width,height:1000});assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));await page.screenshot({path:join(output,`agenda-sections-${width}.png`),fullPage:true});}
     await query("insert into meeting_area_access(area_id,user_id,access_level) values ($1,$2,'read')",[areaId,reader]);
-    const readerCtx=await browser.newContext();await readerCtx.addCookies([{name:'orlina_session',value:await sealData(sso.session(reader),{password:process.env.AUTH_SECRET}),url:base,httpOnly:true,sameSite:'Lax'}]);
+    const readerCtx=await browser.newContext();await readerCtx.addCookies([{name:'__Host-orlina_session',secure:true,value:await sealData(sso.session(reader),{password:process.env.AUTH_SECRET}),url:base,httpOnly:true,sameSite:'Lax'}]);
     const readerPage=await readerCtx.newPage();await readerPage.goto(`${base}/intern/sitzungen/${meetingId}`);
     await readerPage.getByRole('region',{name:'Nicht öffentlicher Teil',exact:true}).getByRole('link',{name:/Shared agenda topic/}).waitFor();
     assert.equal(await readerPage.getByText('SECRET PRIVATE TOP',{exact:true}).count(),0);await readerCtx.close();

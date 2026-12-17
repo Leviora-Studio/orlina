@@ -66,8 +66,9 @@ export async function writeBudgetPositions(tx: Tx, card: Card, input: unknown, r
   });
   // IDs are globally unique. Reject copied IDs from another card as validation
   // errors, rather than exposing a constraint failure after deleting old rows.
+  // All rows count, including positions of cards in the recycle bin.
   const usedIds = await tx.select({ cardId: cardBudgetPositions.cardId }).from(cardBudgetPositions)
-    .where(trashAnd(activeRows.cardBudgetPositions, inArray(cardBudgetPositions.id, rows.map((row) => row.id))));
+    .where(inArray(cardBudgetPositions.id, rows.map((row) => row.id)));
   if (usedIds.some((row) => row.cardId !== card.id))
     throw new BudgetValidationError("Eine Positions-ID wird bereits verwendet. Für neue Positionen bitte neue UUIDs vergeben.");
   // Hidden fields must not be writable indirectly through row replacement.

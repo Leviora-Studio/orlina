@@ -55,7 +55,8 @@ export type OverviewItem = {
   number: string | null;
   serialNumber: string | null;
   name: string;
-  condition: string;
+  /** null, wenn das Feld „Zustand“ am jeweiligen Inventar ausgeblendet ist. */
+  condition: string | null;
   price: number | null;
   purchaseDate: string | null;
   vendor: string | null;
@@ -64,9 +65,12 @@ export type OverviewItem = {
 /**
  * Alle Artikel (einzeln, ohne Summe zwischendrin) aus den einbezogenen Boards
  * mit Preis ≥ Mindestpreis. Für das Anlagenverzeichnis (gesetzliche Nachweise).
- * Am jeweiligen Inventar ausgeblendete Felder (Nummer, Seriennummer, Preis,
- * Kaufdatum, Händler) werden wie in der Board-Ansicht maskiert; der Gesamtwert
- * summiert nur sichtbare Preise (`hiddenPrices` = Anzahl ohne sichtbaren Preis).
+ * Am jeweiligen Inventar ausgeblendete Felder (Nummer, Seriennummer, Zustand,
+ * Preis, Kaufdatum, Händler) werden maskiert; anders als in der operativen
+ * Board-Ansicht gilt das hier auch für den Zustand. Der Gesamtwert summiert nur
+ * sichtbare Preise (`hiddenPrices` = Anzahl ohne sichtbaren Preis). Die
+ * Aufnahme selbst folgt bewusst dem vom Admin festgelegten Kriterium
+ * „Preis ≥ Mindestpreis“; ein ausgeblendeter Betrag wird nie ausgegeben.
  */
 export async function getOverviewItems(): Promise<{
   items: OverviewItem[];
@@ -110,7 +114,11 @@ export async function getOverviewItems(): Promise<{
     : [];
   const visible = new Map<number, Set<string>>(boardIds.map((id) => [id, new Set<string>()]));
   for (const f of fieldRows) visible.get(f.boardId)?.add(f.fieldKey);
-  const items = rows.map((r) => maskHiddenInventoryFields(r, visible.get(r.boardId) ?? new Set<string>()));
+  const items: OverviewItem[] = rows.map((r) => {
+    const shown = visible.get(r.boardId) ?? new Set<string>();
+    const masked = maskHiddenInventoryFields(r, shown);
+    return { ...masked, condition: shown.has("condition") ? masked.condition : null };
+  });
   const total = items.reduce((s, r) => s + (r.price ?? 0), 0);
   const hiddenPrices = items.filter((r) => !visible.get(r.boardId)?.has("price")).length;
   return { items, total, hiddenPrices, minPrice };

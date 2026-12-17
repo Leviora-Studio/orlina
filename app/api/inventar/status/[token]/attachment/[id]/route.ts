@@ -8,7 +8,10 @@ import {
   PUBLIC_LOAN_ATTACHMENT_KINDS,
   type InventoryAttachmentKind,
 } from "@/lib/inventory-attachment-kinds";
-import { absPath, contentDisposition } from "@/lib/attachments";
+import { absPath, fileResponseHeaders } from "@/lib/attachments";
+import { parseApiId } from "@/lib/api";
+import { isValidStatusToken } from "@/lib/public-status-url";
+import { rateLimit, requestClientKey } from "@/lib/rate-limit";
 
 export const dynamic = "force-dynamic";
 
@@ -17,14 +20,20 @@ export const dynamic = "force-dynamic";
 // interne Belege und insbesondere NIE der Studierendenausweis (`student_card`).
 // Whitelist statt Blacklist: neue Anhangsarten sind damit per Default privat.
 export async function GET(
-  _request: Request,
+  request: Request,
   { params }: { params: Promise<{ token: string; id: string }> },
 ) {
   const { token, id } = await params;
+  const attId = parseApiId(id);
+  // Format vor jeder DB-/Dateiarbeit prüfen und wie der Antrags-Download begrenzen.
+  if (attId == null || !isValidStatusToken(token)) return new Response("Not found", { status: 404, headers: { "Cache-Control": "private, no-store" } });
+  if (!rateLimit(requestClientKey("inventory-status-attachment", request), 120, 60_000)) {
+    return new Response("Zu viele Anfragen.", { status: 429, headers: { "Retry-After": "60", "Cache-Control": "private, no-store" } });
+  }
   const loan = await getLoanByToken(token);
   if (!loan) return new Response("Not found", { status: 404 });
 
-  const att = await getInventoryAttachmentById(Number(id));
+  const att = await getInventoryAttachmentById(attId);
   if (
     !att ||
     att.loanId !== loan.id ||
@@ -42,11 +51,11 @@ export async function GET(
 
   return new Response(new Uint8Array(buf), {
     headers: {
-      "Content-Type": att.mime,
-      "Content-Disposition": contentDisposition(att.filename, "inline"),
+      ...fileResponseHeaders(att.mime, att.filename),
       "Content-Length": String(buf.length),
       "X-Content-Type-Options": "nosniff",
       "Cache-Control": "private, no-store",
+      "Referrer-Policy": "no-referrer",
     },
   });
 }

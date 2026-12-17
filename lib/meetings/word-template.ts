@@ -73,48 +73,98 @@ const HYPERLINK_SOURCES=/^word\/(?:glossary\/)?_rels\/(?:document|header\d+|foot
 const ACTIVE_ELEMENTS=new Set(["altChunk","attachedTemplate","subDoc","frameset","control","object","OLEObject","mailMerge"]);
 /** Passive field allowlist; everything else (DDE, INCLUDETEXT, LINK, IMPORT, RD, DATA, MACROBUTTON, EMBED, PRINT, nested-built keywords …) is rejected. */
 const PASSIVE_FIELDS=new Set(["=","ADVANCE","AUTHOR","AUTONUM","AUTONUMLGL","AUTONUMOUT","BIBLIOGRAPHY","CITATION","COMMENTS","CREATEDATE","DATE","DOCPROPERTY","DOCVARIABLE","EDITTIME","EQ","FILENAME","FILESIZE","FORMCHECKBOX","FORMDROPDOWN","FORMTEXT","GOTOBUTTON","HYPERLINK","IF","INDEX","INFO","KEYWORDS","LASTSAVEDBY","LISTNUM","NOTEREF","NUMCHARS","NUMPAGES","NUMWORDS","PAGE","PAGEREF","PRINTDATE","QUOTE","REF","REVNUM","SAVEDATE","SECTION","SECTIONPAGES","SEQ","SET","STYLEREF","SUBJECT","SYMBOL","TA","TC","TEMPLATE","TIME","TITLE","TOA","TOC","USERADDRESS","USERINITIALS","USERNAME","XE"]);
+const VML_NS=new Set(["urn:schemas-microsoft-com:vml","urn:schemas-microsoft-com:office:office"]);
+/** Elements that may reference an external hyperlink relationship (followed only on click). */
+const HYPERLINK_ELEMENTS=new Set(["hyperlink","hlinkClick","hlinkHover"]);
+const safeLinkTarget=(target:string)=>{try{const url=new URL(target);return ["http:","https:","mailto:","tel:"].includes(url.protocol)&&!url.username&&!url.password;}catch{return false;}};
+/** Split a field instruction into Word tokens: quoted arguments keep their content, backslash pairs are unescaped. */
+function fieldTokens(instruction:string){
+  const tokens:{value:string;quoted:boolean}[]=[];
+  for(const match of instruction.matchAll(/"((?:[^"\\]|\\.)*)"|([^\s"]+)/g))tokens.push(match[1]!==undefined?{value:match[1].replace(/\\(.)/g,"$1"),quoted:true}:{value:match[2],quoted:false});
+  return tokens;
+}
+/** HYPERLINK fields: the target must be a plain web/mail/phone link (no file, UNC or credentials); local anchors need no target. */
+function safeHyperlinkField(instruction:string){
+  const tokens=fieldTokens(instruction).slice(1);
+  for(let i=0;i<tokens.length;i++){
+    const token=tokens[i];
+    if(!token.quoted&&token.value.startsWith("\\")){if(/^\\[lot]$/i.test(token.value))i++;else if(!/^\\[mn]$/i.test(token.value))return false;continue;}
+    if(!safeLinkTarget(token.value))return false;
+  }
+  return true;
+}
 /** Exports must not make Word fetch remote templates/resources or execute active fields. */
-function validatePassivePart(part:Part,key:string){
+function validatePassivePart(part:Part,key:string,externalIds:ReadonlySet<string>=new Set()){
   const unsafe=()=>{throw new Error("Bitte eine Wordvorlage ohne aktive Inhalte, eingebettete Objekte oder externe Ressourcen verwenden. Bilder müssen eingebettet sein; normale Weblinks sind erlaubt.");};
   // Custom XML items are opaque data (only read via data bindings), so their element names are not Word vocabulary.
   const content=!key.startsWith("customxml/");
-  type Field={text:string;nested:boolean;separated:boolean};
-  const field=(entry:Field)=>{
-    const instruction=entry.text.trim(),keyword=instruction.startsWith("=")?"=":instruction.match(/^[^\s\\"]+/)?.[0].toUpperCase();
-    // A keyword produced only by nested field results cannot be checked: reject it.
-    if(keyword?!PASSIVE_FIELDS.has(keyword):entry.nested)unsafe();
+  // text: instruction as displayed (accepted changes); base: instruction after rejecting tracked changes.
+  type Field={text:string;base:string;nested:boolean;separated:boolean};
+  const check=(raw:string,nested:boolean)=>{
+    const instruction=raw.trim();
+    if(!instruction){if(nested)unsafe();return;}
+    const keyword=instruction.startsWith("=")?"=":instruction.match(/^[^\s\\"]+/)?.[0].toUpperCase();
+    // Fail closed: no recognizable keyword (quoted/escaped start) or a keyword outside the passive allowlist.
+    if(!keyword||!PASSIVE_FIELDS.has(keyword))unsafe();
+    // A link target built from nested field results cannot be checked.
+    if(keyword==="HYPERLINK"&&(nested||!safeHyperlinkField(instruction)))unsafe();
   };
+  const field=(entry:Field)=>{check(entry.text,entry.nested);check(entry.base,entry.nested);};
   const fields:Field[]=[];
-  function visit(node:Node,scope:Map<string,string>){
-    const name=local(tag(node)),attributes=Object.entries((node[":@"]??{}) as Record<string,unknown>).map(([key,value])=>[key.replace(/^@_/,""),String(value)] as const);
+  function visit(node:Node,scope:Map<string,string>,inserted:boolean){
+    const name=local(tag(node)),qualified=tag(node),attributes=Object.entries((node[":@"]??{}) as Record<string,unknown>).map(([key,value])=>[key.replace(/^@_/,""),String(value)] as const);
     let namespaces=scope;
     for(const [key,value] of attributes)if(key==="xmlns"||key.startsWith("xmlns:")){if(namespaces===scope)namespaces=new Map(scope);namespaces.set(key==="xmlns"?"":key.slice(6),value);}
+    const elementNs=namespaces.get(qualified.includes(":")?qualified.slice(0,qualified.indexOf(":")):"")??"";
     if(content){
       if(ACTIVE_ELEMENTS.has(name))unsafe();
-      // r:link (linked DrawingML pictures) and r:href (linked VML images) load external resources; VML src likewise.
-      for(const [key] of attributes){const colon=key.indexOf(":");if(colon>0&&key.slice(0,colon)!=="xmlns"&&RELATIONSHIP_NS.has(namespaces.get(key.slice(0,colon))??"")&&["link","href"].includes(key.slice(colon+1)))unsafe();}
-      if(name==="imagedata"&&attributes.some(([key])=>key==="src"))unsafe();
+      for(const [key,value] of attributes){
+        const colon=key.indexOf(":"),prefix=colon>0?key.slice(0,colon):"",attribute=colon>0?key.slice(colon+1):key;
+        if(prefix==="xmlns"||key==="xmlns")continue;
+        const relationship=prefix!==""&&RELATIONSHIP_NS.has(namespaces.get(prefix)??"");
+        // r:link (linked DrawingML pictures) and r:href (linked VML images) load external resources.
+        if(relationship&&["link","href"].includes(attribute))unsafe();
+        // External (hyperlink) relationships may only be referenced by click-only hyperlink elements, never by images/objects.
+        if(relationship&&externalIds.has(value.trim().toLowerCase())&&!(HYPERLINK_ELEMENTS.has(name)&&attribute==="id"))unsafe();
+        // VML/Office VML src, href and althref (any prefix) load or link external resources.
+        if(VML_NS.has(elementNs)&&["src","href","althref"].includes(attribute))unsafe();
+      }
     }
-    if(name==="fldSimple")field({text:attr(node,"instr"),nested:false,separated:true});
+    if(name==="fldSimple")field({text:attr(node,"instr"),base:attr(node,"instr"),nested:false,separated:true});
     if(name==="fldChar"){
       const type=attr(node,"fldCharType");
-      if(type==="begin"){const parent=fields.at(-1);if(parent&&!parent.separated)parent.nested=true;fields.push({text:"",nested:false,separated:false});}
+      if(type==="begin"){const parent=fields.at(-1);if(parent&&!parent.separated)parent.nested=true;fields.push({text:"",base:"",nested:false,separated:false});}
       else if(type==="separate"){const current=fields.at(-1);if(current){current.separated=true;field(current);}}
       else if(type==="end"){if(fields.length)field(fields.pop()!);}
     }
-    if(name==="instrText"&&fields.length)fields[fields.length-1].text+=children(node).map(child=>String(child["#text"]??"")).join("");
+    const value=()=>children(node).map(child=>String(child["#text"]??"")).join("");
+    if(name==="instrText"){if(!fields.length)unsafe();const current=fields[fields.length-1];current.text+=value();if(!inserted)current.base+=value();}
+    // Deleted instructions reappear when tracked changes are rejected.
+    if(name==="delInstrText"){if(!fields.length)unsafe();fields[fields.length-1].base+=value();}
     if(name==="Relationship"){
       const type=attr(node,"Type").trim(),target=attr(node,"Target").trim();
       if(/\/(?:oleObject|package|control|activeXControlBinary|aFChunk|vbaProject|vbaData)$/i.test(type))unsafe();
       if(attr(node,"TargetMode").trim().toLowerCase()==="external"||/^[a-z][a-z0-9+.-]*:|^[\\/]{2}/i.test(target)){
-        if(type!==HYPERLINK_TYPE||!HYPERLINK_SOURCES.test(key))unsafe();
-        try{const url=new URL(target);if(!["http:","https:","mailto:","tel:"].includes(url.protocol)||url.username||url.password)unsafe();}catch{unsafe();}
+        if(type!==HYPERLINK_TYPE||!HYPERLINK_SOURCES.test(key)||!safeLinkTarget(target))unsafe();
       }
     }
-    for(const child of children(node))visit(child,namespaces);
+    const insertedChildren=inserted||name==="ins"||name==="moveTo";
+    for(const child of children(node))visit(child,namespaces,insertedChildren);
   }
-  for(const node of part.nodes)visit(node,new Map());
+  for(const node of part.nodes)visit(node,new Map(),false);
   for(const entry of fields)field(entry);
+}
+/** External relationship IDs per source part (`dir/_rels/name.rels` belongs to `dir/name`). */
+function externalRelationshipIds(files:{name:string;data:Buffer}[]){
+  const result=new Map<string,Set<string>>();
+  for(const file of files){
+    const key=partKey(file.name),match=key.match(/^(.*?)(?:^|\/)_rels\/([^/]+)\.rels$/);
+    if(!match)continue;
+    const source=(match[1]?match[1]+"/":"")+match[2],ids=new Set<string>();
+    for(const node of children(root(parse(file.data.toString("utf8")),"Relationships")??{}))if(local(tag(node))==="Relationship"&&(attr(node,"TargetMode").trim().toLowerCase()==="external"||/^[a-z][a-z0-9+.-]*:|^[\\/]{2}/i.test(attr(node,"Target").trim())))ids.add(attr(node,"Id").trim().toLowerCase());
+    if(ids.size)result.set(source,ids);
+  }
+  return result;
 }
 function load(buffer:Buffer){
   const files=unzipOffice(buffer);
@@ -135,9 +185,10 @@ function load(buffer:Buffer){
   // Office XML parts can have arbitrary extensions; the package content type is
   // authoritative, and anything Word could parse as XML is checked as well.
   // Never fetch external entities or relationships.
+  const externals=externalRelationshipIds(files);
   for(const file of files){
     const key=partKey(file.name),type=override(key)[0]??contentTypes.find(node=>local(tag(node))==="Default"&&attr(node,"Extension").trim().toLowerCase()===key.split(".").at(-1));
-    if(/\.(xml|rels)$/.test(key)||/(?:\/xml|\+xml)$/i.test(attr(type,"ContentType").trim())||looksXml(file.data))validatePassivePart(parse(file.data.toString("utf8")),key);
+    if(/\.(xml|rels)$/.test(key)||/(?:\/xml|\+xml)$/i.test(attr(type,"ContentType").trim())||looksXml(file.data))validatePassivePart(parse(file.data.toString("utf8")),key,externals.get(key));
   }
   return {files,types,document,styles};
 }

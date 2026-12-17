@@ -9,6 +9,7 @@
  */
 import { and, asc, count, eq } from "drizzle-orm";
 import { db } from "@/lib/db";
+import { isDbId } from "@/lib/db-id";
 import { cashbookEntries, cashbookWorkingFiles, type User } from "@/lib/db/schema";
 import { MAX_UPLOAD_BYTES } from "@/lib/constants";
 import { deleteStoredFile, displayFileName, saveNamedBuffer } from "@/lib/attachments";
@@ -116,9 +117,13 @@ export async function addWorkingLink(user: User, entryId: number, rawUrl: unknow
 export async function removeWorkingFile(user: User, entryId: number, fileId: number, confirmation: unknown) {
   const invalid = deleteConfirmationError(confirmation);
   if (invalid) throw new Error(invalid.error);
+  // Parent first: without access to the entry, nothing about its files is revealed.
+  await requireCashbookEntry(user, entryId);
+  if (!isDbId(fileId)) throw new Error("Datei nicht mehr vorhanden.");
   const path = await db.transaction(async (tx) => {
     const [row] = await tx.select().from(cashbookWorkingFiles).where(and(eq(cashbookWorkingFiles.id, fileId), eq(cashbookWorkingFiles.entryId, entryId))).for("update");
     if (!row) throw new Error("Datei nicht mehr vorhanden.");
+    // Live recheck under the row lock (rights may have changed meanwhile).
     const { book, permission } = await requireCashbookEntry(user, entryId);
     if (!canRemoveWorkingFile(permission, !!book.closedAt, user.id, row.uploadedBy)) throw new Error("Du darfst diese Bearbeitungshilfe nicht löschen.");
     await tx.delete(cashbookWorkingFiles).where(eq(cashbookWorkingFiles.id, row.id));

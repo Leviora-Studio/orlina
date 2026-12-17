@@ -22,7 +22,7 @@ after(() => pool.end());
 
 test("board file recycle bin preserves bytes/metadata, checks current rights/words and handles slots, locks, missing parents and 30-day purge", async () => {
   assert.match(new URL(process.env.DATABASE_URL!).pathname, /^\/orlina_workflows_test_/);
-  assert.match(env.UPLOAD_DIR, /^\/private\/tmp\/orlina-cashbook-test-/);
+  assert.match(env.UPLOAD_DIR, /^\/(private\/)?tmp\/orlina-cashbook-test-/);
   await mkdir(env.UPLOAD_DIR, { recursive: true });
   const people = await db.insert(s.users).values(["owner", "writer", "reader", "outsider", "admin"].map(role => ({ username: `file-trash-${role}-${randomUUID()}`, role: role === "admin" ? "admin" as const : "user" as const }))).returning();
   const [owner, writer, reader, outsider, admin] = people;

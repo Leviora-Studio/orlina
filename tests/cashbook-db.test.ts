@@ -43,7 +43,7 @@ test("irreversible card freeze, two signatures, returns, office processing, corr
     const applicationDoc=await PDFDocument.create();applicationDoc.addPage().drawText("Original application");
     const applicationBytes=Buffer.from(await applicationDoc.save());await writeFile(join(folder,"application.pdf"),applicationBytes);
     await db.insert(s.attachments).values({cardId:card.id,kind:"finance_request",filename:"Application.pdf",path:"application.pdf",mime:"application/pdf",size:applicationBytes.length,uploadedBy:owner.id});
-    await db.insert(s.boardCardFields).values(["finance_request","other_pdfs"].map(fieldKey=>({boardId:board.id,fieldKey,visible:true})));
+    await db.insert(s.boardCardFields).values(["finance_request","other_pdfs","number"].map(fieldKey=>({boardId:board.id,fieldKey,visible:true})));
     await db.insert(s.cardBudgetPlans).values({ cardId: card.id, allocations: [{ amount: 10000, budgetTitle: "1200", accountId:account.id }, { amount: 20000, budgetTitle: "1300", accountId:account.id }] });
     await db.update(s.cards).set({ statusId: accepted.id }).where(eq(s.cards.id, card.id));
     assert.equal((await db.select().from(s.cards).where(eq(s.cards.id, card.id)))[0].publicStatusId, incoming.id, "pending lock retains public status");

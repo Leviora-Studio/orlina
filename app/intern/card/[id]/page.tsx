@@ -66,6 +66,7 @@ import { ApplicationReviewPanel, ApplicationVersions } from "@/components/portal
 import { itemPlanTitles, resolveDavonLabels } from "@/lib/application-portal/item-plan-db";
 import { receiptItemMap } from "@/lib/application-portal/receipt-items";
 import { History, Undo2 } from "lucide-react";
+import { isDbId } from "@/lib/db-id";
 
 function fmt(d: Date) {
   return formatDateTime(d, "medium");
@@ -78,10 +79,14 @@ export default async function AntragDetailPage({
 }) {
   const { id } = await params;
   const cardId = Number(id);
-  if (!Number.isInteger(cardId)) notFound();
   const user = await requireUser();
+  if (!isDbId(cardId)) notFound();
   let [card] = await db.select(internalCardColumns).from(cards).where(trashAnd(activeRows.cards, eq(cards.id, cardId))).limit(1);
   if (!card) notFound();
+  // Zugriff vor jeder weiteren Abfrage prüfen: sonst verriete die Weiterleitung unten
+  // Leihvorgänge und deren IDs auch an Personen ohne Zugriff auf das Board.
+  const board = await getBoardById(card.boardId);
+  if (!board || !(await canAccessBoard(user, board))) notFound();
 
   // Leihvorgang-Karte: immer die Leih-Detailansicht öffnen (egal ob man über
   // das Board oder das Inventar navigiert). Deren Guard prüft den Zugriff.
@@ -91,9 +96,6 @@ export default async function AntragDetailPage({
     .where(trashAnd(activeRows.inventoryLoans, eq(inventoryLoans.cardId, cardId)))
     .limit(1);
   if (linkedLoan) redirect(`/intern/inventar/loan/${linkedLoan.id}`);
-
-  const board = await getBoardById(card.boardId);
-  if (!board || !(await canAccessBoard(user, board))) notFound();
   const linkedSession = board.isApplicationBoard ? await cardMeetingInfo(user,card.id) : null;
   const canMove = await canEditBoard(user, board);
   const canEdit = canMove && !card.lockedAt;

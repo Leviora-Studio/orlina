@@ -3,7 +3,7 @@ import { and as trashAnd } from "drizzle-orm";
 import { effectiveDoneStatusId } from "@/lib/board-trigger-policy";
 import { and, eq, max, sql } from "drizzle-orm";
 import { db } from "@/lib/db";
-import { attachments, boards, boardStatuses, cards } from "@/lib/db/schema";
+import { attachments, boardCardFields, boards, boardStatuses, cards } from "@/lib/db/schema";
 import { MAX_PUBLIC_OTHER_FILES } from "@/lib/constants";
 import { nextReceiptIndex, receiptFileName, saveAntragFile, deleteStoredFile } from "@/lib/attachments";
 import { doneSinceForStatus } from "@/lib/done-archive";
@@ -41,7 +41,19 @@ async function lockedWorkflow(tx: Tx, cardId: number) {
   if (board.attachmentFields!=null && !board.attachmentFields.includes("receipts")) gates.canReceipt=false;
   // Nur aus einer aktuell gewählten Quittungs-Quellspalte darf die Einreichung die Karte
   // weiterbewegen; gesperrte Karten nehmen Quittungen auch woanders an, bleiben dort aber stehen.
-  return { card, board, gates, inReceiptSource: !!status?.isReceiptTrigger };
+  // Interne Bewegung in eine noch unbestätigte Sperrspalte: Öffentlich bleibt der bisherige
+  // Status maßgeblich, die Karte darf aber nicht aus der ausstehenden Sperre gezogen werden.
+  const pendingLock = !card.lockedAt && card.statusId !== card.publicStatusId;
+  return { card, board, gates, inReceiptSource: !!status?.isReceiptTrigger, pendingLock };
+}
+
+/** Antragsnummer nur, wenn das Feld am Board sichtbar ist (sonst verriete der
+ * Quittungsname die ausgeblendete Nummer an interne Lesende und Antragstellende). */
+async function visibleNumberTx(tx: Tx, boardId: number, number: string | null) {
+  if (!number) return null;
+  const [row] = await tx.select({ key: boardCardFields.fieldKey }).from(boardCardFields)
+    .where(and(eq(boardCardFields.boardId, boardId), eq(boardCardFields.fieldKey, "number"), eq(boardCardFields.visible, true)));
+  return row ? number : null;
 }
 
 /** `itemIds`: Antragsgegenstände einer Quittung (Pflicht bei Portal-Anträgen, nur für Quittungen). */
@@ -54,7 +66,8 @@ export async function insertPublicAttachment(cardId: number, purpose: UploadPurp
     if ((purpose === "receipt" && !gates.canReceipt) || (purpose === "resubmission" && !gates.canResubmit)) throw new PublicWorkflowError("Dieser Einreichungsbereich ist aktuell nicht freigeschaltet.");
     const existing = await tx.select({ filename: attachments.filename }).from(attachments).where(trashAnd(activeRows.attachments, and(eq(attachments.cardId, cardId), eq(attachments.kind, "other"))));
     if (existing.length >= MAX_PUBLIC_OTHER_FILES) throw new PublicWorkflowError("Maximale Anzahl an Dateien erreicht.");
-    const filename = purpose === "receipt" ? receiptFileName(card.number, nextReceiptIndex(card.number, existing.map((a) => a.filename)), saved.filename, saved.mime) : saved.filename;
+    const number = purpose === "receipt" ? await visibleNumberTx(tx, card.boardId, card.number) : null;
+    const filename = purpose === "receipt" ? receiptFileName(number, nextReceiptIndex(number, existing.map((a) => a.filename)), saved.filename, saved.mime) : saved.filename;
     const [inserted] = await tx.insert(attachments).values({ cardId, kind: "other", uploadPurpose: purpose, filename, path: saved.relPath, mime: saved.mime, size: saved.size, uploadedBy: null }).returning();
     // Antragsgegenstände (Vorsortierung): nur bei Quittungen, Pflicht sobald der Antrag Positionen hat.
     let chosen: { position: number; label: string }[] = [];
@@ -84,7 +97,7 @@ export async function storePublicAttachment(cardId: number, purpose: UploadPurpo
 
 export async function submitPublicWorkflow(cardId: number, purpose: "receipt" | "resubmission") {
   return db.transaction(async (tx) => {
-    const { card, board, gates, inReceiptSource } = await lockedWorkflow(tx, cardId);
+    const { card, board, gates, inReceiptSource, pendingLock } = await lockedWorkflow(tx, cardId);
     if (purpose === "resubmission") {
       if (!gates.canResubmit) throw new PublicWorkflowError("Nachreichung ist aktuell nicht freigeschaltet.");
       await tx.update(cards).set({ resubmittedAt: new Date(), updatedAt: new Date() }).where(eq(cards.id, cardId));
@@ -93,6 +106,8 @@ export async function submitPublicWorkflow(cardId: number, purpose: "receipt" | 
     // Gesperrte Karte außerhalb einer Quellspalte (z. B. „Abgelehnt“, „Verfallen“, „Zahlungen
     // abgeschlossen“) oder ohne Zielspalte: Quittung bestätigen, aber keinen Spaltenwechsel auslösen.
     if (card.lockedAt && gates.canReceipt && (board.receiptToStatusId == null || !inReceiptSource)) return {boardId:board.id,target:null};
+    // Ausstehende Sperre: Quittung annehmen, die Karte bleibt in der Sperrspalte.
+    if (pendingLock && gates.canReceipt) return { boardId: board.id, target: null };
     if (!gates.canReceipt || board.receiptToStatusId == null) throw new PublicWorkflowError("Quittungseinreichung ist aktuell nicht freigeschaltet.");
     const target = board.receiptToStatusId;
     const [row] = await tx.select({ m: max(cards.position) }).from(cards).where(trashAnd(activeRows.cards, and(eq(cards.boardId, board.id), eq(cards.statusId, target))));

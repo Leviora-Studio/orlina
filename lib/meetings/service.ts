@@ -12,7 +12,7 @@ import { getInventoryBoardById, canManageInventoryBoard } from "@/lib/inventory"
 import { getVisibleFieldKeys } from "@/lib/board-fields";
 import { isCardAttachmentVisible } from "@/lib/card-attachment-visibility";
 import { absPath, deleteStoredFile, saveNamedBuffer, saveNamedFile, validateUploadContent } from "@/lib/attachments";
-import { canConfigureAreaSettings, lockAreaSettings, canManageMeeting, meetingAccessLevel, MeetingError, requireArea, requireMeeting, requireTopic, visibleTopics } from "./access";
+import { areaAccessLevel, canConfigureAreaSettings, lockAreaSettings, canManageMeeting, meetingAccessLevel, MeetingError, requireArea, requireMeeting, requireTopic, visibleTopics } from "./access";
 import {scheduleFinancialCard,finishFinancialMove,type FinancialMove} from "./finance-status";
 import { defaultTopicsInput, type DefaultTopic } from "./presets";
 import { agendaTopics } from "./agenda";
@@ -90,10 +90,14 @@ export async function saveMeeting(user: User, id: number | null, raw: unknown, r
   const previous = await requireMeeting(user, id, "write");
   if (previous.areaId !== area.id) throw new MeetingError("Die Bereichszuordnung kann nicht über Sitzungseinstellungen geändert werden.");
   await db.transaction(async tx => {
-    await tx.select({ id: meetingAreas.id }).from(meetingAreas).where(eq(meetingAreas.id, area.id)).for("share");
+    const [currentArea] = await tx.select().from(meetingAreas).where(eq(meetingAreas.id, area.id)).for("share");
     const [current] = await tx.select().from(meetings).where(trashAnd(activeRows.meetings, eq(meetings.id, id))).for("update");
-    if (current?.state === "closed" && values.state !== "closed" && !await canConfigureAreaSettings(user, area)) {
-      throw new MeetingError("Nur die Sitzungsverwaltung darf eine abgeschlossene Sitzung wieder öffnen.");
+    // Live identity and rights after the locks: a revoked grant or deactivation must not win a queued save.
+    const [actor] = await tx.select().from(users).where(eq(users.id, user.id)).for("share");
+    if (!currentArea || !current || !actor || await areaAccessLevel(actor, currentArea) !== "write") throw new MeetingError("Kein Zugriff.");
+    // A closed meeting is a historical record: only the meeting management may change or reopen it.
+    if (current.state === "closed" && !await canConfigureAreaSettings(actor, currentArea)) {
+      throw new MeetingError("Eine abgeschlossene Sitzung kann nur die Sitzungsverwaltung ändern oder wieder öffnen.");
     }
     await touchMeeting(tx, id, revision, false);
     await tx.update(meetings).set(values).where(eq(meetings.id, id));
@@ -210,14 +214,15 @@ export async function transferTopic(user: User, id: number, targetMeetingId: num
   const prepared:{topic:typeof topic;files:Awaited<ReturnType<typeof saveNamedBuffer>>[];links:Awaited<ReturnType<typeof visibleTopicLinks>>}[]=[];
   try {
     for(const source of sources){
-      const item={topic:source,files:[] as Awaited<ReturnType<typeof saveNamedBuffer>>[],links:await visibleTopicLinks(user,source.id)};prepared.push(item);
+      const item={topic:source,files:[] as Awaited<ReturnType<typeof saveNamedBuffer>>[],links:targetWriter?await visibleTopicLinks(user,source.id):[]};prepared.push(item);
       const docs=await db.select().from(meetingDocuments).where(trashAnd(activeRows.meetingDocuments, eq(meetingDocuments.topicId,source.id)));
       for(const doc of docs)item.files.push(await saveNamedBuffer("meeting-topics/copies",doc.filename,await readFile(absPath(doc.path)),doc.mime));
     }
     for(const source of sources)await requireTopic(user,source.id);
     if(meeting)await requireMeeting(user,meeting.id,"write");
     const latestTarget=await requireMeeting(user,target.id,meeting?"write":"read");
-    if(!meeting&&await meetingAccessLevel(user,latestTarget)!=="write"&&latestTarget.submissionDeadline&&latestTarget.submissionDeadline<new Date())throw new MeetingError("Die Einreichungsfrist ist abgelaufen.");
+    const liveTargetWriter=targetWriter&&await meetingAccessLevel(user,latestTarget)==="write";
+    if(!meeting&&!liveTargetWriter&&latestTarget.submissionDeadline&&latestTarget.submissionDeadline<new Date())throw new MeetingError("Die Einreichungsfrist ist abgelaufen.");
     return await db.transaction(async tx=>{
       for(const mid of [meeting?.id,target.id].filter((v):v is number=>v!=null).sort((a,b)=>a-b))await touchMeeting(tx,mid,mid===target.id?target.revision:meeting!.revision,mid===target.id);
       // Serialize repeated proposals even when they target different meetings.
@@ -242,10 +247,11 @@ export async function transferTopic(user: User, id: number, targetMeetingId: num
       let newRoot=0;
       for(const [index,item] of prepared.entries()){
         const {id:_id,createdAt:_createdAt,...content}=item.topic;
-        const [created]=await tx.insert(meetingTopics).values({...content,meetingId:target.id,parentId:index===0?financeParent?.id??null:newRoot,state:"proposed",section:targetWriter?content.section:"public",outcome:targetWriter?content.outcome:"",position:max.n+index,createdBy:item.topic.createdBy??user.id,originTopicId:item.topic.originTopicId??(meeting==null?item.topic.id:null),previousTopicId:index===0?predecessor:item.topic.id,transferred:false,hiddenAfterTransfer:false}).returning();
+        const [created]=await tx.insert(meetingTopics).values({...content,meetingId:target.id,parentId:index===0?financeParent?.id??null:newRoot,state:"proposed",section:liveTargetWriter?content.section:"public",outcome:liveTargetWriter?content.outcome:"",position:max.n+index,createdBy:item.topic.createdBy??user.id,originTopicId:item.topic.originTopicId??(meeting==null?item.topic.id:null),previousTopicId:index===0?predecessor:item.topic.id,transferred:false,hiddenAfterTransfer:false}).returning();
         if(index===0)newRoot=created.id;
         for(const file of item.files)await tx.insert(meetingDocuments).values({topicId:created.id,filename:file.filename,path:file.relPath,mime:file.mime,size:file.size,uploadedBy:user.id});
-        for(const link of item.links)await tx.insert(meetingTopicCards).values({topicId:created.id,cardId:link.id});
+        // Card references on a meeting TOP require write access to its agenda (same rule as createTopic/linkTopicCard).
+        if(liveTargetWriter)for(const link of item.links)await tx.insert(meetingTopicCards).values({topicId:created.id,cardId:link.id});
         if(meeting)await tx.update(meetingTopics).set({transferred:true,hiddenAfterTransfer:item.topic.state==="scheduled"}).where(eq(meetingTopics.id,item.topic.id));
       }
       return newRoot;
@@ -342,11 +348,14 @@ export async function addMeetingDocument(user: User, topicId: number, file: File
 export async function copyCardDocument(user: User, topicId: number, attachmentId: number, disclose: boolean) {
   await requireTopic(user, topicId, true);
   if (!disclose) throw new MeetingError("Bitte die eigenständige Freigabe der Dateikopie bestätigen.");
+  // One message for missing, foreign, hidden and unsuitable files: no probing of attachment IDs or kinds.
+  const unavailable = () => new MeetingError("Diese Datei kann nicht übernommen werden.");
+  if (!Number.isSafeInteger(attachmentId) || attachmentId < 1 || attachmentId > 2147483647) throw unavailable();
   const [attachment] = await db.select().from(attachments).where(trashAnd(activeRows.attachments, eq(attachments.id, attachmentId)));
-  if (!attachment || attachment.kind === "student_card" || !DOCUMENT_MIME.includes(attachment.mime)) throw new MeetingError("Diese Datei kann nicht übernommen werden.");
-  const { board } = await readableCard(user, attachment.cardId, true);
+  if (!attachment) throw unavailable();
+  const { board } = await readableCard(user, attachment.cardId, true).catch(() => { throw unavailable(); });
   const [link] = await db.select().from(meetingTopicCards).where(and(eq(meetingTopicCards.topicId, topicId), eq(meetingTopicCards.cardId, attachment.cardId)));
-  if (!link || !isCardAttachmentVisible(attachment, await getVisibleFieldKeys(board.id))) throw new MeetingError("Diese Datei kann nicht übernommen werden.");
+  if (!link || attachment.kind === "student_card" || !DOCUMENT_MIME.includes(attachment.mime) || !isCardAttachmentVisible(attachment, await getVisibleFieldKeys(board.id))) throw unavailable();
   const bytes = await readFile(absPath(attachment.path));
   if (bytes.length > 25 * 1024 * 1024) throw new MeetingError("Datei zu groß.");
   const saved = await saveNamedBuffer(`meeting-topics/${topicId}`, attachment.filename, bytes, attachment.mime);
@@ -365,8 +374,12 @@ export async function topicDocuments(user: User, topicId: number) {
   return db.select({ id: meetingDocuments.id, filename: meetingDocuments.filename, mime: meetingDocuments.mime, size: meetingDocuments.size }).from(meetingDocuments).where(trashAnd(activeRows.meetingDocuments, eq(meetingDocuments.topicId, topicId)));
 }
 export async function removeMeetingDocument(user: User, id: number) {
+  // Missing documents and documents of inaccessible TOPs share one answer.
+  const unavailable = () => new MeetingError("Datei nicht verfügbar.");
+  if (!Number.isSafeInteger(id) || id < 1 || id > 2147483647) throw unavailable();
   const [doc] = await db.select().from(meetingDocuments).where(trashAnd(activeRows.meetingDocuments, eq(meetingDocuments.id, id)));
-  if (!doc) throw new MeetingError("Datei nicht verfügbar.");
+  if (!doc) throw unavailable();
+  await requireTopic(user, doc.topicId).catch(() => { throw unavailable(); });
   await editTopic(user, doc.topicId, async tx => {
     await tx.delete(meetingDocuments).where(and(eq(meetingDocuments.id, id), eq(meetingDocuments.topicId, doc.topicId)));
   });

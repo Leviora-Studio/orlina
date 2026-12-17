@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Leviora Studio
 
 import { mkdir, unlink, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve, sep } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { env } from "@/lib/env";
 import { MAX_UPLOAD_BYTES, type AttachmentKind } from "@/lib/constants";
@@ -189,6 +189,21 @@ export function contentDisposition(
   return `${type}; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(filename)}`;
 }
 
+const INLINE_SAFE_MIME = new Set(["application/pdf", "image/png", "image/jpeg"]);
+
+/**
+ * Typ- und Disposition-Header für Dateidownloads: Nur PDF/PNG/JPEG werden inline
+ * angezeigt; jeder andere gespeicherte Typ (etwa durch einen künftigen Fehler
+ * gespeichertes HTML/SVG) wird als neutraler Download ausgeliefert.
+ */
+export function fileResponseHeaders(mime: string, filename: string): { "Content-Type": string; "Content-Disposition": string } {
+  const inline = INLINE_SAFE_MIME.has(mime);
+  return {
+    "Content-Type": inline ? mime : "application/octet-stream",
+    "Content-Disposition": contentDisposition(filename, inline ? "inline" : "attachment"),
+  };
+}
+
 /** Upload validieren. Gibt Fehlermeldung zurück oder null. */
 export function validateUpload(file: File, allowedMime: string[]): string | null {
   if (!file || file.size === 0) return "Keine Datei ausgewählt.";
@@ -242,7 +257,8 @@ function sanitize(name: string): string {
  * Anzeigenamen.
  */
 export function displayFileName(raw: string): string {
-  const cleaned = sanitizeSingleLine(raw) || "datei";
+  // Pfadtrenner nie im Anzeigenamen: ZIP, Nextcloud-Archiv und Downloads übernehmen ihn.
+  const cleaned = sanitizeSingleLine(raw).replace(/[\\/]+/g, "_").trim() || "datei";
   if (Buffer.byteLength(cleaned) <= 255) return cleaned;
 
   // Keep a short, whitelisted extension while bounding database values and
@@ -259,8 +275,16 @@ export function displayFileName(raw: string): string {
   return `${truncated.trim() || "datei"}${extension}`;
 }
 
+/**
+ * Absoluter Pfad einer gespeicherten Datei. Gespeicherte Pfade sind relativ zu
+ * UPLOAD_DIR; ein Pfad, der (z. B. über „..“ oder NUL) aus dem Upload-Verzeichnis
+ * herausführt, wird abgewiesen statt gelesen oder geschrieben.
+ */
 export function absPath(relPath: string): string {
-  return join(env.UPLOAD_DIR, relPath);
+  const root = resolve(env.UPLOAD_DIR);
+  const full = typeof relPath === "string" && relPath && !relPath.includes("\0") ? resolve(join(root, relPath)) : "";
+  if (!full.startsWith(root + sep)) throw new Error("Ungültiger Dateipfad.");
+  return full;
 }
 
 /** Gespeicherte Datei inkl. SHA-256 der geschriebenen Bytes (für das Dateiprotokoll). */

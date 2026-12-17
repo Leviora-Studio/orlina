@@ -22,7 +22,7 @@ after(() => pool.end());
 
 test("tracking board deletion requires typed confirmation and preserves active/old inventory loans and their files", async () => {
   assert.match(new URL(process.env.DATABASE_URL!).pathname, /^\/orlina_workflows_test_/);
-  assert.match(resolve(env.UPLOAD_DIR), /^\/private\/tmp\/orlina-cashbook-test-/);
+  assert.match(resolve(env.UPLOAD_DIR), /^\/(private\/)?tmp\/orlina-cashbook-test-/);
   const output = await mkdtemp(join(tmpdir(), "orlina-loan-tracking-delete-")), entry = join(output, "actions.cjs");
   await build({ entryPoints: [join(process.cwd(), "app/intern/inventar/[id]/einstellungen/actions.ts")], outfile: entry, platform: "node", format: "cjs", bundle: true, packages: "external", plugins: [{ name: "request-context", setup(builder) {
     builder.onResolve({ filter: /^@\/lib\/auth$/ }, () => ({ path: "auth", namespace: "test" }));

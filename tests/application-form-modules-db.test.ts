@@ -20,7 +20,7 @@ after(()=>pool.end());
 
 test("application boards are admin-created with immutable attachment areas; public modules switch explicitly and never overlap",() => withFormModule("locations", async () => {
  assert.match(new URL(process.env.DATABASE_URL!).pathname,/^\/orlina_workflows_test_/);
- assert.match(process.env.UPLOAD_DIR!,/^\/private\/tmp\/orlina-cashbook-test-/);
+ assert.match(process.env.UPLOAD_DIR!,/^\/(private\/)?tmp\/orlina-cashbook-test-/);
  const suffix=randomUUID();
  const [admin,writer]=await db.insert(s.users).values([{username:`modules-admin-${suffix}`,role:"admin"},{username:`modules-writer-${suffix}`}]).returning();
  const normalId=await createBoardFromTemplate(writer.id,"Normal",null,null);

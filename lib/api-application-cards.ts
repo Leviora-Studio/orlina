@@ -49,7 +49,7 @@ export async function budgetPlanApi(req: Request, id: string) {
     const parsed = budgetPlanWriteSchema.safeParse(body.body);
     if (!parsed.success) return apiError(400, "Ungültige Einplanung; revision und vollständige allocations erforderlich.");
     try {
-      await writeBudgetPlan(r.ctx.user, r.card.id, parsed.data.revision, parsed.data.allocations.map(row => ({ amount: (row.amountCents / 100).toFixed(2), budgetTitle: row.budgetTitle, ...(row.accountId!==undefined?{accountId:row.accountId}:{}) })), {confirmAccountChange:parsed.data.confirmAccountChange,correction:parsed.data.correction});
+      await writeBudgetPlan(r.ctx.user, r.card.id, parsed.data.revision, parsed.data.allocations.map(row => ({ amount: (row.amountCents / 100).toFixed(2), budgetTitle: row.budgetTitle, ...(row.accountId!==undefined?{accountId:row.accountId}:{}) })), {confirmAccountChange:parsed.data.confirmAccountChange,correction:parsed.data.correction},{fromApi:true});
     } catch (error) {
       if (error instanceof CardFrozenError || error instanceof BudgetPlanError) return apiError(409, error.message);
       throw error;

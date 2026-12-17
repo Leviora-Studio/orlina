@@ -108,7 +108,7 @@ test("public status tokens never reach internal pages, loan lists, REST or MCP c
 
 test("file audit log: every file action writes exactly one immutable row in the same transaction", async () => {
   assert.match(new URL(process.env.DATABASE_URL!).pathname, /^\/orlina_workflows_test_/);
-  assert.match(env.UPLOAD_DIR, /^\/private\/tmp\/orlina-cashbook-test-/);
+  assert.match(env.UPLOAD_DIR, /^\/(private\/)?tmp\/orlina-cashbook-test-/);
   await mkdir(env.UPLOAD_DIR, { recursive: true });
   const output = await mkdtemp(join(tmpdir(), "orlina-file-audit-"));
   try {

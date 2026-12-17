@@ -23,8 +23,12 @@ import { assignCardNumber } from "@/lib/numbering";
 import { applyStatusTriggerAssignments } from "@/lib/trigger-assignments";
 import { loanCardMoveError, syncLoanFromCard } from "@/lib/inventory-loans";
 import { doneSinceForStatus } from "@/lib/done-archive";
+import { isDbId } from "@/lib/db-id";
 
 export type State = { error?: string; success?: string };
+
+/** Obergrenze für übermittelte Karten-Reihenfolgen (Schutz vor überlangen Arrays). */
+const MAX_ORDERED_IDS = 5000;
 
 const boardSchema = z.object({
   name: z.string().min(1, "Bitte einen Board-Namen angeben.").max(120),
@@ -65,10 +69,17 @@ export async function moveCardAction(
   orderedIds: number[],
 ): Promise<void> {
   const user = await requireUser();
+  if (!isDbId(cardId) || !isDbId(statusId)) return;
+  // Reihenfolge nur aus eindeutigen, gültigen IDs; eine Spalte hat nie mehr Karten als das Limit.
+  if (!Array.isArray(orderedIds) || orderedIds.length > MAX_ORDERED_IDS) throw new Error("Ungültige Reihenfolge.");
+  const requested = [...new Set(orderedIds.filter(isDbId))];
   const [card] = await db.select().from(cards).where(trashAnd(activeRows.cards, eq(cards.id, cardId))).limit(1);
   if (!card) return;
   const board = await getBoardById(card.boardId);
   if (!board || !(await canMoveBoardCard(user, board, card, statusId))) throw new Error("Dieser Statuswechsel ist nicht erlaubt.");
+  // Archivierte Karten erscheinen in keiner Spalte; Wiederherstellen läuft über das Archiv
+  // bzw. den Status in der Kartenansicht (sonst entstünde eine unsichtbare Karte).
+  if (card.archivedAt != null) throw new Error("Diese Karte ist archiviert. Bitte zuerst aus dem Archiv wiederherstellen.");
 
   // Zielspalte muss zum selben Board gehören.
   const [target] = await db
@@ -87,6 +98,7 @@ export async function moveCardAction(
   await db.transaction(async (tx) => {
     const [fresh] = await tx.select().from(cards).where(trashAnd(activeRows.cards, eq(cards.id, cardId))).for("update");
     if (!fresh || !(await canMoveBoardCard(user, board, fresh, statusId, tx))) throw new Error("Dieser Statuswechsel ist nicht mehr erlaubt. Bitte neu laden.");
+    if (fresh.archivedAt != null) throw new Error("Diese Karte ist archiviert. Bitte zuerst aus dem Archiv wiederherstellen.");
     fullWrite = await canEditBoard(user, board);
     if (!fullWrite && fresh.statusId !== card.statusId) throw new Error("Die Karte wurde zwischenzeitlich verschoben. Bitte neu laden.");
     previousStatusId = fresh.statusId;
@@ -122,7 +134,7 @@ export async function moveCardAction(
       )
       .orderBy(asc(cards.position), asc(cards.id));
     const colSet = new Set(inCol.map((r) => r.id));
-    const requestedOrder = fullWrite ? orderedIds : [...inCol.filter(row => row.id !== cardId).map(row => row.id), cardId];
+    const requestedOrder = fullWrite ? requested : [...inCol.filter(row => row.id !== cardId).map(row => row.id), cardId];
     const ordered = requestedOrder.filter((id) => colSet.has(id));
     const seen = new Set(ordered);
     for (const r of inCol) if (!seen.has(r.id)) ordered.push(r.id);
@@ -160,10 +172,13 @@ export async function createBlankCardAction(
   boardId: number,
 ): Promise<{ id?: number; error?: string }> {
   const user = await requireUser();
+  if (!isDbId(boardId)) return { error: "Kein Zugriff auf dieses Board." };
   const board = await getBoardById(boardId);
   if (!board || !(await canEditBoard(user, board))) {
     return { error: "Kein Zugriff auf dieses Board." };
   }
+  // Leih-Systemboards tragen nur Tracking-Karten der Leihvorgänge (wie REST POST /boards/{id}/cards).
+  if (board.inventoryBoardId != null) return { error: "Leihvorgänge entstehen über das Inventar." };
   const [firstStatus] = await db
     .select({ id: boardStatuses.id })
     .from(boardStatuses)

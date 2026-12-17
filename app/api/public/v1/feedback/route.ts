@@ -207,9 +207,10 @@ export const POST = withPublicApi500(async function POST(req: Request) {
       .where(trashAnd(activeRows.cards, eq(cards.id, result.value.cardId)))
       .limit(1);
     if (!card?.token) {
+      // Karte zwischenzeitlich gelöscht — der Schlüssel bleibt verbraucht.
       return publicApiError(
-        500,
-        "Beim Einreichen ist ein Fehler aufgetreten. Bitte versuche es erneut.",
+        409,
+        "Die Einreichung zu diesem Idempotency-Key ist nicht mehr verfügbar. Bitte einen neuen Schlüssel verwenden.",
       );
     }
     return NextResponse.json(

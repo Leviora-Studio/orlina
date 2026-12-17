@@ -8,7 +8,8 @@ import { deleteConfirmationError } from "@/lib/confirmation";
 import { absPath } from "@/lib/attachments";
 import { unlink } from "node:fs/promises";
 import { authorizeAttachmentTrash, attachmentTrashContext, prehashCardFiles } from "@/lib/attachment-trash";
-import { authorizeCardTrash } from "@/lib/card-trash";
+import { authorizeCardTrash, BOARD_TRASH_ENTRY_MISSING, trashEntryBoardId } from "@/lib/card-trash";
+import { canAccessBoard, getBoardById } from "@/lib/authz";
 import { TrashError } from "@/lib/trash-error";
 import { cardFileFields, knownFileSha, logFileEvent, prehashStoredFiles, SYSTEM_ACTOR, userActor, type FileHashes } from "@/lib/file-audit";
 import { describeCardFile } from "@/lib/file-audit-display";
@@ -227,12 +228,20 @@ export async function purgeTrashEntry(user:User|null,id:number,confirmation:unkn
  if(user&&(typeof confirmation!=="string"||confirmation.trim()!=="ENDGÜLTIG"))throw new TrashError("Bitte ENDGÜLTIG genau so eingeben.");
  // Prüfsummen für das Dateiprotokoll VOR dem Sperren ermitteln (keine Datei-IO unter Zeilensperren).
  const candidate=(await pool.query<Pick<TrashRow,"kind"|"entity_id"|"context">>("select kind,entity_id,context from trash_entries where id=$1",[id])).rows[0];
+ // Board-Papierkorb: eigenes Board und Zugehörigkeit des Eintrags prüfen, BEVOR Dateien
+ // gelesen werden; fehlende und fremde Einträge erhalten dieselbe Meldung.
+ const boardEntry=(row:Pick<TrashRow,"kind"|"context">|undefined)=>!!row&&(row.kind==="attachment"||row.kind==="card")&&(expectedKind===undefined||row.kind===expectedKind)&&trashEntryBoardId(row.context)===boardId;
+ if(boardId!==undefined){
+  if(user){const board=await getBoardById(boardId);if(!board||!await canAccessBoard(user,board,"write"))throw new TrashError("Kein Schreibzugriff auf dieses Board.");}
+  if(!boardEntry(candidate))throw new TrashError(BOARD_TRASH_ENTRY_MISSING);
+ }
  const candidateFile=(candidate?.context as {attachment?:{id?:unknown;path?:unknown}}|undefined)?.attachment;
  const hashes:FileHashes=candidate?.kind==="attachment"&&typeof candidateFile?.path==="string"&&Number.isSafeInteger(candidateFile.id)?await prehashStoredFiles([{fileTable:"attachments",fileId:candidateFile.id as number,path:candidateFile.path}]):candidate?.kind==="card"?await prehashCardFiles([candidate.entity_id]):new Map();
  const client=await pool.connect();let paths:string[]=[];
  try{
   await client.query("BEGIN");if(user)await liveUser(client,user,boardId===undefined);
   const entry=(await client.query<TrashRow>("select * from trash_entries where id=$1 for update",[id])).rows[0];
+  if(boardId!==undefined&&!boardEntry(entry))throw new TrashError(BOARD_TRASH_ENTRY_MISSING);
   if(!entry||!["trashed","purging"].includes(entry.state))throw new TrashError("Dieser Eintrag liegt nicht mehr im Papierkorb.");
   if(expectedKind!==undefined&&entry.kind!==expectedKind)throw new TrashError("Dieser Eintrag gehört nicht zu diesem Papierkorbbereich.");
   if(boardId!==undefined&&!["attachment","card"].includes(entry.kind))throw new TrashError("Dieser Eintrag gehört nicht zum Board-Papierkorb.");

@@ -9,8 +9,30 @@ import { and, desc, eq, lte, sql } from "drizzle-orm";
 import { db } from "@/lib/db";
 import { applicationVersions, attachments, cards, decisionHashes, sealCertificates } from "@/lib/db/schema";
 import { activeRows } from "@/lib/trash-visibility";
+import { uploadContentError } from "@/lib/attachments";
 
 export const MAX_VERIFY_BYTES = 25 * 1024 * 1024;
+
+/**
+ * Gleichzeitige Prüfungen (öffentlich und intern zusammen): Jede hält bis zu 25 MB und die
+ * Prüfsummenlisten im Speicher. Ist kein Platz frei, wird sofort abgewiesen statt gewartet.
+ */
+const MAX_PARALLEL_VERIFY = 2;
+let activeVerifications = 0;
+export class VerifyBusyError extends Error {
+  constructor() { super("Die Prüfung ist gerade ausgelastet. Bitte versuche es in einer Minute erneut."); }
+}
+/** Reserviert einen Prüfplatz, bevor die Datei vollständig gelesen wird. */
+export async function withVerifySlot<T>(fn: () => Promise<T>): Promise<T> {
+  if (activeVerifications >= MAX_PARALLEL_VERIFY) throw new VerifyBusyError();
+  activeVerifications++;
+  try { return await fn(); } finally { activeVerifications--; }
+}
+
+/** Nur PDFs werden geprüft: Dateien ohne PDF-Kopf in den ersten Bytes sind nie bekannt. */
+export function looksLikePdf(head: Uint8Array): boolean {
+  return uploadContentError(head, "application/pdf") == null;
+}
 
 /**
  * Hinweis, wenn das Siegelzertifikat eines Antrags inzwischen als kompromittiert markiert ist.
@@ -61,7 +83,7 @@ export type VerifyResult =
  * gesperrter Karten erkannt werden (intern bei Board-Lesezugriff, öffentlich nie).
  */
 export async function verifyDocument(bytes: Buffer, canSeeUnlockedDecision: (cardId: number) => Promise<boolean> = async () => false): Promise<VerifyResult> {
-  if (!bytes.length || bytes.length > MAX_VERIFY_BYTES) return { status: "unknown" };
+  if (!bytes.length || bytes.length > MAX_VERIFY_BYTES || !looksLikePdf(bytes)) return { status: "unknown" };
   const digest = sha(bytes);
   const versions = await db.select({ id: applicationVersions.id, cardId: applicationVersions.cardId, version: applicationVersions.version, submittedAt: applicationVersions.submittedAt, supersededAt: applicationVersions.supersededAt, number: cards.number, withdrawnAt: cards.withdrawnAt, sealCompromisedAt: sealCertificates.compromisedAt })
     .from(applicationVersions).innerJoin(cards, and(activeRows.cards, eq(cards.id, applicationVersions.cardId))).leftJoin(sealCertificates, eq(sealCertificates.id, applicationVersions.sealCertificateId)).where(eq(applicationVersions.pdfSha256, digest)).limit(1);
@@ -87,7 +109,9 @@ export async function verifyDocument(bytes: Buffer, canSeeUnlockedDecision: (car
   let offset = 0;
   let sinceYield = 0;
   const prefixes = new Map<number, string>();
-  for (const length of lengths) {
+  for (const [index, length] of lengths.entries()) {
+    // Auch viele Kandidaten derselben Größenordnung geben die Ereignisschleife frei.
+    if (index > 0 && index % 50 === 0) await yieldToEventLoop();
     while (offset < length) {
       const end = Math.min(length, offset + HASH_SLICE_BYTES);
       hash.update(bytes.subarray(offset, end));

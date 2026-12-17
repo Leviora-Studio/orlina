@@ -35,14 +35,19 @@ all selected boards have been deleted. It never means unrestricted access.
 
 - MCP endpoint: `/api/mcp` (POST); authenticated GET/DELETE return 405 because no
   long-lived sessions or event stream are used. All three methods apply the same
-  Origin/Host checks (403) and rate limits (429) before authenticating.
+  Origin/Host checks (403) and rate limits (429) before authenticating
+  (300 messages per minute per client IP, and additionally 300 per minute per
+  connection after authentication). JSON-RPC batch arrays are rejected with `400`;
+  send one message per request.
   Unauthenticated requests expose the resource metadata URL in `WWW-Authenticate`.
 - Resource metadata: `/.well-known/oauth-protected-resource/api/mcp` (also at the
   root protected-resource metadata URL).
 - Authorization server metadata: `/.well-known/oauth-authorization-server`.
 - Registration: `/oauth/register`; exact pre-registered redirects, HTTPS or local
   loopback HTTP only, never with a fragment (also no trailing `#`); no client
-  secret. Registration is rate- and size-limited. Rate limits use the client IP
+  secret. Registration is rate- and size-limited (10 per minute and 30 per day per
+  client IP; at the global cap of 10,000 clients the oldest registration without a
+  connection is evicted instead of rejecting all new ones). Rate limits use the client IP
   from the trusted proxy hop (`X-Real-IP`, else the last `X-Forwarded-For` entry).
 - Authorization: `/oauth/authorize`; explicit consent on every new connection,
   existing OIDC login, account-bound consent form expiring after ten minutes,
@@ -62,7 +67,7 @@ all selected boards have been deleted. It never means unrestricted access.
 - Expired credentials are cleaned at startup and hourly. Consumed refresh records
   remain until expiry so replay can be detected. Revoked connections remain as
   records but are not shown as active. Registered clients that never obtained a
-  connection are removed after 24 hours.
+  connection are removed after two hours.
 
 MCP tokens are issued only for the canonical MCP resource and cannot authenticate
 `/api/v1`. Personal `orl_` API tokens likewise cannot authenticate `/api/mcp`.

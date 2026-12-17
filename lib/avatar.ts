@@ -5,10 +5,11 @@ import sharp from "sharp";
 import { mkdir, unlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { randomUUID } from "node:crypto";
-import { env } from "@/lib/env";
+import { absPath } from "@/lib/attachments";
 
+/** Wie `absPath`: nur Pfade innerhalb von UPLOAD_DIR. */
 export function avatarAbsPath(relPath: string): string {
-  return join(env.UPLOAD_DIR, relPath);
+  return absPath(relPath);
 }
 
 /** Bild quadratisch zuschneiden, auf 256×256 verkleinern, als WebP speichern. */

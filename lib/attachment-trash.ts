@@ -12,6 +12,7 @@ import { isCardAttachmentVisible, isUserManagedAttachment } from "@/lib/card-att
 import { requireMutableCard } from "@/lib/card-freeze";
 import { absPath } from "@/lib/attachments";
 import { TrashError } from "@/lib/trash-error";
+import { BOARD_TRASH_ENTRY_MISSING, trashEntryBoardId } from "@/lib/card-trash";
 import { cardFileFields, knownFileSha, logFileEvent, prehashStoredFiles, runAuditQuery, userActor, type FileActor, type FileAuditExecutor, type FileHashes } from "@/lib/file-audit";
 import { describeCardFile } from "@/lib/file-audit-display";
 import { activeRows } from "@/lib/trash-visibility";
@@ -62,7 +63,7 @@ export async function stageAttachmentTrash(tx: Tx, cardId: number, attachmentId:
  * attachment fields are checked independently of confirmation words. */
 export async function authorizeAttachmentTrash(client: PoolClient, user: User, rawContext: unknown, boardId?: number) {
   const context = attachmentTrashContext(rawContext);
-  if (boardId !== undefined && boardId !== context.boardId) throw new TrashError("Die Datei gehört nicht zu diesem Board.");
+  if (boardId !== undefined && boardId !== context.boardId) throw new TrashError(BOARD_TRASH_ENTRY_MISSING);
   const person = (await client.query("select role,is_active from users where id=$1 for share", [user.id])).rows[0];
   const live = { ...user, role: person?.role, isActive: person?.is_active } as User;
   const locked = await client.query("select id from boards where id=$1 and deleted_at is null for share", [context.boardId]);
@@ -101,19 +102,23 @@ export async function restoreBoardAttachment(user: User, boardId: number, id: nu
   if (!Number.isSafeInteger(boardId) || boardId < 1 || !Number.isSafeInteger(id) || id < 1) throw new TrashError("Ungültiger Datei-Eintrag.");
   // Verify storage outside the transaction; all state/permissions are rechecked
   // under the entry lock, so a concurrent purge cannot create a dangling file.
-  const [candidate] = await db.select().from(trashEntries).where(and(eq(trashEntries.id, id), eq(trashEntries.kind, "attachment")));
-  if (!candidate) throw new TrashError("Die Datei liegt nicht mehr im Papierkorb.");
-  const initial = attachmentTrashContext(candidate.context);
-  if (!isUserManagedAttachment(initial.attachment)) throw new TrashError(PORTAL_ONLY_RESTORE_MESSAGE);
+  // Reihenfolge: eigenes Board, dann Zugehörigkeit des Eintrags (einheitliche Meldung für
+  // fehlende/fremde Einträge), erst danach Art, Frist und Datei auf der Platte.
   const board = await getBoardById(boardId);
-  if (initial.boardId !== boardId || !board || !await canAccessBoard(user, board, "write") || !isCardAttachmentVisible(initial.attachment, await getVisibleFieldKeys(boardId))) throw new TrashError("Kein Zugriff auf diese Datei.");
+  if (!board || !await canAccessBoard(user, board, "write")) throw new TrashError("Kein Schreibzugriff auf dieses Board.");
+  const [candidate] = await db.select().from(trashEntries).where(and(eq(trashEntries.id, id), eq(trashEntries.kind, "attachment")));
+  if (!candidate || trashEntryBoardId(candidate.context) !== boardId) throw new TrashError(BOARD_TRASH_ENTRY_MISSING);
+  const initial = attachmentTrashContext(candidate.context);
+  if (!isCardAttachmentVisible(initial.attachment, await getVisibleFieldKeys(boardId))) throw new TrashError(BOARD_TRASH_ENTRY_MISSING);
+  if (!isUserManagedAttachment(initial.attachment)) throw new TrashError(PORTAL_ONLY_RESTORE_MESSAGE);
   try { await access(absPath(initial.attachment.path)); } catch { throw new TrashError("Die gespeicherte Datei fehlt. Wiederherstellung nicht möglich."); }
   const hashes = await prehashStoredFiles([{ fileTable: "attachments", fileId: initial.attachment.id, path: initial.attachment.path }]);
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
     const entry = (await client.query("select * from trash_entries where id=$1 and kind='attachment' for update", [id])).rows[0];
-    if (!entry || entry.state !== "trashed") throw new TrashError("Die Datei liegt nicht mehr im Papierkorb.");
+    if (!entry || (entry.state === "trashed" && trashEntryBoardId(entry.context) !== boardId)) throw new TrashError(BOARD_TRASH_ENTRY_MISSING);
+    if (entry.state !== "trashed") throw new TrashError("Die Datei liegt nicht mehr im Papierkorb.");
     if (new Date(entry.expires_at).getTime() <= Date.now()) throw new TrashError("Die Wiederherstellungsfrist von 30 Tagen ist abgelaufen.");
     const context = await authorizeAttachmentTrash(client, user, entry.context, boardId);
     const card = (await client.query("select * from cards where id=$1 and board_id=$2 and deleted_at is null for update", [context.cardId, boardId])).rows[0];

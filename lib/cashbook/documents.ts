@@ -11,7 +11,7 @@ import { absPath } from "@/lib/attachments";
 import { canAccessBoard } from "@/lib/authz";
 import { getVisibleFieldKeys } from "@/lib/board-fields";
 import { isCardAttachmentVisible } from "@/lib/card-attachment-visibility";
-import { requireMeeting } from "@/lib/meetings/access";
+import { areaAccessLevel, requireMeeting } from "@/lib/meetings/access";
 import { berlinInputDate } from "@/lib/meetings/validation";
 import { formatDateTime } from "@/lib/dates";
 import { formatCents } from "@/lib/money";
@@ -47,6 +47,12 @@ export async function setCashbookMeeting(user:User,entryId:number,meetingId:numb
   await syncCashbookDocuments(entry.id);
 }
 
+/** Known domain messages of the document workflow; anything else (SQL, file system, PDF errors) is stored generically because cashbook viewers see the text. */
+const DOCUMENT_ERRORS=/^(Die Prüfsumme des Ergebnisprotokolls|Kassenbuch nicht verfügbar\.|Unterlagen wurden zwischenzeitlich geändert|Die vorhandene Kassenbuchkopie|Die gespeicherte Datei liegt nicht im Kassenbuchbereich|Die Kassenbuchdatei „)/;
+export function documentErrorText(error:unknown):string {
+  return error instanceof Error&&Object.getPrototypeOf(error)===Error.prototype&&!("code" in error)&&!("cause" in error)&&DOCUMENT_ERRORS.test(error.message)?error.message:"Unterlagen konnten nicht ergänzt werden.";
+}
+
 /** Files are prepared without row locks; queue + source revisions protect the publication. */
 export async function syncCashbookDocuments(entryId:number) {
   const client=await pool.connect();
@@ -56,15 +62,18 @@ export async function syncCashbookDocuments(entryId:number) {
       const [job]=await db.select().from(cashbookDocumentJobs).where(eq(cashbookDocumentJobs.entryId,entryId));if(!job||job.completedRevision>=job.revision)return;
       const [row]=await db.select({entry:cashbookEntries,book:cashbooks}).from(cashbookEntries).innerJoin(cashbooks,eq(cashbooks.id,cashbookEntries.cashbookId)).where(and(activeRows.cashbookEntries,eq(cashbookEntries.id,entryId)));if(!row)return;
       const {entry,book}=row, state=await cashbookDocumentState(entryId);
+      const [owner]=await db.select().from(users).where(eq(users.id,book.ownerId));
       const [link]=entry.data.cardId==null?[]:await db.select().from(cardMeetingLinks).where(eq(cardMeetingLinks.cardId,entry.data.cardId));
       const meetingId=state.overrideId??link?.meetingId??null;
-      const [meetingRow]=meetingId==null?[]:await db.select({meeting:meetings,area:meetingAreas}).from(meetings).innerJoin(meetingAreas,eq(meetingAreas.id,meetings.areaId)).where(and(activeRows.meetings,eq(meetings.id,meetingId)));
+      const [linkedMeeting]=meetingId==null?[]:await db.select({meeting:meetings,area:meetingAreas}).from(meetings).innerJoin(meetingAreas,eq(meetingAreas.id,meetings.areaId)).where(and(activeRows.meetings,eq(meetings.id,meetingId)));
+      // A meeting inherited from the card needs the book owner's current meeting read access (same
+      // boundary as retroactive annex copies); a manual override was authorized by its author.
+      const meetingRow=linkedMeeting&&(state.overrideId!=null||(owner&&await areaAccessLevel(asResourceViewer(owner),linkedMeeting.area)))?linkedMeeting:undefined;
       const snapshot:CashbookMeetingSnapshot|null=meetingRow?{id:meetingRow.meeting.id,title:meetingRow.meeting.title,area:meetingRow.area.name,date:meetingRow.meeting.startsAt?berlinInputDate(meetingRow.meeting.startsAt).slice(0,10):null}:null;
       const files:CashbookFile[]=state.files.filter(f=>!f.obsolete&&["annex_a","annex_b"].includes(f.kind)&&f.sourceCardId===entry.data.cardId);
       // Retroactive annex copies use the book owner's current board + field rights.
       if(entry.data.cardId!=null){
         const [source]=await db.select({card:cards,board:boards}).from(cards).innerJoin(boards,eq(boards.id,cards.boardId)).where(and(activeRows.cards,eq(cards.id,entry.data.cardId)));
-        const [owner]=await db.select().from(users).where(eq(users.id,book.ownerId));
         if(source&&owner&&await canAccessBoard(asResourceViewer(owner),source.board)){
           const visible=await getVisibleFieldKeys(source.board.id);
           for(const attachment of await db.select().from(attachments).where(and(activeRows.attachments,eq(attachments.cardId,source.card.id)))){
@@ -112,7 +121,7 @@ export async function syncCashbookDocuments(entryId:number) {
         await tx.update(cashbookDocumentJobs).set({completedRevision:job.revision,lastError:null}).where(eq(cashbookDocumentJobs.entryId,entryId));
       });
     } catch(error) {
-      await db.update(cashbookDocumentJobs).set({lastError:error instanceof Error?error.message:"Unterlagen konnten nicht ergänzt werden."}).where(eq(cashbookDocumentJobs.entryId,entryId));
+      await db.update(cashbookDocumentJobs).set({lastError:documentErrorText(error)}).where(eq(cashbookDocumentJobs.entryId,entryId));
       throw error;
     } finally { await client.query("select pg_advisory_unlock($1,$2)",[0x4344,entryId]); }
   } finally {client.release();}

@@ -4,6 +4,7 @@
 "use server";
 
 import { moveToTrash } from "@/lib/trash";
+import { TrashError } from "@/lib/trash-error";
 import { activeRows } from "@/lib/trash-visibility";
 import { and as trashAnd } from "drizzle-orm";
 
@@ -16,7 +17,9 @@ import { db } from "@/lib/db";
 import { accounts, boardStatuses, financeBoards, financeBoardAccess, financeBoardAccounts, financeBoardExpenseAccounts, financeBoardSources, financePlanItems, groups, userFinanceBoardOrder, users } from "@/lib/db/schema";
 import { requireAdmin, requireUser } from "@/lib/auth";
 import { canAccessBoard, getBoardById } from "@/lib/authz";
-import { getAccessibleFinanceBoards, requireFinanceManage, requireFinanceWrite, resolveSourceBoards } from "@/lib/finance";
+import { normalizeOrderIds } from "@/lib/board-order";
+import { canEditFinanceBoard, getAccessibleFinanceBoards, getFinanceBoardById, requireFinanceManage, requireFinanceWrite, resolveSourceBoards } from "@/lib/finance";
+import { isDbId } from "@/lib/db-id";
 import { parseEuroToCents } from "@/lib/money";
 import { canCarryYearEndReserve, davonSum, davonSumWithinLimit, parseYearEndReserveInput } from "@/lib/finance-plan";
 
@@ -39,7 +42,8 @@ export async function reorderFinanceBoardsAction(
   const accessible = new Set(
     (await getAccessibleFinanceBoards(user)).map((b) => b.id),
   );
-  const valid = orderedIds.filter((id) => accessible.has(id));
+  const valid = normalizeOrderIds(orderedIds).filter((id) => accessible.has(id));
+  if (!valid.length) return;
   await db.transaction(async (tx) => {
     for (let i = 0; i < valid.length; i++) {
       await tx
@@ -79,7 +83,7 @@ export async function renameFinanceBoardAction(
 export async function deleteFinanceBoardAdminAction(id: number, confirmation?: unknown, financeName?: unknown): Promise<{ error?: string } | void> {
   const user=await requireAdmin();
   try { await moveToTrash(user, "finance", id, confirmation, { financeName }); }
-  catch(error) { return {error:error instanceof Error ? error.message : "Verschieben in den Papierkorb fehlgeschlagen."}; }
+  catch(error) { return {error:error instanceof TrashError ? error.message : "Verschieben in den Papierkorb fehlgeschlagen."}; }
   revalidatePath("/admin/finanzboards"); revalidatePath("/finanzen", "layout");
 }
 
@@ -342,13 +346,21 @@ export async function addPlanItemAction(
   rev(id);
 }
 
-async function planItemBoardId(itemId: number): Promise<number | null> {
+/**
+ * Finanzübersicht einer Planposition, sofern die angemeldete Person sie
+ * bearbeiten darf. Anmeldung und ID werden vor jeder Abfrage geprüft; fehlende
+ * und fremde Positionen sind nicht unterscheidbar.
+ */
+async function editablePlanItemBoardId(itemId: unknown): Promise<number | null> {
+  const user = await requireUser();
+  if (!isDbId(itemId)) return null;
   const [it] = await db
     .select({ fb: financePlanItems.financeBoardId })
     .from(financePlanItems)
     .where(trashAnd(activeRows.financePlanItems, eq(financePlanItems.id, itemId)))
     .limit(1);
-  return it?.fb ?? null;
+  const fb = it ? await getFinanceBoardById(it.fb) : undefined;
+  return fb && (await canEditFinanceBoard(user, fb)) ? fb.id : null;
 }
 
 type PlanTx = Parameters<Parameters<typeof db.transaction>[0]>[0];
@@ -382,9 +394,8 @@ export async function editPlanItemAction(
   _prev: State,
   formData: FormData,
 ): Promise<State> {
-  const fbId = await planItemBoardId(itemId);
+  const fbId = await editablePlanItemBoardId(itemId);
   if (!fbId) return { error: "Position nicht gefunden." };
-  await requireFinanceWrite(fbId);
   const title = String(formData.get("title") ?? "").slice(0, 200);
   const rawAmount = String(formData.get("plannedAmount") ?? "").trim();
   const parsedAmount = parseEuroToCents(rawAmount);
@@ -431,9 +442,8 @@ export async function editPlanItemAction(
 }
 
 export async function deletePlanItemAction(itemId: number): Promise<void> {
-  const fbId = await planItemBoardId(itemId);
+  const fbId = await editablePlanItemBoardId(itemId);
   if (!fbId) return;
-  await requireFinanceWrite(fbId);
   await db.transaction(async (tx) => {
     const [item] = await tx
       .select({ parentId: financePlanItems.parentId, fb: financePlanItems.financeBoardId })

@@ -27,7 +27,7 @@ import {
   instructionTemplateVersion,
   nextInstructionFilename,
 } from "@/lib/instruction-form";
-import { applyEditsAndSign } from "@/lib/pdf-apply";
+import { applyEditsAndSign, pdfErrorSummary } from "@/lib/pdf-apply";
 import { allowRequest } from "@/lib/rate-limit";
 import { cardFileFields, logFileEvent, userActor } from "@/lib/file-audit";
 import { describeCardFile } from "@/lib/file-audit-display";
@@ -174,7 +174,7 @@ export async function createInstructionPdfAction(
         error: "Die PDF-Vorlage wurde inzwischen geändert oder deaktiviert. Bitte den Editor neu öffnen.",
       };
     }
-    console.error("[instruction-form] save failed:", error);
+    console.error("[instruction-form] save failed:", pdfErrorSummary(error));
     return { ok: false, error: "Die Anweisung konnte nicht gespeichert werden." };
   }
 

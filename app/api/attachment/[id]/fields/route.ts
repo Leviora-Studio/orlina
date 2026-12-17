@@ -19,50 +19,52 @@ import { parseApiId } from "@/lib/api";
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
+const headers = { "Cache-Control": "private, no-store" };
+
 /** Ausfüllbare AcroForm-Felder eines PDF-Anhangs (für das Editor-Seitenpanel). */
 export async function GET(
   _request: Request,
   { params }: { params: Promise<{ id: string }> },
 ) {
   const user = await getCurrentUser();
-  if (!user) return new Response("Unauthorized", { status: 401 });
+  if (!user) return new Response("Unauthorized", { status: 401, headers });
 
   const { id } = await params;
   const attId = parseApiId(id);
-  if (attId == null) return new Response("Not found", { status: 404 });
+  if (attId == null) return new Response("Not found", { status: 404, headers });
 
   const [att] = await db
     .select()
     .from(attachments)
     .where(trashAnd(activeRows.attachments, eq(attachments.id, attId)))
     .limit(1);
-  if (!att) return new Response("Not found", { status: 404 });
+  if (!att) return new Response("Not found", { status: 404, headers });
 
   const [card] = await db
     .select()
     .from(cards)
     .where(trashAnd(activeRows.cards, eq(cards.id, att.cardId)))
     .limit(1);
-  if (!card) return new Response("Not found", { status: 404 });
+  if (!card) return new Response("Not found", { status: 404, headers });
 
   const board = await getBoardById(card.boardId);
   if (!board || !(await canAccessBoard(user, board))) {
-    return new Response("Forbidden", { status: 403 });
+    return new Response("Forbidden", { status: 403, headers });
   }
   const visible = await getVisibleFieldKeys(board.id);
   if (!isCardAttachmentVisible(att, visible)) {
-    return new Response("Not found", { status: 404 });
+    return new Response("Not found", { status: 404, headers });
   }
 
   if (att.mime !== "application/pdf") {
-    return NextResponse.json({ fields: [] });
+    return NextResponse.json({ fields: [] }, { headers });
   }
 
   let buf: Buffer;
   try {
     buf = await readFile(absPath(att.path));
   } catch {
-    return new Response("Datei fehlt", { status: 404 });
+    return new Response("Datei fehlt", { status: 404, headers });
   }
 
   let fields;
@@ -71,11 +73,11 @@ export async function GET(
   } catch {
     return new Response("PDF-Formularfelder konnten nicht gelesen werden", {
       status: 422,
-      headers: { "Cache-Control": "private, no-store" },
+      headers,
     });
   }
   return NextResponse.json(
     { fields },
-    { headers: { "Cache-Control": "private, no-store" } },
+    { headers },
   );
 }

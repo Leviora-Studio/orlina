@@ -8,7 +8,7 @@
 // unverändert maßgeblich, REST/MCP prüfen nicht).
 import { and as trashAnd, eq, inArray } from "drizzle-orm";
 import { db } from "@/lib/db";
-import { accounts, boardAccounts, boards, cardBudgetPlans, cardBudgetPositions, cards, financePlanItems, type User } from "@/lib/db/schema";
+import { accounts, boards, cardBudgetPlans, cardBudgetPositions, cards, financePlanItems, type User } from "@/lib/db/schema";
 import { activeRows } from "@/lib/trash-visibility";
 import { canEditBoard } from "@/lib/authz";
 import { noForecastStatusIds } from "@/lib/application-board-roles";
@@ -16,7 +16,7 @@ import { parseBudgetPlan, type BudgetPlanAllocation } from "@/lib/card-budget-pl
 import { currentVersion, versionItems } from "@/lib/application-portal/versions";
 import { normalizeItemAllocations } from "@/lib/application-portal/item-plan";
 import { accountFinanceBoardId, cardPlanYear } from "@/lib/finance-accounts";
-import { yearAccountIds } from "@/lib/fiscal-years";
+import { boardAllowedAccountIds } from "@/lib/fiscal-years";
 import { accountFinanceProjection } from "@/lib/finance-account-data";
 import { canAccessFinanceBoard, getFinanceBoardById } from "@/lib/finance";
 import { effectivePlannedAmount } from "@/lib/finance-plan";
@@ -27,7 +27,7 @@ import { effectivePlannedAmount } from "@/lib/finance-plan";
  * offenen Einplanungen) übersteigen nach der Einplanung den Ansatz. `reserve`: Ansatz
  * wird eingehalten, aber die Live-Ausgaben greifen den Restbetrag zum Jahresende an
  * (frei verfügbar = Ansatz − Live-Ausgaben − Restbetrag < 0).
- * Beträge nur mit Lesezugriff auf die Finanzübersicht, sonst `null`.
+ * Hinweise (samt Beträgen) nur mit Lesezugriff auf die Finanzübersicht des Kontos.
  */
 export type BudgetPlanWarning = {
   level: "overbooked" | "overplanned" | "reserve";
@@ -88,9 +88,9 @@ export async function budgetPlanWarnings(user: User, cardId: number, input: unkn
   const year = await cardPlanYear(cardId);
   // Only accounts the shared writer would accept for this board (writeBudgetPlan): board selection,
   // otherwise the fiscal year's accounts, otherwise all; accounts already stored on the plan stay valid.
-  const boardAllowed = (await db.select({ accountId: boardAccounts.accountId }).from(boardAccounts).where(eq(boardAccounts.boardId, board.id))).map(row => row.accountId);
-  const allowed = boardAllowed.length ? boardAllowed : (await yearAccountIds(board)) ?? [];
-  const permitted = (accountId: number) => !allowed.length || allowed.includes(accountId) || before.some(row => row.accountId === accountId);
+  // null = no restriction (board without selection outside a fiscal year); [] = a fiscal year without accounts.
+  const allowed = await boardAllowedAccountIds(board);
+  const permitted = (accountId: number) => allowed === null || allowed.includes(accountId) || before.some(row => row.accountId === accountId);
   const requested = [...new Set(next.flatMap(row => row.accountId && permitted(row.accountId) ? [row.accountId] : []))];
   if (!requested.length) return [];
   const accountNames = new Map((await db.select({ id: accounts.id, name: accounts.name }).from(accounts).where(trashAnd(activeRows.accounts, inArray(accounts.id, requested)))).map(row => [row.id, row.name]));
@@ -99,11 +99,12 @@ export async function budgetPlanWarnings(user: User, cardId: number, input: unkn
   for (const accountId of accountIds) {
     const financeBoardId = await accountFinanceBoardId(accountId, year);
     const fb = financeBoardId == null ? undefined : await getFinanceBoardById(financeBoardId);
-    if (!fb || fb.legacySources) continue;
+    // Without read access to the finance overview there is no warning at all: even a bare threshold
+    // classification would let a writer probe the remaining budget/reserve of the title.
+    if (!fb || fb.legacySources || !await canAccessFinanceBoard(user, fb)) continue;
     const budgets = await titleBudgets(fb.id);
     if (!budgets.size) continue;
     const projection = await accountFinanceProjection(fb);
-    const showAmounts = await canAccessFinanceBoard(user, fb);
     const paid = projection.paidByCard.get(cardId) ?? new Map<string, number>();
     const oldPlanned = new Map<string, number>(), newPlanned = new Map<string, number>();
     for (const row of old) if (row.accountId === accountId && row.budgetTitle) add(oldPlanned, row.budgetTitle, row.amount);
@@ -122,8 +123,8 @@ export async function budgetPlanWarnings(user: User, cardId: number, input: unkn
       if (!level) continue;
       warnings.push({
         level, accountName: accountNames.get(accountId) ?? "—", budgetTitle: title, titleName: budget.name,
-        planned: showAmounts ? budget.planned : null, liveAfter: showAmounts ? liveAfter : null, bookedAfter: showAmounts ? bookedAfter : null,
-        reserve: showAmounts && budget.reserve > 0 ? budget.reserve : null,
+        planned: budget.planned, liveAfter, bookedAfter,
+        reserve: budget.reserve > 0 ? budget.reserve : null,
       });
     }
   }

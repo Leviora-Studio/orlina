@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Leviora Studio
 
+import { AsyncLocalStorage } from "node:async_hooks";
 import { readFile } from "node:fs/promises";
 import { lookup as dnsLookup } from "node:dns";
 import { Agent as HttpAgent } from "node:http";
@@ -15,7 +16,7 @@ import { fetch as nodeFetch } from "@buttercup/fetch";
 import { attachmentArchiveLayout, archiveConflictName, sanitizeSegment, type AttachmentFolder } from "@/lib/attachment-organization";
 import { absPath } from "@/lib/attachments";
 import { isSafeExternalUrl, isPublicHost } from "@/lib/url-guard";
-import { invalidNextcloudFolder } from "@/lib/nextcloud-config";
+import { invalidNextcloudFolder, isAllowedNextcloudUrl } from "@/lib/nextcloud-config";
 
 export interface NcCredentials {
   url: string;
@@ -25,24 +26,24 @@ export interface NcCredentials {
 
 /** Schnelle Vorab-Prüfung der konfigurierten URL (Schema + Literal-Host + TLS). */
 function assertSafeNcUrl(rawUrl: string): void {
-  if (!isSafeExternalUrl(rawUrl)) {
+  // Zugangsdaten gehen per Basic-Auth an diese URL → nur öffentliche https-Ziele
+  // ohne eingebettete Zugangsdaten, Query oder Fragment (auch für Altbestände).
+  if (!isAllowedNextcloudUrl(rawUrl)) {
     throw new Error(
-      "Nextcloud-URL ist nicht erlaubt (nur öffentliche http(s)-Hosts).",
+      "Nextcloud-URL ist nicht erlaubt (nur öffentliche https-Hosts ohne Zugangsdaten, Parameter oder Anker).",
     );
   }
-  // Zugangsdaten gehen per Basic-Auth an diese URL → nur über TLS zulassen,
-  // sonst lägen Benutzername/Passwort im Klartext auf der Leitung.
-  let u: URL;
-  try {
-    u = new URL(rawUrl);
-  } catch {
-    throw new Error("Nextcloud-URL ist ungültig.");
-  }
-  if (u.protocol !== "https:") {
-    throw new Error(
-      "Nextcloud-URL muss mit https:// beginnen (Zugangsdaten dürfen nicht unverschlüsselt über http gesendet werden).",
-    );
-  }
+}
+
+// Zeitgrenzen: Ein hängender oder absichtlich bremsender Server darf weder
+// Anfragen noch die dabei gehaltene Datenbankverbindung unbegrenzt binden.
+const REQUEST_TIMEOUT_MS = 120_000;
+const TEST_DEADLINE_MS = 30_000;
+const ARCHIVE_DEADLINE_MS = 10 * 60_000;
+const deliveryDeadline = new AsyncLocalStorage<AbortSignal>();
+
+function withDeadline<T>(ms: number, run: () => Promise<T>): Promise<T> {
+  return deliveryDeadline.run(AbortSignal.timeout(ms), run);
 }
 
 /**
@@ -81,10 +82,16 @@ function installRedirectGuard(): void {
   if (redirectGuardInstalled) return;
   redirectGuardInstalled = true;
   getPatcher().patch("fetch", ((url: unknown, opts: any) => {
-    if (typeof url !== "string" || !isSafeExternalUrl(url)) {
+    if (typeof url !== "string" || !isSafeExternalUrl(url) || !url.toLowerCase().startsWith("https://")) {
       return Promise.reject(new Error("SSRF-Schutz: Ziel-URL nicht erlaubt."));
     }
-    return nodeFetch(url, { ...opts, redirect: "error" });
+    // Jede WebDAV-Anfrage (auch die intern ohne Signal gestellten wie beim
+    // rekursiven Anlegen) erhält eine Zeitgrenze und die Gesamtfrist des Laufs.
+    const signals: AbortSignal[] = [AbortSignal.timeout(REQUEST_TIMEOUT_MS)];
+    const deadline = deliveryDeadline.getStore();
+    if (deadline) signals.push(deadline);
+    if (opts?.signal) signals.push(opts.signal);
+    return nodeFetch(url, { ...opts, redirect: "error", signal: AbortSignal.any(signals) });
   }) as any);
 }
 /* eslint-enable @typescript-eslint/no-explicit-any */
@@ -145,7 +152,7 @@ export async function testConnection(
     const c = client(creds);
     const base = normalizeBase(targetFolder);
     // Existenz des Wurzelpfads prüfen (legt Zielordner ggf. an).
-    await ensureDir(c, base);
+    await withDeadline(TEST_DEADLINE_MS, () => ensureDir(c, base));
     return { ok: true };
   } catch (e) {
     return { ok: false, error: (e as Error).message };
@@ -161,6 +168,10 @@ export async function uploadAntragArchive(opts: {
   files: { id: number; relPath: string; filename: string; folderId: number | null }[];
 }): Promise<string> {
   assertSafeNcUrl(opts.creds.url);
+  return withDeadline(ARCHIVE_DEADLINE_MS, () => uploadWithinDeadline(opts));
+}
+
+async function uploadWithinDeadline(opts: Parameters<typeof uploadAntragArchive>[0]): Promise<string> {
   const c = client(opts.creds);
   const base = normalizeBase(opts.targetFolder);
   await ensureDir(c, base);

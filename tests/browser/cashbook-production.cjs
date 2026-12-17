@@ -78,7 +78,7 @@ function exportZip(buffer){const entries=new Map();let offset=0;while(offset+30<
     child.stdout.on('data', b => log += b);
     child.stderr.on('data', b => log += b);
     let browser;
-    async function session(user, width = 1400) { const context = await browser.newContext({ viewport: { width, height: 1000 } }); await context.addCookies([{ name: 'orlina_session', value: await sealData(sso.session(user.id), { password: process.env.AUTH_SECRET }), url: base, httpOnly: true, sameSite: 'Lax' }]); return context.newPage(); }
+    async function session(user, width = 1400) { const context = await browser.newContext({ viewport: { width, height: 1000 } }); await context.addCookies([{ name:'__Host-orlina_session',secure:true, value: await sealData(sso.session(user.id), { password: process.env.AUTH_SECRET }), url: base, httpOnly: true, sameSite: 'Lax' }]); return context.newPage(); }
     async function waitDb(sql, args, predicate) { for (let i = 0; i < 80; i++) {
         const rows = (await query(sql, args)).rows;
         if (predicate(rows))

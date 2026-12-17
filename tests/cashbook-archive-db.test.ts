@@ -21,7 +21,7 @@ import { env } from "../lib/env";
 import { moveToTrash,restoreTrashEntry,purgeTrashEntry } from "../lib/trash";
 after(()=>pool.end());
 test("cashbook archive is owner-only, waits for booking date, creates voucher, queues durably, includes all files, retries safely and never changes posted accounting",async()=>{
- assert.match(new URL(process.env.DATABASE_URL!).pathname,/^\/orlina_workflows_test_/);assert.match(env.UPLOAD_DIR,/^\/private\/tmp\/orlina-cashbook-test-/);
+ assert.match(new URL(process.env.DATABASE_URL!).pathname,/^\/orlina_workflows_test_/);assert.match(env.UPLOAD_DIR,/^\/(private\/)?tmp\/orlina-cashbook-test-/);
  const temporary=await mkdtemp(join(tmpdir(),"orlina-cashbook-archive-")),entry=join(temporary,"archive.cjs");
  await build({stdin:{contents:'export * from "@/lib/cashbook/archive"; export { transitionCashbook } from "@/lib/cashbook/service";',resolveDir:process.cwd()},outfile:entry,platform:"node",format:"cjs",bundle:true,packages:"external",plugins:[{name:"synthetic-nextcloud",setup(builder){builder.onResolve({filter:/^@\/lib\/nextcloud$/},()=>({path:"nc",namespace:"test"}));builder.onLoad({filter:/.*/,namespace:"test"},()=>({contents:'export async function testConnection(){globalThis.__cashbookArchive.tests++;return {ok:true};} export async function uploadAntragArchive(data){const state=globalThis.__cashbookArchive;state.calls++;state.uploads.push(data);if(state.failures-->0)throw Error("Synthetic private upload failure");return data.targetFolder+"/"+data.subfolder;}',loader:"js"}));}}]});
  const require=createRequire(import.meta.url),Module=require("node:module"),loaded=new Module(entry,module);loaded.filename=entry;loaded.paths=module.paths;loaded._compile(await readFile(entry,"utf8"),entry);const api=loaded.exports;

@@ -7,7 +7,7 @@ import {
   createHash,
   timingSafeEqual,
 } from "node:crypto";
-import { and, eq, lt, sql } from "drizzle-orm";
+import { and, eq, inArray, lt, sql } from "drizzle-orm";
 import { z } from "zod";
 import { limitArrayLength } from "@/lib/zod-limits";
 import { db } from "@/lib/db";
@@ -289,6 +289,8 @@ export async function exchangeMcpToken(p: URLSearchParams) {
 export type McpContext = ApiContext & {
   accessTokenHash: string;
   accessTokenExpiresAt: Date;
+  /** Verbindung (für die Ratenbegrenzung je Freigabe); interne Testkontexte lassen sie weg. */
+  grantId?: string;
 };
 
 export async function authenticateMcp(
@@ -331,6 +333,7 @@ export async function authenticateMcpTokenHash(hash: string): Promise<McpContext
   return {
     accessTokenHash: hash,
     accessTokenExpiresAt: first.token.expiresAt,
+    grantId: first.grant.id,
     user: first.user,
     scope: first.grant.scope,
     boardIds: first.grant.restricted
@@ -375,17 +378,47 @@ export async function pruneMcpCredentials() {
   await db
     .delete(mcpCodes)
     .where(lt(mcpCodes.expiresAt, new Date(Date.now() - 86400_000)));
-  // Unbenutzte dynamische Registrierungen (nie eine Freigabe) nach 24 h
+  // Unbenutzte dynamische Registrierungen (nie eine Freigabe) nach zwei Stunden
   // entfernen, sonst füllten anonyme Registrierungen den globalen Deckel
   // (/oauth/register) dauerhaft und sperrten neue MCP-Verbindungen aus.
   await db
     .delete(mcpClients)
     .where(
       and(
-        lt(mcpClients.createdAt, new Date(Date.now() - 86400_000)),
+        lt(mcpClients.createdAt, new Date(Date.now() - MCP_UNUSED_CLIENT_TTL_MS)),
         sql`not exists (select 1 from ${mcpGrants} where ${mcpGrants.clientId} = ${mcpClients.id})`,
       ),
     );
+}
+
+/** Aufbewahrung nie genutzter Registrierungen und globaler Deckel für /oauth/register. */
+export const MCP_UNUSED_CLIENT_TTL_MS = 2 * 3600_000;
+export const MCP_MAX_CLIENTS = 10_000;
+/** Laufende Anmeldungen (Code 5 min) behalten ihre frische Registrierung auch bei vollem Deckel. */
+const MCP_EVICTION_GRACE_MS = 15 * 60_000;
+
+/**
+ * Legt eine dynamische Registrierung an. Ist der globale Deckel erreicht, wird die
+ * älteste nie genutzte Registrierung verdrängt (statt alle neuen abzuweisen); nur wenn
+ * es keine solche gibt, schlägt die Registrierung fehl.
+ */
+export async function insertMcpClient(values: { id: string; name: string; redirectUris: string[] }, executor: typeof db = db): Promise<boolean> {
+  return executor.transaction(async (tx: Tx) => {
+    await tx.execute(sql`select pg_advisory_xact_lock(18352026)`);
+    const [{ count }] = await tx.select({ count: sql<number>`count(*)::int` }).from(mcpClients);
+    if (count >= MCP_MAX_CLIENTS) {
+      // Evict only if enough old, never-approved registrations can make room; otherwise change nothing.
+      const needed = count - MCP_MAX_CLIENTS + 1;
+      const candidates = await tx.execute<{ id: string }>(sql`select c.id from ${mcpClients} c
+        where c.created_at < ${new Date(Date.now() - MCP_EVICTION_GRACE_MS)}
+          and not exists (select 1 from ${mcpGrants} g where g.client_id = c.id)
+        order by c.created_at asc limit ${needed}`);
+      if (candidates.rows.length < needed) return false;
+      await tx.delete(mcpClients).where(inArray(mcpClients.id, candidates.rows.map((row) => row.id)));
+    }
+    await tx.insert(mcpClients).values(values);
+    return true;
+  });
 }
 
 export function startMcpCredentialSweeper() {

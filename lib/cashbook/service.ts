@@ -18,6 +18,8 @@ import { validateCashbookBudgetTitle } from "@/lib/budget-title-catalog";
 import { canAccessFinanceBoard, getFinanceBoardById } from "@/lib/finance";
 import { canAccessBoard, getBoardById } from "@/lib/authz";
 import { buildCardNumber } from "@/lib/numbering";
+import { getVisibleFieldKeys } from "@/lib/board-fields";
+import { cashbookCardNumber } from "./projection";
 import { defaultCashbookConfig, type CashbookConfig, type CashbookPayment, type CashbookRole } from "@/lib/cashbook-types";
 import { cashbookPermission, cashbookWriters, requireCashbook, requireCashbookEntry } from "./access";
 import { cashbookConfigSchema, validDate, validPurpose, validatePayment } from "./validation";
@@ -120,7 +122,7 @@ export async function saveCashbookDraft(user: User, bookId: number, entryId: num
                 }
                 else {
                     const [source] = await tx.select().from(cards).where(trashAnd(activeRows.cards, eq(cards.id, data.cardId!)));
-                    data.number = source.number ?? String(source.id);
+                    data.number = cashbookCardNumber(source, await getVisibleFieldKeys(source.boardId));
                 }
             }
             else
@@ -136,7 +138,7 @@ export async function saveCashbookDraft(user: User, bookId: number, entryId: num
         }
         else {
             const [card] = await tx.select().from(cards).where(trashAnd(activeRows.cards, eq(cards.id, data.cardId!)));
-            data.number = card.number ?? String(card.id);
+            data.number = cashbookCardNumber(card, await getVisibleFieldKeys(card.boardId));
         }
         const [entry] = await tx.insert(cashbookEntries).values({ cashbookId: bookId, creatorId: user.id, data, role, files:snapshots }).returning();
         await activity(tx, user, bookId, entry.id, "created", { data, role, files:snapshots.map(f=>({id:f.id,filename:f.filename,sha256:f.sha256,kind:f.kind})) });

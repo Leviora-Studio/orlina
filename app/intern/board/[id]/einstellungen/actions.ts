@@ -3,10 +3,10 @@
 
 "use server";
 
-import { receiptsActive } from "@/lib/application-board-roles";
+import { finalStatusIds, loadRoleStatuses, receiptsActive } from "@/lib/application-board-roles";
 import { triggerViolationMessage } from "@/lib/db-errors";
 import { deleteConfirmationError } from "@/lib/confirmation";
-import { moveToTrash } from "@/lib/trash";
+import { moveToTrash, TrashError } from "@/lib/trash";
 import { activeRows } from "@/lib/trash-visibility";
 import { and as trashAnd } from "drizzle-orm";
 
@@ -33,6 +33,9 @@ import { deleteStoredFile, displayFileName, saveNamedBuffer, validateUpload } fr
 import { isUsableInstructionTemplatePdf } from "@/lib/instruction-form";
 
 export type State = { error?: string; success?: string };
+
+/** Fachliche Eingabefehler, deren Text an die Oberfläche gehen darf (sonst allgemeine Meldung). */
+class SettingsInputError extends Error {}
 
 function rev(boardId: number) {
   revalidatePath(`/intern/board/${boardId}/einstellungen`);
@@ -146,8 +149,11 @@ export async function reorderStatusesAction(
     .from(boardStatuses)
     .where(trashAnd(activeRows.boardStatuses, eq(boardStatuses.boardId, boardId)));
   const valid = new Set(rows.map((r) => r.id));
-  const ordered = orderedIds.filter((id) => valid.has(id));
-  for (const r of rows) if (!ordered.includes(r.id)) ordered.push(r.id);
+  // Nur eindeutige Spalten dieses Boards, höchstens so viele wie vorhanden.
+  if (!Array.isArray(orderedIds)) return;
+  const ordered = [...new Set(orderedIds.filter((id) => valid.has(id)))];
+  const seen = new Set(ordered);
+  for (const r of rows) if (!seen.has(r.id)) ordered.push(r.id);
   await db.transaction(async (tx) => {
     for (let i = 0; i < ordered.length; i++) {
       await tx
@@ -288,10 +294,22 @@ export async function setResubmitStatusAction(
   _prev: State,
   formData: FormData,
 ): Promise<State> {
-  const { board } = await requireBoardSettingsAccess(boardId);
+  await requireBoardSettingsAccess(boardId);
   const id = await validBoardStatus(boardId, formData.get("statusId"));
-  if (board.isApplicationBoard && id != null && id === board.withdrawnStatusId) return { error: "Die Spalte „Zurückgezogen“ kann keine Nachreichungsspalte sein." };
-  await db.update(boards).set({ resubmitStatusId: id }).where(eq(boards.id, boardId));
+  // Unter Board-Sperre gegen die aktuellen Pflichtspalten prüfen: Auf Antragsboards gilt die
+  // Nachreichungsspalte als Änderungsspalte und darf keine Sperr- oder Abschlussspalte sein.
+  const error = await db.transaction(async (tx) => {
+    const [fresh] = await tx.select().from(boards).where(trashAnd(activeRows.boards, eq(boards.id, boardId))).for("update");
+    if (!fresh) return "Board nicht gefunden.";
+    if (fresh.isApplicationBoard) {
+      if (id != null && id === fresh.withdrawnStatusId) return "Die Spalte „Zurückgezogen“ kann keine Nachreichungsspalte sein.";
+      const resubmit = (await loadRoleStatuses(boardId, tx)).find(status => status.id === id);
+      if (resubmit && (resubmit.isLockColumn || finalStatusIds(fresh).includes(resubmit.id))) return "Die Nachreichungsspalte darf keine Sperr- oder Abschlussspalte sein.";
+    }
+    await tx.update(boards).set({ resubmitStatusId: id }).where(eq(boards.id, boardId));
+    return null;
+  });
+  if (error) return { error };
   rev(boardId);
   return { success: "Gespeichert." };
 }
@@ -691,7 +709,7 @@ export async function deleteInstructionFormAction(
       .where(eq(boardInstructionForms.boardId, boardId))
       .limit(1);
     if (!current) return null;
-    if(typeof templateName!=="string"||templateName!==current.filename)throw new Error("Bitte den aktuellen Namen der PDF-Vorlage exakt eingeben.");
+    if(typeof templateName!=="string"||templateName!==current.filename)throw new SettingsInputError("Bitte den aktuellen Namen der PDF-Vorlage exakt eingeben.");
     await requireBoardManage(boardId);
     await tx
       .delete(boardInstructionForms)
@@ -702,7 +720,7 @@ export async function deleteInstructionFormAction(
   await deleteStoredFile(oldPath);
   rev(boardId);
   return { success: "PDF-Vorlage entfernt; die Funktion ist deaktiviert." };
-  }catch(error){return {error:error instanceof Error?error.message:"Vorlage konnte nicht entfernt werden."};}
+  }catch(error){return {error:error instanceof SettingsInputError?error.message:"Vorlage konnte nicht entfernt werden."};}
 }
 
 // --- Eigentum & Löschen -------------------------------------------------
@@ -834,7 +852,7 @@ export async function deleteBoardConfirmedAction(
   const {user,board} = await requireBoardManage(boardId);
   if(board.isApplicationBoard)return {error:"Antragsboards können ausschließlich im Admin-Panel gelöscht werden."};
   try { await moveToTrash(user, "board", boardId, confirmation, { boardName }); }
-  catch(error) { return {error:error instanceof Error ? error.message : "Verschieben in den Papierkorb fehlgeschlagen."}; }
+  catch(error) { return {error:error instanceof TrashError ? error.message : "Verschieben in den Papierkorb fehlgeschlagen."}; }
   revalidatePath("/intern", "layout"); redirect("/intern");
 }
 

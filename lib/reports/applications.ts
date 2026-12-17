@@ -13,6 +13,7 @@ import { absPath } from "@/lib/attachments";
 import { formatCents } from "@/lib/money";
 import { ReportPdf } from "./pdf";
 import { portalCoverRows } from "@/lib/application-portal/report";
+import { verifyStoredApplicationPdf } from "@/lib/application-portal/verify";
 import { requireMeeting, visibleTopics } from "@/lib/meetings/access";
 import { agendaTopics } from "@/lib/meetings/agenda";
 import { currentResultProtocol, protocolBytes } from "@/lib/meetings/result-protocol";
@@ -23,9 +24,14 @@ export const applicationReportOptionsSchema=z.object({year:z.number().int(),mont
 
 /** Decodes an uploaded image with a pixel limit and scales it down to A4 print size (~300 dpi) as JPEG. */
 export async function reportImage(bytes:Uint8Array,filename:string):Promise<Buffer> {
+  const error=new Error(`Die Bilddatei „${filename}“ konnte nicht gelesen werden oder ist zu groß.`);
+  // Nur Rasterformate der Upload-Whitelist (PNG/JPEG): kein SVG/PDF/TIFF über libvips-Loader.
+  let format:string|undefined;
+  try { format=(await sharp(bytes,{limitInputPixels:64_000_000}).metadata()).format; } catch { throw error; }
+  if(format!=="png"&&format!=="jpeg")throw error;
   try {
     return await sharp(bytes,{limitInputPixels:64_000_000}).rotate().resize({width:2480,height:3508,fit:"inside",withoutEnlargement:true}).flatten({background:"#ffffff"}).jpeg({quality:85}).toBuffer();
-  } catch { throw new Error(`Die Bilddatei „${filename}“ konnte nicht gelesen werden oder ist zu groß.`); }
+  } catch { throw error; }
 }
 
 async function addApplications(report:ReportPdf,user:User,ids:number[]) {
@@ -51,6 +57,8 @@ async function addApplications(report:ReportPdf,user:User,ids:number[]) {
     const order=["decision","finance_request","annex_a","annex_b","student_card"];
     for(const file of files.sort((a,b)=>order.indexOf(a.kind)-order.indexOf(b.kind)||a.id-b.id)){
       const bytes=await readFile(absPath(file.path));
+      // Gesiegelte Antrags-PDFs und Bescheide nur unverändert übernehmen (wie Download und ZIP).
+      if(!await verifyStoredApplicationPdf(file.id,bytes))throw new Error(`Die Unterlage „${file.filename}“ ist beschädigt oder wurde verändert und wird nicht exportiert.`);
       if(file.mime==="application/pdf")await report.append(bytes,file.kind==="decision"&&!card.lockedAt?`Antragsbescheid (Entwurf) – ${file.filename}`:file.filename,2);
       else if(file.mime.startsWith("image/"))await report.image(await reportImage(bytes,file.filename),"image/jpeg",file.filename);
       else throw new Error(`Die Unterlage „${file.filename}“ hat ein nicht unterstütztes Dateiformat.`);

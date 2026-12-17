@@ -293,7 +293,9 @@ erfordert ebenfalls Board-Schreibrecht.
 Deaktivierte Board-Felder werden mit 400 abgelehnt.
 
 Referenzen werden geprüft: `statusId` muss zum Board gehören; `priorityId`/
-`accountId` müssen existieren; `assigneeUserIds`/`creatorUserId` müssen
+`accountId` müssen existieren, ein neues `accountId` muss außerdem zur Kontenauswahl
+des Boards gehören (ohne Auswahl: zu den Konten seines Haushaltsjahres; das bisherige
+Konto der Karte bleibt zulässig); `assigneeUserIds`/`creatorUserId` müssen
 Board-Zugriff haben (sonst `400`).
 
 ### `DELETE /api/v1/cards/{id}`

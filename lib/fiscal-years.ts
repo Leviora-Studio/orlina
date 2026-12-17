@@ -347,6 +347,15 @@ export async function yearAccountIds(board: Pick<Board, "fiscalYearId">, reader:
   return (await reader.select({ accountId: fiscalYearAccounts.accountId }).from(fiscalYearAccounts).where(eq(fiscalYearAccounts.fiscalYearId, board.fiscalYearId))).map(row => row.accountId);
 }
 
+/**
+ * Accounts a board permits for new account assignments: its explicit selection, otherwise the
+ * accounts of its fiscal year. null = unrestricted (no selection, no fiscal year); [] = nothing new.
+ */
+export async function boardAllowedAccountIds(board: Pick<Board, "id" | "fiscalYearId">, reader: Reader = db): Promise<number[] | null> {
+  const selected = (await reader.select({ accountId: boardAccounts.accountId }).from(boardAccounts).where(eq(boardAccounts.boardId, board.id))).map(row => row.accountId);
+  return selected.length ? selected : yearAccountIds(board, reader);
+}
+
 // ---------------------------------------------------------------------------
 // Carry-over into the next year
 // ---------------------------------------------------------------------------
@@ -562,6 +571,24 @@ export async function closeFinanceBoard(user: User, financeBoardId: number, conf
   const [fb] = await db.select().from(financeBoards).where(and(activeRows.financeBoards, eq(financeBoards.id, financeBoardId)));
   if (!fb) throw new FiscalYearError("Die Finanzübersicht ist nicht verfügbar.");
   if (fb.closedAt) throw new FiscalYearError("Diese Finanzübersicht ist bereits gesperrt.");
+  // `loadFinanceData` liest über eigene Pool-Verbindungen, während diese Transaktion ihre
+  // Verbindung hält. Je Prozess höchstens ein Sperrvorgang gleichzeitig, damit parallele
+  // Aufrufe den Pool nicht gegenseitig erschöpfen. Die Lesevorgänge blockieren nicht
+  // (MVCC); die Sperren unten halten konkurrierende Schreiber bis zum Abschluss an.
+  const previous = financeCloseQueue;
+  let release!: () => void;
+  financeCloseQueue = new Promise<void>((resolve) => { release = resolve; });
+  await previous;
+  try {
+    await closeFinanceBoardLocked(user, fb);
+  } finally {
+    release();
+  }
+}
+
+let financeCloseQueue: Promise<void> = Promise.resolve();
+
+async function closeFinanceBoardLocked(user: User, fb: typeof financeBoards.$inferSelect) {
   await db.transaction(async tx => {
     const [locked] = await tx.select().from(financeBoards).where(and(activeRows.financeBoards, eq(financeBoards.id, fb.id))).for("update");
     if (!locked || locked.closedAt) throw new FiscalYearError("Die Finanzübersicht wurde zwischenzeitlich geändert. Bitte neu laden.");

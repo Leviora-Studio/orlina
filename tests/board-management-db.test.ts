@@ -40,7 +40,7 @@ test("limited board managers need live write access, can change only delegated s
   const [owner, writer, groupWriter, reader, outsider, coowner, admin] = people;
   const [board, normal] = await db.insert(s.boards).values([{ name: "Application", ownerId: owner.id, isApplicationBoard: true }, { name: "Normal", ownerId: owner.id }]).returning();
   const [status] = await db.insert(s.boardStatuses).values({ boardId: board.id, name: "Incoming" }).returning();
-  const [rejectedColumn, withdrawnColumn, expiredColumn] = await db.insert(s.boardStatuses).values([{ boardId: board.id, name: "Rejected", position: 1 }, { boardId: board.id, name: "Withdrawn", position: 2 }, { boardId: board.id, name: "Expired", position: 3 }]).returning();
+  const [rejectedColumn, withdrawnColumn, expiredColumn, waitingColumn] = await db.insert(s.boardStatuses).values([{ boardId: board.id, name: "Rejected", position: 1 }, { boardId: board.id, name: "Withdrawn", position: 2 }, { boardId: board.id, name: "Expired", position: 3 }, { boardId: board.id, name: "Waiting", position: 4 }]).returning();
   const [group] = await db.insert(s.groups).values({ name: `manager-group-${randomUUID()}` }).returning();
   const [finance] = await db.insert(s.financeBoards).values({ ownerId: owner.id, name: "Manager test" }).returning();
   const [cashbook] = await db.insert(s.cashbooks).values({ ownerId: owner.id, name: "Manager test", config: defaultCashbookConfig }).returning();
@@ -86,9 +86,11 @@ test("limited board managers need live write access, can change only delegated s
     locks.append("receiptStatusId", String(status.id)); locks.set("receiptToStatusId", String(expiredColumn.id)); locks.set("resubmitStatusId", String(withdrawnColumn.id));
     assert.match((await api.locks.saveLockColumnsAction(board.id, {}, locks)).error ?? "", /Zurückgezogen/, "the withdrawn column can never be the resubmission column");
     locks.set("resubmitStatusId", String(rejectedColumn.id));
+    assert.match((await api.locks.saveLockColumnsAction(board.id, {}, locks)).error ?? "", /Nachreichungsspalte/, "lock or final columns can never be the resubmission column");
+    locks.set("resubmitStatusId", String(waitingColumn.id));
     assert.ok((await api.locks.saveLockColumnsAction(board.id, {}, locks)).success);
     const [roles] = await db.select().from(s.boards).where(eq(s.boards.id, board.id));
-    assert.deepEqual([roles.resubmitStatusId, roles.receiptToStatusId], [rejectedColumn.id, expiredColumn.id]);
+    assert.deepEqual([roles.resubmitStatusId, roles.receiptToStatusId], [waitingColumn.id, expiredColumn.id]);
     assert.deepEqual((await db.select().from(s.boardStatuses).where(and(eq(s.boardStatuses.boardId, board.id), eq(s.boardStatuses.isReceiptTrigger, true)))).map(row => row.id), [status.id]);
     assert.ok((await api.email.saveBoardEmailRuleAction(board.id, status.id, {}, form({ recipients: "synthetic@example.org", enabled: "on" }))).success);
     await api.settings.addAccessUserAction(board.id, form({ userId: String(outsider.id), accessLevel: "read" }));

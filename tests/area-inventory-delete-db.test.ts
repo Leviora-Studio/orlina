@@ -22,7 +22,7 @@ after(() => pool.end());
 
 test("area and inventory owners delete only with both actual typed inputs; area contents survive restore and are purged together", async () => {
   assert.match(new URL(process.env.DATABASE_URL!).pathname, /^\/orlina_workflows_test_/);
-  assert.match(env.UPLOAD_DIR, /^\/private\/tmp\/orlina-cashbook-test-/);
+  assert.match(env.UPLOAD_DIR, /^\/(private\/)?tmp\/orlina-cashbook-test-/);
   const temporary = await mkdtemp(join(tmpdir(), "orlina-area-delete-"));
   const require = createRequire(import.meta.url), Module = require("node:module");
   const load = async (path: string, key: string) => {

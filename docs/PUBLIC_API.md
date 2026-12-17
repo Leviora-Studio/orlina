@@ -7,6 +7,9 @@
 Cent, unabhängig von der Quittungsfreigabe. `null` bedeutet „Noch nicht eingetragen“,
 `0` bedeutet ausdrücklich 0,00 €. Bei mehreren Haushaltspositionen ist dies die
 vollständige genehmigte Kartensumme. Konten und Einzelpositionen bleiben intern.
+Der Wert ist auch `null`, wenn das Board das Kartenfeld „Genehmigter Betrag“
+ausgeblendet hat oder ein Antragsboard mit Sperrspalten den Antrag noch nicht
+dauerhaft gesperrt hat (keine unbestätigten Entscheidungen).
 
 `availableActions.canResubmit` und `availableActions.canReceipt` bilden die zwei
 unabhängigen Freigaben ab und können gleichzeitig wahr sein. Das bestehende
@@ -470,8 +473,10 @@ verwendet werden, ohne zu kollidieren.
 | Bekannter Key, **identische** Daten | Nichts wird erneut angelegt → `200` + `Idempotency-Replayed: true`, dieselbe `statusUrl`/`receiptPdfUrl`/`number` |
 | Bekannter Key, **veränderte** Daten | `409 Conflict` |
 | Bekannter Key, **anderer Client** | `409 Conflict` |
+| Bekannter Key, Einreichung inzwischen **gelöscht** | `409 Conflict` (neuen Key verwenden) |
 
-Ein Replay legt **keine** zweite Karte an, speichert **keine** Dateien erneut,
+Ein Replay legt **keine** zweite Karte an, speichert **keine** Dateien erneut
+(bekannte Schlüssel werden vor dem Speichern der Uploads geprüft),
 schreibt **keinen** weiteren Aktivitätseintrag und verbraucht **keine** weitere
 Antragsnummer.
 
@@ -602,7 +607,7 @@ Containerstart automatisch angewendet und ist rein additiv.
 
 ## E-Mail-Empfangsbestätigungen
 
-**Client-Anpassung erforderlich:** Neue Antrags- und Feedback-Einreichungen benötigen jetzt `email`, auch wenn Bestätigungen ausgeschaltet sind. Fehlende oder ungültige Adressen ergeben `400`. Die Adresse gehört zum Idempotenz-Fingerprint; eine geänderte Adresse mit demselben Schlüssel ergibt `409`. Bestehende Einreichungen behalten ihre Links und benötigen keine nachträgliche Adresse.
+**Client-Anpassung erforderlich:** Neue Antragseinreichungen benötigen `email`, auch wenn Bestätigungen ausgeschaltet sind; fehlende oder ungültige Adressen ergeben `400`. Bei Feedback ist `email` optional, eine angegebene Adresse muss aber gültig sein (sonst `400`). Die Adresse gehört zum Idempotenz-Fingerprint; eine geänderte Adresse mit demselben Schlüssel ergibt `409`. Bestehende Einreichungen behalten ihre Links und benötigen keine nachträgliche Adresse.
 
 Der Admin aktiviert Bestätigungen unter `/admin/email` je öffentlichem Ziel-Board und Einreichungsart (Finanzantrag, Feedback oder Inventaranfrage). SMTP muss ebenfalls aktiviert sein. Die Einreichungsantwort bleibt unverändert. Versand erfolgt nach dem Commit aus einer dauerhaften Warteschlange; SMTP-Ausfälle verhindern keine Einreichung. Die Mail enthält den persönlichen Status-Link und ausschließlich die erzeugte Eingangsbestätigung als PDF, keine hochgeladenen Dateien oder internen Notizen. Die Kontaktadresse erscheint in keiner öffentlichen Antwort. Ein E-Mail-Empfang beweist keine Berechtigung an anderen Anträgen.
 

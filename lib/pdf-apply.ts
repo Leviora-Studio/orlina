@@ -12,6 +12,17 @@ import { readSignature } from "@/lib/signature";
 import { signPdf, type SignPlacement } from "@/lib/sign";
 import type { User } from "@/lib/db/schema";
 
+/**
+ * Protokolltaugliche Kurzform eines PDF-/Zertifikatsfehlers: nur Fehlerklasse und
+ * Code. Die Meldungen der PDF-Bibliotheken können übermittelte Feldwerte (private
+ * Antragsdaten) oder Speicherpfade enthalten und gehören nicht ins Log.
+ */
+export function pdfErrorSummary(error: unknown): string {
+  if (!(error instanceof Error)) return typeof error;
+  const code = (error as { code?: unknown }).code;
+  return typeof code === "string" && /^[A-Z0-9_]{1,40}$/.test(code) ? `${error.name} (${code})` : error.name;
+}
+
 export type EditSignInput = {
   edits: { texts?: TextEdit[]; fields?: FieldEdit[] };
   signature?: { placement: SignPlacement; reason?: string; location?: string };
@@ -89,7 +100,7 @@ export async function applyEditsAndSign(
       pdf = res.pdf;
       failedFields = res.failed;
     } catch (e) {
-      console.error("[pdf-edit] applyPdfEdits failed:", e);
+      console.error("[pdf-edit] applyPdfEdits failed:", pdfErrorSummary(e));
       return { ok: false, error: "Die Bearbeitung konnte nicht angewendet werden." };
     }
   }
@@ -100,7 +111,7 @@ export async function applyEditsAndSign(
     try {
       cert = decryptUserCert(user);
     } catch (e) {
-      console.error("[pdf-sign] cert decrypt failed:", e);
+      console.error("[pdf-sign] cert decrypt failed:", pdfErrorSummary(e));
       return {
         ok: false,
         error:
@@ -124,7 +135,7 @@ export async function applyEditsAndSign(
         return { ok: false, error: "Dein Signatur-Zertifikat ist abgelaufen." };
       }
     } catch (e) {
-      console.error("[pdf-sign] cert inspect failed:", e);
+      console.error("[pdf-sign] cert inspect failed:", pdfErrorSummary(e));
       return {
         ok: false,
         error:
@@ -159,7 +170,7 @@ export async function applyEditsAndSign(
       });
       signed = true;
     } catch (e) {
-      console.error("[pdf-sign] signPdf failed:", e);
+      console.error("[pdf-sign] signPdf failed:", pdfErrorSummary(e));
       return {
         ok: false,
         error: "Signieren fehlgeschlagen — Zertifikat oder Passwort prüfen.",

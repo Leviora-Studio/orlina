@@ -82,7 +82,8 @@ export function normalizeItemAllocations(input: BudgetPlanAllocation[], items: P
   });
   if (!explicit) {
     const previous = before.filter(row => row.itemId != null && byId.has(row.itemId) && !claimed.has(row.itemId));
-    const same = (a: BudgetPlanAllocation, b: BudgetPlanAllocation) => a.amount === b.amount && a.budgetTitle === b.budgetTitle && (a.accountId ?? null) === (b.accountId ?? null) && (a.davonId ?? null) === (b.davonId ?? null);
+    // REST/MCP rows carry no davon position: compare without it and inherit it below.
+    const same = (a: BudgetPlanAllocation, b: BudgetPlanAllocation) => a.amount === b.amount && a.budgetTitle === b.budgetTitle && (a.accountId ?? null) === (b.accountId ?? null) && (b.davonId === undefined || (a.davonId ?? null) === (b.davonId ?? null));
     for (const row of rows) {
       if (row.itemId != null) continue;
       const match = previous.find(old => !claimed.has(old.itemId!) && same(old, row));
@@ -92,11 +93,44 @@ export function normalizeItemAllocations(input: BudgetPlanAllocation[], items: P
       const old = before[index];
       if (row.itemId == null && old?.itemId != null && byId.has(old.itemId) && !claimed.has(old.itemId)) { row.itemId = old.itemId; claimed.add(old.itemId); }
     });
+    // An inherited binding keeps its davon position as long as title and account are unchanged.
+    const previousByItem = allocationsByItem(before);
+    for (const row of rows) {
+      const old = row.itemId == null ? undefined : previousByItem.get(row.itemId);
+      if (row.davonId === undefined && old?.davonId != null && old.budgetTitle === row.budgetTitle && (old.accountId ?? null) === (row.accountId ?? null)) row.davonId = old.davonId;
+    }
+    // Portal applications plan per item: an unbound row may only be a previously stored flat row
+    // (multiset); otherwise its amount would bypass the item amount (plannedItemAmount).
+    const flatLeft = before.filter(row => row.itemId == null);
+    rows.forEach((row, index) => {
+      if (row.itemId != null) return;
+      const match = flatLeft.findIndex(old => same(old, row));
+      if (match < 0) throw new BudgetPlanError(`Zeile ${index + 1}: Bei Anträgen aus dem Antragsportal gehört jede Zeile zu einer Antragsposition. Titel- oder Kontowechsel bitte ohne gleichzeitiges Hinzufügen oder Entfernen von Zeilen übermitteln.`);
+      flatLeft.splice(match, 1);
+    });
   }
   const position = (id: number) => items.findIndex(item => item.id === id);
   const linked = rows.filter(row => row.itemId != null).map(row => ({ ...row, amount: plannedItemAmount(byId.get(row.itemId!)!) }))
     .sort((a, b) => position(a.itemId!) - position(b.itemId!));
   return [...linked, ...rows.filter(row => row.itemId == null)];
+}
+
+/**
+ * REST/MCP: flat rows cannot express their davon position. A row without one inherits it from a
+ * stored flat row with the same title and account (exact amount preferred, each stored row once).
+ */
+export function inheritFlatDavon(rows: BudgetPlanAllocation[], before: BudgetPlanAllocation[]): BudgetPlanAllocation[] {
+  const stored = before.filter(row => row.itemId == null);
+  const used = new Set<number>();
+  const sameTitle = (old: BudgetPlanAllocation, row: BudgetPlanAllocation) => old.budgetTitle === row.budgetTitle && (old.accountId ?? null) === (row.accountId ?? null);
+  return rows.map(row => {
+    if (row.itemId != null || row.davonId !== undefined) return row;
+    let index = stored.findIndex((old, i) => !used.has(i) && sameTitle(old, row) && old.amount === row.amount);
+    if (index < 0) index = stored.findIndex((old, i) => !used.has(i) && sameTitle(old, row));
+    if (index < 0) return row;
+    used.add(index);
+    return stored[index].davonId != null ? { ...row, davonId: stored[index].davonId } : row;
+  });
 }
 
 /** Hinweis für Antragstellende: gemeinsamer Wortlaut für Statusseite, Assistent, Upload und Bescheid. */

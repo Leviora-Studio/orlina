@@ -120,6 +120,8 @@ export async function annexBPayeeAction(bookId: number, cardId: number): Promise
   const { book } = await requireCashbook(user, bookId, "write");
   const candidate = (await cashbookCandidates(user, book)).find((entry) => entry.id === cardId);
   if (!candidate) return { error: "Dieser Antrag ist in diesem Kassenbuch nicht auswählbar." };
+  // Board field visibility: without a visible Anlage B the payee stays hidden.
+  if (!candidate.hasAnnexB) return { error: "Dieser Antrag hat keine Überweisungsdaten aus Anlage B." };
   const version = await currentVersion(cardId);
   const payee = version ? versionPayload(version).payee : null;
   if (!payee) return { error: "Dieser Antrag hat keine Überweisungsdaten aus Anlage B." };

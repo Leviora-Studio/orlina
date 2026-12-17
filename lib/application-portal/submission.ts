@@ -20,7 +20,7 @@ import { activeRows } from "@/lib/trash-visibility";
 import { stageAttachmentTrash } from "@/lib/attachment-trash";
 import { cardFileFields, knownFileSha, logFileEvent, prehashStoredFiles, PUBLIC_ACTOR } from "@/lib/file-audit";
 import { applyTriggerAssignments } from "@/lib/trigger-assignments";
-import { amendmentStatusIds, applicationRoleIssues, loadRoleStatuses } from "@/lib/application-board-roles";
+import { amendmentStatusIds, applicationRoleIssues, isPublicFinalStatus, loadRoleStatuses } from "@/lib/application-board-roles";
 import { DraftError, deleteDraft, draftLocations, requireDraft } from "@/lib/application-portal/drafts";
 import { MAX_VERSIONS, blockingIssues, declarationParagraphs, normalizeDraft, offersRequired, sanitizeDraftForSubmission, totals, type DraftData } from "@/lib/application-portal/model";
 import { getApplicationSettings, listPortalLocations, type PortalLocation } from "@/lib/application-portal/settings";
@@ -65,6 +65,23 @@ export async function previewDraftPdf(token: string): Promise<Uint8Array> {
   const state = await draftState(token);
   if (state.issues.length) throw new SubmissionError("Bitte zuerst alle Angaben vervollständigen.");
   const settings = await getApplicationSettings();
+  // Unveränderter Entwurf (gleicher Daten-Hash und Erklärungstext): zwischengespeicherte
+  // Vorschau ausliefern statt erneut Chromium zu belegen.
+  const cacheKey = `${state.draft.id}:${state.hash}:${settings.declarationVersion}`;
+  const cached = previewCache.get(cacheKey);
+  if (cached && cached.expires > Date.now()) return cached.pdf;
+  const pdf = await renderPreview(state, settings);
+  previewCache.delete(cacheKey);
+  previewCache.set(cacheKey, { pdf, expires: Date.now() + PREVIEW_CACHE_MS });
+  while (previewCache.size > PREVIEW_CACHE_MAX) previewCache.delete(previewCache.keys().next().value!);
+  return pdf;
+}
+
+const PREVIEW_CACHE_MS = 5 * 60_000;
+const PREVIEW_CACHE_MAX = 32;
+const previewCache = new Map<string, { pdf: Uint8Array; expires: number }>();
+
+async function renderPreview(state: DraftState, settings: Awaited<ReturnType<typeof getApplicationSettings>>): Promise<Uint8Array> {
   const data = state.data, hasReceipts = data.items.some((item) => !item.invoice);
   return renderApplicationPdf({
     preview: true, number: null, version: 1, submittedAt: null, locationName: state.location?.name ?? "",
@@ -289,14 +306,21 @@ async function submitAmendment(draft: ApplicationDraft, data: DraftData, locatio
 }
 
 /** Darf für diese Karte eine neue Fassung eingereicht werden? */
-export async function amendmentGateTx(tx: Pick<typeof db, "select">, card: Pick<Card, "id" | "boardId" | "statusId" | "lockedAt" | "withdrawnAt" | "deletedAt">, board: Board | undefined): Promise<{ allowed: true } | { allowed: false; reason: string }> {
+/**
+ * Darf eine neue Fassung eingereicht werden? Maßgeblich ist der bestätigte öffentliche
+ * Status (`publicStatusId`), nicht eine interne, noch unbestätigte Bewegung in eine
+ * Sperrspalte: Die Statusseite verrät so keine ausstehende Entscheidung. Abschluss- und
+ * aktive Archivspalten sperren Änderungen immer.
+ */
+export async function amendmentGateTx(tx: Pick<typeof db, "select">, card: Pick<Card, "id" | "boardId" | "statusId" | "publicStatusId" | "lockedAt" | "withdrawnAt" | "deletedAt">, board: Board | undefined): Promise<{ allowed: true } | { allowed: false; reason: string }> {
   if (!board || !board.isApplicationBoard) return { allowed: false, reason: "Für diesen Antrag ist keine Änderung möglich." };
   if (board.closedAt) return { allowed: false, reason: "Änderungen sind nicht mehr möglich, weil das Haushaltsjahr abgeschlossen ist." };
   if (card.lockedAt) return { allowed: false, reason: "Über deinen Antrag wurde bereits entschieden. Änderungen sind nicht mehr möglich." };
   if (card.withdrawnAt) return { allowed: false, reason: "Dein Antrag wurde zurückgezogen." };
   const statuses = await loadRoleStatuses(board.id, tx);
   if (applicationRoleIssues(board, statuses).length) return { allowed: false, reason: "Änderungen sind für diesen Antrag derzeit nicht möglich." };
-  if (!amendmentStatusIds(board, statuses).includes(card.statusId)) return { allowed: false, reason: "Dein Antrag wird bereits vom Gremium bearbeitet. Du kannst ihn nur noch zurückziehen und einen neuen Antrag stellen." };
+  const publicStatusId = card.publicStatusId;
+  if (publicStatusId == null || !amendmentStatusIds(board, statuses).includes(publicStatusId) || await isPublicFinalStatus(board, publicStatusId, tx)) return { allowed: false, reason: "Dein Antrag wird bereits vom Gremium bearbeitet. Du kannst ihn nur noch zurückziehen und einen neuen Antrag stellen." };
   const [count] = await tx.select({ value: sql<number>`count(*)::int` }).from(applicationVersions).where(eq(applicationVersions.cardId, card.id));
   if ((count?.value ?? 0) >= MAX_VERSIONS) return { allowed: false, reason: `Ein Antrag kann höchstens ${MAX_VERSIONS} Fassungen haben. Bitte zieh ihn zurück und stelle einen neuen Antrag.` };
   return { allowed: true };

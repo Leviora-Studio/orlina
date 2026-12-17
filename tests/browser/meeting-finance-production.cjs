@@ -22,7 +22,7 @@ const {chromium}=require(process.env.PLAYWRIGHT_MODULE||'playwright'),{Pool}=req
   meeting=(await q("insert into meetings(area_id,owner_id,title,starts_at) values ($1,$2,'Finance meeting','2026-11-12T17:00:00Z') returning id",[area,owner])).rows[0].id;
   const root=(await q("insert into meeting_topics(meeting_id,title,state,created_by) values ($1,'Finanzanträge','scheduled',$2) returning id",[meeting,owner])).rows[0].id;
   browser=await chromium.launch({executablePath:process.env.CHROME_PATH,headless:true});const ctx=await browser.newContext({viewport:{width:1400,height:1000}}),readCtx=await browser.newContext();
-  for(const [c,id] of [[ctx,owner],[readCtx,reader]])await c.addCookies([{name:'orlina_session',value:await sealData(sso.session(id),{password:process.env.AUTH_SECRET}),url:base,httpOnly:true,sameSite:'Lax'}]);
+  for(const [c,id] of [[ctx,owner],[readCtx,reader]])await c.addCookies([{name:'__Host-orlina_session',secure:true,value:await sealData(sso.session(id),{password:process.env.AUTH_SECRET}),url:base,httpOnly:true,sameSite:'Lax'}]);
   const page=await ctx.newPage();page.setDefaultTimeout(12000);const errors=[];page.on('pageerror',e=>errors.push(e.message));
   await page.goto(base+'/intern/sitzungen/bereich/'+area+'/einstellungen');
   await page.getByRole('button',{name:'Antragsboard',exact:true}).click();await page.getByRole('option',{name:'Financial applications board',exact:true}).click();

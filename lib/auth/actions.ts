@@ -7,6 +7,7 @@ import { redirect } from "next/navigation";
 import { env } from "@/lib/env";
 import { getSession } from "./session";
 import { buildEndSessionUrl, revokeToken } from "@/lib/oidc";
+import { invalidateSsoTokens } from "./sso";
 
 /** Lokale Session beenden und beim SSO abmelden (RP-initiated logout). */
 export async function logoutAction(): Promise<void> {
@@ -14,6 +15,9 @@ export async function logoutAction(): Promise<void> {
   const idToken = session.idToken;
   const accessToken = session.accessToken;
   const refreshToken = session.refreshToken;
+  // Sofort lokal beenden: Kopien des zustandslosen Cookies und offene Streams
+  // gelten ab jetzt als ungültig, auch wenn der Widerruf am SSO scheitert.
+  invalidateSsoTokens([refreshToken, accessToken], session.authExpiresAt);
   session.destroy();
 
   // Tokens am SSO widerrufen (RFC 7009) — best effort, blockiert Logout nicht.

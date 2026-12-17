@@ -2,12 +2,12 @@
 // Copyright (C) 2026 Leviora Studio
 
 import { NextResponse, type NextRequest } from "next/server";
-import { getSession, saveSession } from "@/lib/auth/session";
-import { exchangeCode, verifyIdToken } from "@/lib/oidc";
+import { clearOidcState, getSession, readOidcState, saveSession } from "@/lib/auth/session";
+import { exchangeCode, revokeToken, verifyIdToken } from "@/lib/oidc";
 import { provisionUser } from "@/lib/auth/provision";
 import { env } from "@/lib/env";
 import { refreshIdentity, SESSION_TTL_SECONDS } from "@/lib/auth/session-identity";
-import { checkSsoSession } from "@/lib/auth/sso";
+import { checkSsoSession, invalidateSsoTokens } from "@/lib/auth/sso";
 
 export const dynamic = "force-dynamic";
 
@@ -15,22 +15,22 @@ export async function GET(req: NextRequest) {
   const sp = req.nextUrl.searchParams;
   // Kanonischer Origin aus APP_BASE_URL (nicht aus fälschbaren Headern).
   const base = env.APP_BASE_URL.replace(/\/+$/, "");
-  const session = await getSession();
-  const oauth = session.oauth;
+  const oauth = await readOidcState();
+  const code = sp.get("code");
+  const state = sp.get("state");
+  // Erst den state prüfen: Ein fremder Aufruf (auch mit ?error=…) darf einen
+  // laufenden Login weder abbrechen noch dessen State verbrauchen.
+  const stateOk = !!oauth && !!state && state === oauth.state;
+  const redirectError = (error: string) => NextResponse.redirect(`${base}/login?error=${encodeURIComponent(error)}`);
+  if (!oauth || !stateOk) return redirectError("state");
 
   const fail = async (error: string) => {
-    session.oauth = undefined;
-    await saveSession(session);
-    return NextResponse.redirect(`${base}/login?error=${encodeURIComponent(error)}`);
+    await clearOidcState();
+    return redirectError(error);
   };
 
   if (sp.get("error")) return fail(sp.get("error")!);
-
-  const code = sp.get("code");
-  const state = sp.get("state");
-  if (!oauth || !code || !state || state !== oauth.state) {
-    return fail("state");
-  }
+  if (!code) return fail("state");
 
   try {
     const loginStartedAt = Date.now();
@@ -55,19 +55,26 @@ export async function GET(req: NextRequest) {
     };
     if (await checkSsoSession({userId:result.userId,...credentials},claims.sub) !== "valid") return fail("sso_check");
 
+    const session = await getSession();
+    // Tokens einer früheren Anmeldung in diesem Browser werden ersetzt: lokal sofort
+    // beenden und am SSO widerrufen (best effort), statt sie verwaist weiterleben zu lassen.
+    const replaced = ([[session.refreshToken, "refresh_token"], [session.accessToken, "access_token"]] as const)
+      .filter((entry): entry is readonly [string, "refresh_token" | "access_token"] => !!entry[0] && entry[0] !== credentials.refreshToken && entry[0] !== credentials.accessToken);
+    invalidateSsoTokens(replaced.map(([token]) => token), session.authExpiresAt);
     session.userId = result.userId;
     session.sessionVersion = result.sessionVersion;
     session.idToken = tokens.id_token;
     // Explicitly replace both token modes and bindings, including stale values
     // from a previous login in this browser.
     Object.assign(session, credentials);
-    session.oauth = undefined;
     await saveSession(session);
+    await clearOidcState();
+    for (const [token, hint] of replaced) await revokeToken(token, hint);
 
     const next = oauth.next || "/intern";
     return NextResponse.redirect(`${base}${next}`);
   } catch (e) {
-    console.error("[oidc callback]", e);
+    console.error("[oidc callback]", e instanceof Error ? e.name : "Error");
     return fail("callback");
   }
 }

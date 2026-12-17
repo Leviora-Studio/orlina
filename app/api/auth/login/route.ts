@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Leviora Studio
 
 import { NextResponse, type NextRequest } from "next/server";
-import { getSession, saveSession } from "@/lib/auth/session";
+import { writeOidcState } from "@/lib/auth/session";
 import { buildAuthorizeUrl, pkceChallenge, randomToken } from "@/lib/oidc";
 import { env } from "@/lib/env";
 import { allowRequest } from "@/lib/rate-limit";
@@ -39,9 +39,8 @@ export async function GET(req: NextRequest) {
   const verifier = randomToken(32);
   const codeChallenge = pkceChallenge(verifier);
 
-  const session = await getSession();
-  session.oauth = { state, nonce, verifier, redirectUri, next };
-  await saveSession(session);
+  // Eigenes Cookie: Eine bestehende Anmeldung bleibt unverändert (keine gekürzte Laufzeit).
+  await writeOidcState({ state, nonce, verifier, redirectUri, next });
 
   return NextResponse.redirect(
     await buildAuthorizeUrl({ redirectUri, state, nonce, codeChallenge }),

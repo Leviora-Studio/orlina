@@ -7,7 +7,7 @@ import { allowRequest } from "@/lib/rate-limit";
 import { canAccessBoard, getBoardById } from "@/lib/authz";
 import { db } from "@/lib/db";
 import { cards } from "@/lib/db/schema";
-import { compromisedSealWarning, MAX_VERIFY_BYTES, verifyDocument } from "@/lib/application-portal/verify";
+import { compromisedSealWarning, looksLikePdf, MAX_VERIFY_BYTES, verifyDocument, VerifyBusyError, withVerifySlot, type VerifyResult } from "@/lib/application-portal/verify";
 
 type State = { error?: string; result?: { status: string; text: string; detail?: string; warning?: string; link?: string } };
 const dateTime = (value: Date) => value.toLocaleString("de-DE", { timeZone: "Europe/Berlin", dateStyle: "long", timeStyle: "short" });
@@ -24,10 +24,15 @@ export async function verifyInternalDocumentAction(_previous: State, form: FormD
     const board = card ? await getBoardById(card.boardId) : null;
     return !!board && await canAccessBoard(user, board);
   };
-  const result = await verifyDocument(Buffer.from(await file.arrayBuffer()), access);
+  if (!looksLikePdf(new Uint8Array(await file.slice(0, 1024).arrayBuffer()))) return { result: { status: "unknown", text: "Nicht bekannt: Diese Datei ist kein PDF aus Orlina." } };
+  let result: VerifyResult;
+  try { result = await withVerifySlot(async () => verifyDocument(Buffer.from(await file.arrayBuffer()), access)); }
+  catch (error) { if (error instanceof VerifyBusyError) return { error: error.message }; throw error; }
   if (result.status === "unknown") return { result: { status: "unknown", text: "Nicht bekannt: Diese Datei stammt nicht aus Orlina oder wurde verändert." } };
   const link = (await access(result.cardId)) ? `/intern/card/${result.cardId}` : undefined;
-  if (result.status === "application") return { result: { status: "valid", text: `Echt: Antrag ${result.number ?? `#${result.cardId}`}, Fassung ${result.version}, eingereicht am ${dateTime(result.submittedAt)}.`, detail: result.withdrawn ? "Der Antrag wurde zurückgezogen." : result.current ? "Aktuelle Fassung." : "Durch eine neuere Fassung ersetzt.", warning: compromisedSealWarning(result.sealCompromisedAt), link } };
-  if (result.status === "decision") return { result: { status: "valid", text: `Echter Antragsbescheid zu Antrag ${result.number ?? `#${result.cardId}`}.`, detail: `Stand vom ${dateTime(result.recordedAt)}.`, link } };
-  return { result: { status: "modified", text: `Verändert: Die Datei beginnt mit einem echten ${result.kind === "decision" ? "Antragsbescheid" : "Antrag"} (${result.number ?? `#${result.cardId}`}), wurde danach aber verändert oder ergänzt.`, link } };
+  // Interne Karten-ID nur mit Board-Lesezugriff (sonst nur eine allgemeine Angabe).
+  const label = result.number ?? (link ? `#${result.cardId}` : "ohne Antragsnummer");
+  if (result.status === "application") return { result: { status: "valid", text: `Echt: Antrag ${label}, Fassung ${result.version}, eingereicht am ${dateTime(result.submittedAt)}.`, detail: result.withdrawn ? "Der Antrag wurde zurückgezogen." : result.current ? "Aktuelle Fassung." : "Durch eine neuere Fassung ersetzt.", warning: compromisedSealWarning(result.sealCompromisedAt), link } };
+  if (result.status === "decision") return { result: { status: "valid", text: `Echter Antragsbescheid zu Antrag ${label}.`, detail: `Stand vom ${dateTime(result.recordedAt)}.`, link } };
+  return { result: { status: "modified", text: `Verändert: Die Datei beginnt mit einem echten ${result.kind === "decision" ? "Antragsbescheid" : "Antrag"} (${label}), wurde danach aber verändert oder ergänzt.`, link } };
 }

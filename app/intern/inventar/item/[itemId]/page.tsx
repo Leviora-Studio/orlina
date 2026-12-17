@@ -2,6 +2,8 @@
 // Copyright (C) 2026 Leviora Studio
 
 import { notFound } from "next/navigation";
+import { requireUser } from "@/lib/auth";
+import { isDbId } from "@/lib/db-id";
 import { canEditInventoryBoard, requireInventoryBoardAccess } from "@/lib/inventory";
 import { getVisibleInventoryFieldKeys } from "@/lib/inventory-fields";
 import { maskHiddenInventoryFields } from "@/lib/inventory-field-projection";
@@ -24,8 +26,11 @@ export default async function InventoryItemPage({
 }: {
   params: Promise<{ itemId: string }>;
 }) {
+  // Anmeldung vor jeder Abfrage; fehlende und fremde Gegenstände ergeben 404.
+  await requireUser();
   const { itemId } = await params;
   const id = Number(itemId);
+  if (!isDbId(id)) notFound();
   const item = await getInventoryItemById(id);
   if (!item) notFound();
   const { user, board } = await requireInventoryBoardAccess(item.boardId);

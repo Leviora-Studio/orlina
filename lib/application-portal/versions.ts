@@ -66,6 +66,16 @@ export function draftFromVersion(version: ApplicationVersion, items: Application
   };
 }
 
+/**
+ * Entwurf für den Status-Link (Änderung, Neu stellen): ohne Kontakt-E-Mail und IBAN.
+ * Wer nur den Status-Link kennt, soll diese Angaben nicht in einen neuen, frei
+ * abrufbaren Entwurf kopieren können; Antragstellende geben sie erneut ein.
+ */
+export function publicDraftFromVersion(version: ApplicationVersion, items: ApplicationItem[]): DraftData {
+  const data = draftFromVersion(version, items);
+  return { ...data, applicant: { ...data.applicant, email: "" }, payee: { ...data.payee, iban: "" } };
+}
+
 export const itemTotals = (items: Pick<ApplicationItem, "annex" | "requestedCents" | "approvedCents">[]) => {
   const group = (annex?: "A" | "B") => items.filter((item) => !annex || item.annex === annex);
   const requested = (list: typeof items) => list.reduce((sum, item) => sum + item.requestedCents, 0);

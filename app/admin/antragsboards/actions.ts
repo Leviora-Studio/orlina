@@ -5,7 +5,7 @@ import {redirect} from "next/navigation";
 import {asc,eq} from "drizzle-orm";
 import {and as trashAnd} from "drizzle-orm";
 import {requireAdmin} from "@/lib/auth";
-import {createBoardFromTemplate,type TemplateRoleAssignment} from "@/lib/boards";
+import {BoardCreationError,createBoardFromTemplate,type TemplateRoleAssignment} from "@/lib/boards";
 import {sanitizeSingleLine} from "@/lib/text";
 import {db} from "@/lib/db";
 import {boardTemplateStatuses} from "@/lib/db/schema";
@@ -36,6 +36,6 @@ export async function createApplicationBoardAction(_previous:{error?:string},for
  if(issues.length)return {error:`Bitte alle Pflichtspalten zuordnen: ${issues.join(" ")}`};
  let boardId:number;
  try{boardId=await createBoardFromTemplate(user.id,name,description||null,templateId,{attachmentFields,fiscalYearId:Number(form.get("fiscalYearId"))||null,roles});}
- catch(error){return {error:error instanceof Error?error.message:"Antragsboard konnte nicht erstellt werden."};}
+ catch(error){return {error:error instanceof BoardCreationError?error.message:"Antragsboard konnte nicht erstellt werden."};}
  redirect(`/intern/board/${boardId}`);
 }

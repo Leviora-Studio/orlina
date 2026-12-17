@@ -10,27 +10,29 @@ import { accounts, boards, users, financeBoards, financeBoardSources } from "@/l
 import { requireFinanceManage } from "@/lib/finance";
 import { cashbookPermission, requireCashbook } from "@/lib/cashbook/access";
 type State = { error?: string; success?: string };
+/** Für Nutzer bestimmte Ablehnung; alle anderen Fehler ergeben eine allgemeine Meldung. */
+class LinkError extends Error {}
 export async function linkFinanceCashbookAction(id: number, _previous: State, data: FormData): Promise<State> {
   const { user, fb } = await requireFinanceManage(id);
   const bookId = Number(data.get("cashbookId")) || null;
   try {
     if (bookId) {
       const sources = await db.select().from(financeBoardSources).where(eq(financeBoardSources.financeBoardId, id));
-      if (sources.some(source => !source.accountId)) throw new Error("Bitte zuerst für jedes Quell-Antragsboard ein Konto festlegen.");
+      if (sources.some(source => !source.accountId)) throw new LinkError("Bitte zuerst für jedes Quell-Antragsboard ein Konto festlegen.");
       const { book, permission } = await requireCashbook(user, bookId);
-      if (permission === "office") throw new Error("Zum Verknüpfen ist mindestens Lesezugriff erforderlich.");
+      if (permission === "office") throw new LinkError("Zum Verknüpfen ist mindestens Lesezugriff erforderlich.");
       const [owner] = await db.select().from(users).where(eq(users.id, fb.ownerId));
-      if (!owner || !["manage", "read", "write"].includes(await cashbookPermission(owner, book) ?? "")) throw new Error("Der Eigentümer der Finanzübersicht benötigt Lesezugriff auf das Kassenbuch.");
+      if (!owner || !["manage", "read", "write"].includes(await cashbookPermission(owner, book) ?? "")) throw new LinkError("Der Eigentümer der Finanzübersicht benötigt Lesezugriff auf das Kassenbuch.");
       for (const source of sources) {
         const [board] = await db.select().from(boards).where(trashAnd(activeRows.boards, eq(boards.id, source.boardId)));
-        if (!board?.isApplicationBoard) throw new Error("Bitte ausschließlich Antragsboards als Quellen verwenden.");
+        if (!board?.isApplicationBoard) throw new LinkError("Bitte ausschließlich Antragsboards als Quellen verwenden.");
       }
     }
     await db.update(financeBoards).set({ cashbookId: bookId }).where(eq(financeBoards.id, id));
     revalidatePath(`/finanzen/${id}`, "layout");
     return { success: "Gespeichert." };
   } catch (error) {
-    return { error: error instanceof Error && !("cause" in error) ? error.message : "Verknüpfung konnte nicht gespeichert werden." };
+    return { error: error instanceof LinkError ? error.message : "Verknüpfung konnte nicht gespeichert werden." };
   }
 }
 export async function financeSourceAccountAction(id: number, boardId: number, _previous: State, data: FormData): Promise<State> {

@@ -8,7 +8,7 @@ import { and, eq, inArray, ne, notInArray, sql } from "drizzle-orm";
 import { db } from "@/lib/db";
 import { applicationVersions, boards, cardActivity, cards, meetings, meetingTopics, type Board, type Card } from "@/lib/db/schema";
 import { activeRows } from "@/lib/trash-visibility";
-import { boardRoleIssues } from "@/lib/application-board-roles";
+import { boardRoleIssues, isPublicFinalStatus } from "@/lib/application-board-roles";
 import { resolveApplicationCardId } from "@/lib/public-status";
 import { sanitizeMultiLine } from "@/lib/text";
 import { touchMeeting } from "@/lib/meetings/service";
@@ -49,17 +49,19 @@ type Reader = Pick<typeof db, "select">;
  * Darf zurückgezogen werden? Verbindlich nur innerhalb der Transaktion mit gesperrter
  * Kartenzeile (FOR UPDATE) und Boardzeile (FOR SHARE); ohne Sperren nur als Anzeige.
  */
-export async function withdrawalGateTx(reader: Reader, card: Pick<Card, "lockedAt" | "withdrawnAt">, board: Board | undefined): Promise<WithdrawalGate> {
+export async function withdrawalGateTx(reader: Reader, card: Pick<Card, "lockedAt" | "withdrawnAt" | "publicStatusId">, board: Board | undefined): Promise<WithdrawalGate> {
   if (card.withdrawnAt) return { allowed: false, reason: "Der Antrag wurde bereits zurückgezogen." };
   if (card.lockedAt) return { allowed: false, reason: "Über deinen Antrag wurde bereits entschieden. Ein Rückzug ist nicht mehr möglich." };
   if (!board?.isApplicationBoard) return { allowed: false, reason: "Für diesen Antrag ist kein Rückzug über den Status-Link möglich." };
   if (board.closedAt) return { allowed: false, reason: "Ein Rückzug ist für diesen Antrag nicht mehr möglich, weil das Haushaltsjahr abgeschlossen ist. Bitte wende dich an das Gremium." };
   if ((await boardRoleIssues(board, reader)).length) return { allowed: false, reason: "Ein Rückzug ist für diesen Antrag derzeit nicht möglich. Bitte wende dich an das Gremium." };
+  // Abschluss- oder aktive Archivspalte (bestätigter öffentlicher Status): kein Rückzug mehr.
+  if (await isPublicFinalStatus(board, card.publicStatusId, reader)) return { allowed: false, reason: "Ein Rückzug ist für diesen Antrag nicht mehr möglich. Bitte wende dich an das Gremium." };
   return { allowed: true };
 }
 
 /** Anzeige auf der Statusseite und Start von „Neu stellen“ (ohne Sperren). */
-export async function withdrawalGate(card: Pick<Card, "boardId" | "lockedAt" | "withdrawnAt">): Promise<WithdrawalGate> {
+export async function withdrawalGate(card: Pick<Card, "boardId" | "lockedAt" | "withdrawnAt" | "publicStatusId">): Promise<WithdrawalGate> {
   const [board] = await db.select().from(boards).where(and(activeRows.boards, eq(boards.id, card.boardId)));
   return withdrawalGateTx(db, card, board);
 }

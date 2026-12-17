@@ -4,6 +4,7 @@
 "use server";
 
 import { moveToTrash } from "@/lib/trash";
+import { TrashError } from "@/lib/trash-error";
 import { activeRows } from "@/lib/trash-visibility";
 import { and as trashAnd } from "drizzle-orm";
 
@@ -53,7 +54,7 @@ export async function renameFinanceTemplateAction(
 export async function deleteFinanceTemplateAction(id: number, confirmation?: unknown,entityName?:unknown): Promise<{ error?: string } | void> {
   const user=await requireTemplateManager();
   try { await moveToTrash(user, "finance_template", id, confirmation,{entityName}); }
-  catch(error) { return {error:error instanceof Error ? error.message : "Verschieben in den Papierkorb fehlgeschlagen."}; }
+  catch(error) { return {error:error instanceof TrashError ? error.message : "Verschieben in den Papierkorb fehlgeschlagen."}; }
   revalidatePath("/vorlagen/finanzen"); revalidatePath("/intern", "layout"); revalidatePath("/");
 }
 

@@ -5,7 +5,7 @@
 #   - orlina.sturahsa.de  → interner Bereich; Start „/" leitet auf „/intern"
 #   - antrag.sturahsa.de  → öffentliches Antragsformular; Start „/" IST das Formular
 #   - optional beschlussregister.sturahsa.de → öffentliches Beschlussregister (ganz unten)
-# Das Session-Cookie (orlina_session) ist host-only und damit automatisch auf
+# Das Session-Cookie (__Host-orlina_session) ist host-only und damit automatisch auf
 # orlina.sturahsa.de beschränkt — die öffentliche Domain trägt keine Session.
 #
 # SICHERHEITSMODELL: Die App vertraut hinter GENAU EINEM nginx den Headern
@@ -32,6 +32,17 @@ server {
     server_name _;
     ssl_reject_handshake on;     # kein Zertifikat für fremde Hosts (nginx >= 1.19.4)
 }
+
+# --- TLS-Mindestversion und Anfragebegrenzung (http-Kontext) ---------------
+# Diese Datei liegt typischerweise in conf.d/ und wird innerhalb von http {}
+# geladen. Setzt die Distribution ssl_protocols bereits in nginx.conf, dort
+# anpassen statt hier ein zweites Mal setzen.
+ssl_protocols TLSv1.2 TLSv1.3;
+ssl_prefer_server_ciphers off;
+# Grobe Drosselung der öffentlichen Domains vor der App (die App begrenzt
+# zusätzlich je Formular/Endpunkt). Werte bei Bedarf anpassen.
+limit_req_zone $binary_remote_addr zone=orlina_public:10m rate=10r/s;
+limit_req_status 429;
 
 # --- Gemeinsame Proxy-Einstellungen (per include in beide vhosts ziehbar) ---
 # Hier inline gehalten, damit die Datei eigenständig bleibt. Wer mag, lagert den
@@ -117,6 +128,7 @@ server {
     # (Interne Pfade wie /intern wären technisch erreichbar, aber SSO-geschützt;
     #  bewusst nicht gesperrt — „einfache" Trennung nur über den Start-Pfad.)
     location / {
+        limit_req zone=orlina_public burst=60 nodelay;
         proxy_pass http://127.0.0.1:3010;
         proxy_http_version 1.1;
 
@@ -167,6 +179,7 @@ server {
     }
 
     location / {
+        limit_req zone=orlina_public burst=60 nodelay;
         proxy_pass http://127.0.0.1:3010;
         proxy_http_version 1.1;
 

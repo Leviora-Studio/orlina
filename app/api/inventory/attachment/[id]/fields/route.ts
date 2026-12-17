@@ -12,9 +12,12 @@ import { getInventoryItemById } from "@/lib/inventory-items";
 import { getInventoryAttachmentById } from "@/lib/inventory-attachments";
 import { absPath } from "@/lib/attachments";
 import { readPdfFields } from "@/lib/pdf-edit";
+import { parseApiId } from "@/lib/api";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
+
+const headers = { "Cache-Control": "private, no-store" };
 
 /** Ausfüllbare AcroForm-Felder eines Inventar-PDF-Anhangs (Editor-Seitenpanel). */
 export async function GET(
@@ -22,33 +25,36 @@ export async function GET(
   { params }: { params: Promise<{ id: string }> },
 ) {
   const user = await getCurrentUser();
-  if (!user) return new Response("Unauthorized", { status: 401 });
+  if (!user) return new Response("Unauthorized", { status: 401, headers });
 
-  const { id } = await params;
-  const att = await getInventoryAttachmentById(Number(id));
-  if (!att) return new Response("Not found", { status: 404 });
+  const attId = parseApiId((await params).id);
+  if (attId == null) return new Response("Not found", { status: 404, headers });
+  const att = await getInventoryAttachmentById(attId);
+  if (!att) return new Response("Not found", { status: 404, headers });
 
   const item = await getInventoryItemById(att.itemId);
-  if (!item) return new Response("Not found", { status: 404 });
+  if (!item) return new Response("Not found", { status: 404, headers });
   const board = await getInventoryBoardById(item.boardId);
   if (!board || !(await canAccessInventoryBoard(user, board))) {
-    return new Response("Forbidden", { status: 403 });
+    return new Response("Forbidden", { status: 403, headers });
   }
 
   if (att.mime !== "application/pdf") {
-    return NextResponse.json({ fields: [] });
+    return NextResponse.json({ fields: [] }, { headers });
   }
 
   let buf: Buffer;
   try {
     buf = await readFile(absPath(att.path));
   } catch {
-    return new Response("Datei fehlt", { status: 404 });
+    return new Response("Datei fehlt", { status: 404, headers });
   }
 
-  const fields = await readPdfFields(buf);
-  return NextResponse.json(
-    { fields },
-    { headers: { "Cache-Control": "private, no-store" } },
-  );
+  let fields;
+  try {
+    fields = await readPdfFields(buf);
+  } catch {
+    return new Response("PDF-Formularfelder konnten nicht gelesen werden", { status: 422, headers });
+  }
+  return NextResponse.json({ fields }, { headers });
 }

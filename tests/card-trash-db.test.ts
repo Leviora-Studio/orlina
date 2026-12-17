@@ -21,7 +21,7 @@ import { callMcpTool } from "../lib/mcp-tools";
 import { purgeTestResource } from "./helpers/trash-cleanup";
 after(()=>pool.end());
 test("card bin retains complete contents, hides all normal/public/API reads and protects scoped restore/purge and 30-day expiry",async()=>{
- assert.match(new URL(process.env.DATABASE_URL!).pathname,/^\/orlina_workflows_test_/);assert.match(env.UPLOAD_DIR,/^\/private\/tmp\/orlina-cashbook-test-/);await mkdir(env.UPLOAD_DIR,{recursive:true});
+ assert.match(new URL(process.env.DATABASE_URL!).pathname,/^\/orlina_workflows_test_/);assert.match(env.UPLOAD_DIR,/^\/(private\/)?tmp\/orlina-cashbook-test-/);await mkdir(env.UPLOAD_DIR,{recursive:true});
  const people=await db.insert(s.users).values(["owner","writer","reader","admin"].map(role=>({username:randomUUID(),role:role==="admin"?"admin" as const:"user" as const}))).returning();const[owner,writer,reader,admin]=people;
  const [board,foreign]=await db.insert(s.boards).values([{name:"Card bin",ownerId:owner.id,isApplicationBoard:true},{name:"Foreign bin",ownerId:writer.id}]).returning();
  const [status]=await db.insert(s.boardStatuses).values({boardId:board.id,name:"Pending"}).returning();

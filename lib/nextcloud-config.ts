@@ -18,6 +18,21 @@ export function invalidNextcloudFolder(folder: string): boolean {
     value.split("/").some(segment => segment.trim() === "." || segment.trim() === ".."));
 }
 
+/**
+ * Öffentliche https-URL ohne eingebettete Zugangsdaten, Query oder Fragment.
+ * Zugangsdaten gehören verschlüsselt ins Passwortfeld; in der URL lägen sie im
+ * Klartext in der Datenbank und im Verlauf.
+ */
+export function isAllowedNextcloudUrl(value: string): boolean {
+  let u: URL;
+  try {
+    u = new URL(value);
+  } catch {
+    return false;
+  }
+  return u.protocol === "https:" && !u.username && !u.password && !u.search && !u.hash && !value.includes("?") && !value.includes("#") && isSafeExternalUrl(value);
+}
+
 type NcDestination = { ncUrl: string | null; ncUsername: string | null };
 type NcConfig = NcDestination & { targetFolder: string | null };
 
@@ -26,8 +41,8 @@ export function nextcloudConfigError(config: NcConfig): string | null {
   if ([config.ncUrl, config.ncUsername, config.targetFolder].some(value => value != null && /[\x00-\x1f\x7f]/.test(value))) {
     return "URL, Benutzername und Zielordner dürfen keine Steuerzeichen enthalten.";
   }
-  if (config.ncUrl && (!isSafeExternalUrl(config.ncUrl) || new URL(config.ncUrl).protocol !== "https:")) {
-    return "Nextcloud-URL muss eine öffentliche https://-Adresse sein (keine internen/privaten Hosts).";
+  if (config.ncUrl && !isAllowedNextcloudUrl(config.ncUrl)) {
+    return "Nextcloud-URL muss eine öffentliche https://-Adresse ohne Zugangsdaten, Parameter oder Anker sein (keine internen/privaten Hosts).";
   }
   if (config.targetFolder && invalidNextcloudFolder(config.targetFolder)) {
     return "Der Zielordner darf keine Pfadsegmente „.“ oder „..“, keine Backslashes, kein „?“ oder „#“ und keine ungültige %-Kodierung enthalten.";

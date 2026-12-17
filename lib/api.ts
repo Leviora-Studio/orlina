@@ -7,7 +7,10 @@ import { isResourceOwner } from "@/lib/board-ownership";
 import { internalApiContext } from "@/lib/api-context";
 import { NextResponse } from "next/server";
 import { readLimitedBody } from "@/lib/public-api";
-import type { Board, BoardStatus, Card, User } from "@/lib/db/schema";
+import { inventoryBoards, type Board, type BoardStatus, type Card, type User } from "@/lib/db/schema";
+import { db } from "@/lib/db";
+import { and, eq } from "drizzle-orm";
+import { activeRows } from "@/lib/trash-visibility";
 import { API_RATE_LIMIT, API_TOKEN_PREFIX, authenticateApiToken, type ApiContext } from "@/lib/api-token";
 import { createHash } from "node:crypto";
 import { rateLimitDetailed, requestClientKey } from "@/lib/rate-limit";
@@ -119,6 +122,14 @@ export function requireWriteScope(ctx: ApiContext): NextResponse | null {
 
 /** Rolle des Nutzers bezogen auf ein Board. */
 export async function boardRole(user: User, board: Board): Promise<"admin" | "owner" | "member"> {
+  // Leih-Systemboard: Eigentümer sind ausschließlich die aktuellen Inventareigentümer;
+  // alte Board-Eigentümerzeilen gewähren dort keine Rolle (wie canManageBoard).
+  if (board.inventoryBoardId != null) {
+    const [inventory] = await db.select({ id: inventoryBoards.id, ownerId: inventoryBoards.ownerId }).from(inventoryBoards)
+      .where(and(activeRows.inventoryBoards, eq(inventoryBoards.id, board.inventoryBoardId)));
+    if (inventory && await isResourceOwner("inventory", inventory, user.id)) return "owner";
+    return user.role === "admin" ? "admin" : "member";
+  }
   if (await isResourceOwner("board",board,user.id)) return "owner";
   if (user.role === "admin") return "admin";
   if(await canManageBoard(user,board))return "owner";
@@ -127,7 +138,9 @@ export async function boardRole(user: User, board: Board): Promise<"admin" | "ow
 
 export async function serializeBoard(board: Board, user: User) {
   const role = await boardRole(user, board);
-  const canManage = role === "owner" || role === "admin";
+  // Verwaltungsmetadaten nach derselben Regel wie die Spalten (serializeStatus):
+  // keine bei gesperrten Boards, Leih-Systemboards nur für Inventareigentümer/Admins.
+  const canManage = await canManageBoard(user, board);
   return {
     id: board.id,
     name: board.name,

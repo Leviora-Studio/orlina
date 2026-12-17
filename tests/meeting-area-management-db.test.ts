@@ -23,7 +23,7 @@ after(() => pool.end());
 
 test("meeting delegates configure all settings with live direct/group write rights, without deletion, ownership or appointment privileges", async () => {
   assert.match(new URL(process.env.DATABASE_URL!).pathname, /^\/orlina_workflows_test_/);
-  assert.match(process.env.UPLOAD_DIR!, /^\/private\/tmp\/orlina-cashbook-test-/);
+  assert.match(process.env.UPLOAD_DIR!, /^\/(private\/)?tmp\/orlina-cashbook-test-/);
   const temporary = await mkdtemp(join(tmpdir(), "orlina-area-management-")), entry = join(temporary, "actions.cjs");
   const modules = { settings: "app/intern/sitzungen/actions.ts", management: "app/intern/sitzungen/bereich/[id]/einstellungen/management-actions.ts", defaults: "app/vorlagen/sitzungsbereiche/actions.ts", download: "app/api/meeting-areas/[id]/word-template/route.ts" };
   await build({ stdin: { contents: Object.entries(modules).map(([key, path]) => `export * as ${key} from ${JSON.stringify(join(process.cwd(), path))};`).join("\n"), resolveDir: process.cwd() }, outfile: entry, platform: "node", format: "cjs", bundle: true, packages: "external", plugins: [{ name: "request-context", setup(builder) {

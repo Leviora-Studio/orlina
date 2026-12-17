@@ -4,6 +4,7 @@
 "use server";
 
 import { moveToTrash } from "@/lib/trash";
+import { TrashError } from "@/lib/trash-error";
 
 import { revalidatePath } from "next/cache";
 import { requireAdmin } from "@/lib/auth";
@@ -24,7 +25,7 @@ export async function deleteBoardAdminConfirmedAction(
 ): Promise<State> {
   const user = await requireAdmin();
   try { await moveToTrash(user, "board", boardId, confirmation, { boardName }); }
-  catch(error) { return {error:error instanceof Error ? error.message : "Verschieben in den Papierkorb fehlgeschlagen."}; }
+  catch(error) { return {error:error instanceof TrashError ? error.message : "Verschieben in den Papierkorb fehlgeschlagen."}; }
   revalidatePath("/admin/boards"); revalidatePath("/admin/antragsboards"); revalidatePath("/intern", "layout");
   return {success:"Board für 30 Tage in den Papierkorb verschoben."};
 }

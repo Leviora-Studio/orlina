@@ -7,6 +7,7 @@ import { sql } from "drizzle-orm";
 import { db } from "@/lib/db";
 import { userTaskPrefs } from "@/lib/db/schema";
 import { requireUser } from "@/lib/auth";
+import { isDbId } from "@/lib/db-id";
 import { normalizeHomePref, type HomePref } from "@/lib/home-dashboard";
 
 export type TaskBoardPref = {
@@ -21,21 +22,42 @@ export type TaskPrefs = {
   home?: HomePref;
 };
 
-function normalizeBoards(
-  input: Record<string, TaskBoardPref>,
-): Record<string, TaskBoardPref> {
+/** Grenzen der persönlichen Einstellungen (Schutz vor übergroßen JSONB-Werten). */
+const MAX_PREF_BOARDS = 500;
+const MAX_EXCLUDED_STATUSES = 200;
+const MAX_FIELDS = 50;
+const MAX_FIELD_KEY_LENGTH = 40;
+const MAX_BOARD_ORDER = 500;
+const MAX_PREFS_JSON_BYTES = 256 * 1024;
+
+const isPlainObject = (value: unknown): value is Record<string, unknown> =>
+  value != null && typeof value === "object" && !Array.isArray(value);
+
+/** Eindeutige, gültige Datenbank-IDs in Eingabereihenfolge, höchstens `max`. */
+function idList(value: unknown, max: number): number[] {
+  if (!Array.isArray(value)) return [];
+  const out = new Set<number>();
+  for (const n of value.slice(0, max)) if (isDbId(n)) out.add(n);
+  return [...out];
+}
+
+function normalizeBoards(input: unknown): Record<string, TaskBoardPref> {
   const out: Record<string, TaskBoardPref> = {};
+  if (!isPlainObject(input)) return out;
+  let count = 0;
   for (const [k, v] of Object.entries(input)) {
-    if (!v || typeof v !== "object") continue;
+    if (count >= MAX_PREF_BOARDS) break;
+    // Schlüssel sind Board-IDs als Text.
+    if (!/^[1-9]\d{0,9}$/.test(k) || !isDbId(Number(k)) || !isPlainObject(v)) continue;
+    const fields = Array.isArray(v.fields)
+      ? [...new Set(v.fields.slice(0, MAX_FIELDS).filter((f): f is string => typeof f === "string" && f.length > 0 && f.length <= MAX_FIELD_KEY_LENGTH))]
+      : [];
     out[k] = {
       enabled: v.enabled !== false,
-      excludedStatusIds: Array.isArray(v.excludedStatusIds)
-        ? v.excludedStatusIds.filter((n) => Number.isInteger(n)).slice(0, 200)
-        : [],
-      fields: Array.isArray(v.fields)
-        ? v.fields.filter((f) => typeof f === "string").slice(0, 50)
-        : [],
+      excludedStatusIds: idList(v.excludedStatusIds, MAX_EXCLUDED_STATUSES),
+      fields,
     };
+    count++;
   }
   return out;
 }
@@ -48,17 +70,15 @@ function normalizeBoards(
  */
 export async function saveTaskPrefsAction(partial: TaskPrefs): Promise<void> {
   const user = await requireUser();
+  if (!isPlainObject(partial)) return;
   const patch: TaskPrefs = {};
   if (partial.boards !== undefined) patch.boards = normalizeBoards(partial.boards);
-  if (partial.boardOrder !== undefined) {
-    patch.boardOrder = Array.isArray(partial.boardOrder)
-      ? partial.boardOrder.filter((n) => Number.isInteger(n)).slice(0, 500)
-      : [];
-  }
+  if (partial.boardOrder !== undefined) patch.boardOrder = idList(partial.boardOrder, MAX_BOARD_ORDER);
   if (partial.home !== undefined) {
     patch.home = normalizeHomePref(partial.home);
   }
   const json = JSON.stringify(patch);
+  if (Buffer.byteLength(json, "utf8") > MAX_PREFS_JSON_BYTES) return;
 
   await db
     .insert(userTaskPrefs)

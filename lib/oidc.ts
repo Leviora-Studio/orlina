@@ -87,6 +87,8 @@ async function getEndpoints(): Promise<Endpoints> {
     );
     if (!res.ok) throw new Error(`discovery ${res.status}`);
     const d = (await res.json()) as Record<string, string>;
+    // Nur das Dokument des konfigurierten Issuers verwenden (OIDC Discovery §4.3).
+    if (typeof d.issuer !== "string" || trimSlash(d.issuer) !== publicIssuer()) throw new Error("discovery issuer mismatch");
     eps = {
       authorize: d.authorization_endpoint,
       endSession: d.end_session_endpoint,
@@ -99,6 +101,13 @@ async function getEndpoints(): Promise<Endpoints> {
     // Pflicht-Endpunkte vorhanden? Sonst Fallback.
     if (!eps.authorize || !eps.token || !eps.jwks || !eps.endSession) {
       throw new Error("discovery incomplete");
+    }
+    // Endpunkte nur unter der öffentlichen bzw. internen Issuer-Origin: Ein
+    // manipuliertes Discovery-Dokument lenkt Code, Client-Secret und Tokens
+    // nicht an fremde Hosts.
+    const allowed = new Set([new URL(publicIssuer()).origin, new URL(internalIssuer()).origin]);
+    for (const url of [eps.authorize, eps.endSession, eps.token, eps.jwks, eps.userinfo, eps.revoke, eps.introspect]) {
+      if (url && !allowed.has(new URL(url).origin)) throw new Error("discovery endpoint origin");
     }
   } catch {
     eps = fallbackEndpoints();
@@ -165,6 +174,8 @@ export async function exchangeCode(
     },
     body,
     cache: "no-store",
+    redirect: "error",
+    signal: AbortSignal.timeout(10_000),
   });
   if (!res.ok) {
     // Bewusst OHNE Antwortkörper: der könnte in Server-Logs landen und
@@ -201,7 +212,12 @@ export async function verifyIdToken(
   const { payload } = await jwtVerify(idToken, await getJwks(), {
     issuer: publicIssuer(),
     audience: env.OIDC_CLIENT_ID,
+    requiredClaims: ["exp", "iat", "sub"],
   });
+  // OIDC Core §3.1.3.7: Bei mehreren Zielgruppen muss azp diese App nennen, ein
+  // vorhandenes azp immer.
+  const audiences = Array.isArray(payload.aud) ? payload.aud : [payload.aud];
+  if ((audiences.length > 1 || payload.azp !== undefined) && payload.azp !== env.OIDC_CLIENT_ID) throw new Error("azp mismatch");
   if (payload.nonce !== nonce) throw new Error("nonce mismatch");
   if (!payload.sub) throw new Error("kein sub im id_token");
   return payload as Claims;
@@ -228,6 +244,8 @@ export async function revokeToken(
       },
       body,
       cache: "no-store",
+      redirect: "error",
+      signal: AbortSignal.timeout(5000),
     });
   } catch {
     /* best effort */

@@ -10,7 +10,7 @@
  */
 import { PDFArray, PDFDict, PDFDocument, PDFName, PDFRef, type PDFPage } from "pdf-lib";
 import { renderPdf, type PdfFormat } from "./chromium";
-import { appLogoDataUrl, esc, htmlDocument, PDF_COLORS } from "./document";
+import { appLogoDataUrl, esc, htmlDocument, PDF_COLORS, safeImageDataUrl } from "./document";
 
 export const CHUNK_MARGIN = { top: 24, right: 18, bottom: 20, left: 18 };
 
@@ -47,7 +47,7 @@ export async function stampRunningElements(doc: PDFDocument, pages: { index: num
     const key = `${width.toFixed(2)}x${height.toFixed(2)}`;
     if (!sizes.has(key)) sizes.set(key, `s${sizes.size}`);
     const name = sizes.get(key)!;
-    const logo = elements.logo === undefined ? appLogoDataUrl() : elements.logo;
+    const logo = safeImageDataUrl(elements.logo === undefined ? appLogoDataUrl() : elements.logo);
     return `<section class="sheet" style="page:${name};width:${width}pt;height:${height}pt">
       <header style="left:${CHUNK_MARGIN.left}mm;right:${CHUNK_MARGIN.right}mm;top:9mm">
         <div class="row"><span class="org">${logo ? `<img src="${logo}" alt="">` : ""}<span>${esc(elements.organization)}</span></span><span>${esc(elements.documentType)}</span></div>

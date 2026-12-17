@@ -22,7 +22,7 @@ const {unzipOffice,zip}=require('../../lib/zip.ts');const {wordTemplateFixture}=
   await query("insert into meeting_area_access(area_id,user_id,access_level) values ($1,$2,'write'),($1,$3,'read')",[areaId,writer,reader]);
   await query("insert into meeting_topics(meeting_id,created_by,title,description,state,position,confidential,section) values ($1,$2,'Public agenda','Public body','scheduled',0,false,'public'),($1,$2,'CONFIDENTIAL AGENDA','CONFIDENTIAL BODY','scheduled',1,true,'non_public')",[meetingId,owner]);
   browser=await chromium.launch({executablePath:process.env.CHROME_PATH,headless:true});
-  const ctx=await browser.newContext({viewport:{width:1400,height:1100}});await ctx.addCookies([{name:'orlina_session',value:await sealData(sso.session(owner),{password:process.env.AUTH_SECRET}),url:base,httpOnly:true,sameSite:'Lax'}]);
+  const ctx=await browser.newContext({viewport:{width:1400,height:1100}});await ctx.addCookies([{name:'__Host-orlina_session',secure:true,value:await sealData(sso.session(owner),{password:process.env.AUTH_SECRET}),url:base,httpOnly:true,sameSite:'Lax'}]);
   const page=await ctx.newPage(),errors=[];page.on('pageerror',e=>errors.push(e.message));
   await page.goto(`${base}/intern/sitzungen/${meetingId}`);assert.equal(await page.getByRole('link',{name:'Protokollvorlage als Word',exact:true}).count(),0);assert.equal(await page.getByRole('link',{name:'Protokollvorlage als PDF',exact:true}).count(),1);
   await page.goto(`${base}/intern/sitzungen/bereich/${areaId}/einstellungen`);
@@ -44,7 +44,7 @@ const {unzipOffice,zip}=require('../../lib/zip.ts');const {wordTemplateFixture}=
    await page.getByRole('button',{name:'Wordexport-Einstellungen speichern',exact:true}).scrollIntoViewIfNeeded();await page.screenshot({path:join(output,`word-insertion-${width}.png`)});
   }
   for(const [kind,userId] of [['owner',owner],['admin',admin],['writer',writer],['reader',reader]]){
-   const userCtx=await browser.newContext();await userCtx.addCookies([{name:'orlina_session',value:await sealData(sso.session(userId),{password:process.env.AUTH_SECRET}),url:base,httpOnly:true,sameSite:'Lax'}]);const p=await userCtx.newPage();await p.goto(`${base}/intern/sitzungen/${meetingId}`);
+   const userCtx=await browser.newContext();await userCtx.addCookies([{name:'__Host-orlina_session',secure:true,value:await sealData(sso.session(userId),{password:process.env.AUTH_SECRET}),url:base,httpOnly:true,sameSite:'Lax'}]);const p=await userCtx.newPage();await p.goto(`${base}/intern/sitzungen/${meetingId}`);
    const allowed=['owner','admin'].includes(kind);
    for(const format of ['PDF','Word'])assert.equal(await p.getByRole('link',{name:`Tagesordnung als ${format}`,exact:true}).count(),allowed?1:0);
    const word=await userCtx.request.get(`${base}/api/meetings/${meetingId}/word`),pdf=await userCtx.request.get(`${base}/api/meetings/${meetingId}/pdf`),template=await userCtx.request.get(`${base}/api/meeting-areas/${areaId}/word-template`);

@@ -7,6 +7,9 @@ import { createMcpServer } from "@/lib/mcp-tools";
 import { readLimitedBody } from "@/lib/public-api";
 import { oauthRate } from "@/lib/mcp-http";
 import { MAX_UPLOAD_BYTES } from "@/lib/constants";
+import { rateLimit } from "@/lib/rate-limit";
+/** MCP-Nachrichten je Verbindung und Minute (zusätzlich zur Grenze je Client-IP). */
+const MCP_GRANT_RATE_LIMIT = 300;
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 function unauthorized() {
@@ -41,7 +44,11 @@ export async function POST(req: Request) {
   const rejected = rejectRequest(req);
   if (rejected) return rejected;
   const header = req.headers.get("authorization");
-  if (!(await authenticateMcp(header))) return unauthorized();
+  const context = await authenticateMcp(header);
+  if (!context) return unauthorized();
+  // Zusätzlich je Verbindung begrenzen: mehrere IPs teilen sich das Kontingent einer Freigabe.
+  if (!rateLimit(`mcp-grant:${context.grantId ?? context.accessTokenHash}`, MCP_GRANT_RATE_LIMIT, 60_000))
+    return Response.json({ error: "Too many requests" }, { status: 429, headers: { "Retry-After": "60", "Cache-Control": "no-store" } });
   const body = await readLimitedBody(
     req,
     Math.ceil(MAX_UPLOAD_BYTES / 3) * 4 + 65536,
@@ -57,6 +64,13 @@ export async function POST(req: Request) {
   } catch {
     return Response.json({ error: "Invalid JSON" }, { status: 400 });
   }
+  // JSON-RPC-Batches würden bis zu 100 Werkzeugaufrufe in eine HTTP-Anfrage packen und
+  // so die Ratenbegrenzung je Anfrage umgehen; MCP-Clients senden Einzelnachrichten.
+  if (Array.isArray(parsed))
+    return Response.json(
+      { jsonrpc: "2.0", error: { code: -32600, message: "Batch requests are not supported" }, id: null },
+      { status: 400, headers: { "Cache-Control": "no-store" } },
+    );
   const server = createMcpServer(() => authenticateMcp(header));
   const transport = new WebStandardStreamableHTTPServerTransport({
     sessionIdGenerator: undefined,

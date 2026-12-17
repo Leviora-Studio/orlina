@@ -297,7 +297,7 @@ Sie ist für **direkte native Clients** (Android/iOS) gedacht — es gibt keinen
           ),
           "409": {
             description:
-              "Der `Idempotency-Key` wurde bereits für eine andere Einreichung verwendet — entweder mit abweichenden Daten oder von einem anderen Client. Ein Replay gibt den geheimen Status-Link zurück und ist deshalb an den ursprünglichen Einreicher gebunden. Abhilfe in beiden Fällen: einen neuen Schlüssel erzeugen.",
+              "Der `Idempotency-Key` wurde bereits für eine andere Einreichung verwendet — entweder mit abweichenden Daten oder von einem anderen Client. Ein Replay gibt den geheimen Status-Link zurück und ist deshalb an den ursprünglichen Einreicher gebunden. Ebenfalls `409`, wenn die ursprüngliche Einreichung inzwischen gelöscht wurde. Abhilfe in allen Fällen: einen neuen Schlüssel erzeugen.",
             content: {
               "application/json": {
                 schema: { $ref: "#/components/schemas/ErrorResponse" },
@@ -481,7 +481,7 @@ Der Kartentitel wird automatisch aus dem Feedbacktext abgeleitet (gekürzt auf $
           ),
           "409": {
             description:
-              "Der `Idempotency-Key` wurde bereits für eine andere Einreichung verwendet — entweder mit abweichenden Daten oder von einem anderen Client. Ein Replay gibt den geheimen Status-Link zurück und ist deshalb an den ursprünglichen Einreicher gebunden. Abhilfe in beiden Fällen: einen neuen Schlüssel erzeugen.",
+              "Der `Idempotency-Key` wurde bereits für eine andere Einreichung verwendet — entweder mit abweichenden Daten oder von einem anderen Client. Ein Replay gibt den geheimen Status-Link zurück und ist deshalb an den ursprünglichen Einreicher gebunden. Ebenfalls `409`, wenn die ursprüngliche Einreichung inzwischen gelöscht wurde. Abhilfe in allen Fällen: einen neuen Schlüssel erzeugen.",
             content: {
               "application/json": {
                 schema: { $ref: "#/components/schemas/ErrorResponse" },
@@ -775,7 +775,7 @@ Bereits ausgegebene Links unter dem bisherigen \`APP_BASE_URL\`-Origin bleiben g
             properties: {
               title: { type: "string", description: "Antragsgegenstand." },
               applicant: { type: ["string", "null"] },
-              approvedAmountCents: { type: ["integer", "null"], minimum: 0, description: "Genehmigter Gesamtbetrag in Cent; null = nicht eingetragen, 0 = ausdrücklich null Euro. Keine Konten oder Einzelpositionen." },
+              approvedAmountCents: { type: ["integer", "null"], minimum: 0, description: "Genehmigter Gesamtbetrag in Cent; null = nicht eingetragen, Feld am Board ausgeblendet oder Antrag auf einem Antragsboard mit Sperrspalten noch nicht gesperrt; 0 = ausdrücklich null Euro. Keine Konten oder Einzelpositionen." },
             },
           },
           status: {

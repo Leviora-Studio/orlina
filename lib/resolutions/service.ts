@@ -13,7 +13,7 @@ import { parseAccessLevel } from "@/lib/access-level";
 import { berlinInputDate } from "@/lib/meetings/validation";
 import { requireMeeting } from "@/lib/meetings/access";
 import { formatResolutionNumber, parseNumbering, type ResolutionNumbering } from "./numbering";
-import { ResolutionError, requireRegister } from "./access";
+import { ResolutionError, getRegister, registerLevel, requireRegister } from "./access";
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
@@ -262,14 +262,28 @@ export async function createResolution(user: User, registerId: number, input: Re
   });
 }
 
+const NOT_FOUND = "Beschluss nicht gefunden.";
+
+/**
+ * Beschluss für eine Änderung: fehlende Beschlüsse und Beschlüsse fremder Unterregister
+ * ergeben dieselbe Meldung (keine Rückschlüsse auf IDs); Lesende erfahren nur das fehlende Schreibrecht.
+ */
+async function resolutionForWrite(user: User, id: number, executor: Tx | typeof db = db) {
+  if (!Number.isSafeInteger(id) || id < 1 || id > 2147483647) throw new ResolutionError(NOT_FOUND);
+  const [row] = await executor.select().from(resolutions).where(and(eq(resolutions.id, id), isNull(resolutions.deletedAt)));
+  const register = row ? await getRegister(row.registerId) : null;
+  const level = register ? await registerLevel(user, register) : null;
+  if (!row || !level) throw new ResolutionError(NOT_FOUND);
+  if (level !== "write") throw new ResolutionError("Kein Schreibzugriff auf dieses Beschlussregister.");
+  return row;
+}
+
 async function lockResolution(tx: Tx, user: User, id: number, revision: number) {
-  if (!Number.isSafeInteger(id) || id < 1 || id > 2147483647) throw new ResolutionError("Beschluss nicht gefunden.");
-  const [current] = await tx.select().from(resolutions).where(and(eq(resolutions.id, id), isNull(resolutions.deletedAt)));
-  if (!current) throw new ResolutionError("Beschluss nicht gefunden.");
   const actor = await liveUser(tx, user);
+  const current = await resolutionForWrite(actor, id, tx);
   await lockRegister(tx, current.registerId);
   const [row] = await tx.select().from(resolutions).where(and(eq(resolutions.id, id), isNull(resolutions.deletedAt))).for("update");
-  if (!row) throw new ResolutionError("Beschluss nicht gefunden.");
+  if (!row) throw new ResolutionError(NOT_FOUND);
   await requireRegister(actor, row.registerId, "write");
   if (row.revision !== revision) throw new ResolutionError("Der Beschluss wurde zwischenzeitlich geändert. Bitte neu laden; deine Eingaben bleiben im Formular erhalten.");
   return { row, actor };
@@ -281,9 +295,7 @@ const FIELD_LABELS: [keyof ParsedInput, string][] = [
 ];
 
 export async function updateResolution(user: User, id: number, input: ResolutionInput, revision: number): Promise<void> {
-  const [existing] = await db.select({ meetingId: resolutions.meetingId, meetingLabel: resolutions.meetingLabel, registerId: resolutions.registerId }).from(resolutions).where(and(eq(resolutions.id, id), isNull(resolutions.deletedAt)));
-  if (!existing) throw new ResolutionError("Beschluss nicht gefunden.");
-  await requireRegister(user, existing.registerId, "write");
+  const existing = await resolutionForWrite(user, id);
   const values = await parseInput(user, input, existing);
   await db.transaction(async (tx) => {
     const { row, actor } = await lockResolution(tx, user, id, revision);

@@ -12,11 +12,12 @@ import { requireUser } from "@/lib/auth";
 import { refreshIdentity } from "@/lib/auth/session-identity";
 import { getSession, saveSession } from "@/lib/auth/session";
 import { provisionUser } from "@/lib/auth/provision";
+import { invalidateSsoTokens } from "@/lib/auth/sso";
 import { getAccessibleBoards } from "@/lib/authz";
 import { generateApiToken } from "@/lib/api-token";
 import { fetchUserInfo, refreshAccessToken } from "@/lib/oidc";
 import { allowRequest } from "@/lib/rate-limit";
-import { CertError, encryptCert, inspectP12 } from "@/lib/cert";
+import { CertError, encryptCert, inspectP12Isolated } from "@/lib/cert";
 import { CERTIFICATE_EXT, MAX_CERTIFICATE_BYTES } from "@/lib/constants";
 import {
   deleteSignatureFile,
@@ -124,7 +125,11 @@ export async function resyncProfileAction(): Promise<{
     const refreshed=await refreshAccessToken(session.refreshToken);
     if(!refreshed)return {ok:false,error:"Das Profil konnte beim SSO nicht aktualisiert werden. Bitte später erneut versuchen."};
     accessToken=refreshed.access_token;
-    if(refreshed.refresh_token){session.refreshToken=refreshed.refresh_token;Object.assign(session,refreshIdentity(user.sub!,refreshed.refresh_token));}
+    if(refreshed.refresh_token && refreshed.refresh_token!==session.refreshToken){
+      // The rotated token replaces the old one; copies of the previous cookie end here.
+      invalidateSsoTokens([session.refreshToken],session.authExpiresAt);
+      session.refreshToken=refreshed.refresh_token;Object.assign(session,refreshIdentity(user.sub!,refreshed.refresh_token));
+    }
     await saveSession(session);
   }
   const claims = await fetchUserInfo(accessToken);
@@ -183,7 +188,7 @@ export async function uploadCertificateAction(
 
   let info;
   try {
-    info = inspectP12(buf, passphrase);
+    info = await inspectP12Isolated(buf, passphrase);
   } catch (e) {
     return {
       error:

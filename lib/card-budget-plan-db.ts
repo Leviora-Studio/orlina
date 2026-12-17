@@ -5,24 +5,42 @@ import { activeRows } from "@/lib/trash-visibility";
 import { and as trashAnd } from "drizzle-orm";
 import { validatePlannedBudgetTitles } from "./budget-title-catalog";
 import { cardPlanYear } from "./finance-accounts";
-import { yearAccountIds } from "./fiscal-years";
+import { boardAllowedAccountIds } from "./fiscal-years";
 import { eq, inArray } from "drizzle-orm";
 import { db } from "@/lib/db";
-import { boards, boardAccounts, cards, accounts, cardBudgetPlans, cardBudgetPlanCorrections, cardActivity, type User } from "@/lib/db/schema";
+import { boards, cards, accounts, cardBudgetPlans, cardBudgetPlanCorrections, cardActivity, type User } from "@/lib/db/schema";
 import { canEditBoard } from "@/lib/authz";
 import { BudgetPlanError, parseBudgetPlan, type BudgetPlanAllocation } from "./card-budget-plan";
 import { CardFrozenError } from "./card-freeze";
 import { sanitizeMultiLine } from "./text";
 import { formatCents } from "./money";
 import { currentVersion, versionItems } from "./application-portal/versions";
-import { allocationsByItem, normalizeItemAllocations } from "./application-portal/item-plan";
+import { allocationsByItem, inheritFlatDavon, normalizeItemAllocations } from "./application-portal/item-plan";
 import { resolveDavonLabels } from "./application-portal/item-plan-db";
 
 /** `explicitItems`: Die Weboberfläche sendet Positionsbezüge vollständig; REST/MCP kennen sie nicht und erben sie (siehe normalizeItemAllocations). */
 export type BudgetPlanWriteOptions = { confirmAccountChange?:boolean; correction?: {reason:string;confirmation:string}; explicitItems?: boolean };
+/** REST/MCP only (not client-settable): rows cannot express davon positions, which are inherited from the stored plan. */
+export type BudgetPlanWriteContext = { fromApi?: boolean };
+
+/**
+ * Accounts outside the board's selection stay permitted only as often as they already occur in
+ * the stored plan (multiset): a grandfathered row cannot be multiplied into further rows.
+ */
+export function withinGrandfathered(rows: Pick<BudgetPlanAllocation,"accountId">[], before: Pick<BudgetPlanAllocation,"accountId">[], allowed: number[]): boolean {
+  const left = new Map<number, number>();
+  for (const old of before) if (old.accountId != null && !allowed.includes(old.accountId)) left.set(old.accountId, (left.get(old.accountId) ?? 0) + 1);
+  for (const row of rows) {
+    if (row.accountId != null && allowed.includes(row.accountId)) continue;
+    const count = row.accountId == null ? 0 : left.get(row.accountId) ?? 0;
+    if (count < 1) return false;
+    left.set(row.accountId!, count - 1);
+  }
+  return true;
+}
 
 /** All planning writes, including append-only corrections, serialize on the card. */
-export async function writeBudgetPlan(user: User, cardId: number, revision: number, input: unknown, options:BudgetPlanWriteOptions = {}) {
+export async function writeBudgetPlan(user: User, cardId: number, revision: number, input: unknown, options:BudgetPlanWriteOptions = {}, context:BudgetPlanWriteContext = {}) {
   if (!Number.isSafeInteger(cardId) || cardId < 1 || cardId > 2147483647 || !Number.isSafeInteger(revision) || revision < 0) throw new BudgetPlanError("Ungültige Einplanung.");
   return db.transaction(async tx => {
     const [source] = await tx.select({ board: boards }).from(cards).innerJoin(boards, trashAnd(activeRows.boards, eq(boards.id, cards.boardId))).where(trashAnd(activeRows.cards, eq(cards.id, cardId)));
@@ -41,15 +59,16 @@ export async function writeBudgetPlan(user: User, cardId: number, revision: numb
     // Portal-Anträge: Positionszeilen beziehen sich auf die aktuelle Fassung, ihr Betrag folgt der Position.
     const version = await currentVersion(cardId, tx);
     const items = version ? await versionItems(version.id, tx) : [];
-    const allocations = normalizeItemAllocations(parseBudgetPlan(input,defaultAccountId), items, before, options.explicitItems === true);
+    const normalized = normalizeItemAllocations(parseBudgetPlan(input,defaultAccountId), items, before, options.explicitItems === true);
+    const allocations = context.fromApi ? inheritFlatDavon(normalized, before) : normalized;
     const accountIds = [...new Set(allocations.flatMap(row=>row.accountId ? [row.accountId] : []))];
     const accountOptions = accountIds.length ? await tx.select().from(accounts).where(trashAnd(activeRows.accounts, inArray(accounts.id,accountIds))) : [];
     if (allocations.some(row=>!row.accountId || !accountOptions.some(account=>account.id===row.accountId))) throw new BudgetPlanError("Bitte in jeder Zeile ein vorhandenes Konto auswählen.");
     // Boards may restrict planning to selected accounts; already stored accounts stay permitted.
-    const boardAllowed = (await tx.select({ accountId: boardAccounts.accountId }).from(boardAccounts).where(eq(boardAccounts.boardId, board.id))).map(row => row.accountId);
     // Without an explicit board selection, boards of a fiscal year allow that year's accounts.
-    const allowed = boardAllowed.length ? boardAllowed : (await yearAccountIds(board, tx)) ?? [];
-    if (allowed.length && allocations.some(row => !allowed.includes(row.accountId!) && !before.some(old => old.accountId === row.accountId))) throw new BudgetPlanError("Bitte nur Konten wählen, die für dieses Antragsboard freigegeben sind.");
+    // null = unrestricted (no selection, no fiscal year); [] = fiscal year without accounts (nothing new allowed).
+    const allowed = await boardAllowedAccountIds(board, tx);
+    if (allowed !== null && !withinGrandfathered(allocations, before, allowed)) throw new BudgetPlanError("Bitte nur Konten wählen, die für dieses Antragsboard freigegeben sind.");
     const beforeByItem = allocationsByItem(before), beforeFlat = before.filter(row => row.itemId == null), flat = allocations.filter(row => row.itemId == null);
     const accountChanged = allocations.some(row=>row.accountId !== ((row.itemId != null ? beforeByItem.get(row.itemId)?.accountId : beforeFlat[flat.indexOf(row)]?.accountId) ?? defaultAccountId));
     if (accountChanged && options.confirmAccountChange !== true) throw new BudgetPlanError("Bitte den Wechsel des Kontos ausdrücklich bestätigen.");

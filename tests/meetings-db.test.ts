@@ -92,7 +92,7 @@ test("independent meeting grants, confidential TOPs, safe references and explici
     await db.insert(s.boardCardFields).values({boardId:board.id,fieldKey:"other_pdfs",visible:true});
     await assert.rejects(service.copyCardDocument(owner,top,att.id,false),/Freigabe/);
     await assert.rejects(service.copyCardDocument(owner,top,idAtt.id,true));
-    await assert.rejects(service.copyCardDocument(writer,top,att.id,true),/Karte nicht verfügbar/);
+    await assert.rejects(service.copyCardDocument(writer,top,att.id,true),/kann nicht übernommen werden/);
     await db.update(s.boardAccess).set({accessLevel:"write"}).where(eq(s.boardAccess.userId,writer.id));
     await service.copyCardDocument(writer,top,att.id,true);
     const [copy]=await db.select().from(s.meetingDocuments).where(eq(s.meetingDocuments.topicId,top));storedPaths.push(copy.path);

@@ -50,7 +50,9 @@ export async function submitPublicAction(token: string, _prev: PublicUploadState
       await applyStatusTriggerAssignments(cardId, result.target, ["receipt"]);
       await maybeArchive(cardId);
     } else {
-      await applyTriggerAssignments(cardId, ["resubmit"]);
+      // Ohne Spaltenwechsel (Nachreichung, gesperrte oder auf Sperrung wartende Karte)
+      // gilt nur der Trigger der jeweiligen Einreichung.
+      await applyTriggerAssignments(cardId, [purpose === "receipt" ? "receipt" : "resubmit"]);
     }
     revalidatePath(`/status/${token}`);
     revalidatePath(`/intern/board/${result.boardId}`);

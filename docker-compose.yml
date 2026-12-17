@@ -35,7 +35,9 @@ services:
   app:
     # Vorgebautes Image aus der GitHub Container Registry (ghcr.io, per CI gepusht).
     # Pfad = GitHub-Repository (Leviora-Studio/orlina).
-    # Tag optional über ORLINA_TAG pinnen (z. B. 1.0.0 oder eine Commit-SHA), sonst :latest.
+    # Für Produktion ORLINA_TAG auf eine feste Version pinnen (z. B. 1.0.0 oder
+    # sha-<commit>); :latest ist nur für Test-/Staging-Instanzen gedacht und
+    # ändert sich bei jedem Pull.
     image: ghcr.io/leviora-studio/orlina:${ORLINA_TAG:-latest}
     pull_policy: always
     restart: unless-stopped
@@ -48,6 +50,16 @@ services:
     security_opt:
       - no-new-privileges:true
     pids_limit: 1024
+    # Schreibgeschütztes Root-Dateisystem: Chromium läuft ohne eigene Sandbox im
+    # selben Container wie die Secrets. Beschreibbar bleiben nur Uploads (Volume),
+    # der Next.js-Cache, /tmp (Chromium-Profile, PDF-Worker) und HOME (Font-Cache).
+    read_only: true
+    tmpfs:
+      - /tmp:size=512m,mode=1777
+      - /app/.next/cache:size=256m,uid=1001,gid=1001,mode=0755
+      - /home/nextjs:size=64m,uid=1001,gid=1001,mode=0700
+    # Speicherdeckel für Node + Chromium (große Reports/Exporte brauchen Reserve).
+    mem_limit: 2g
     # Erkennt einen hängenden Container (läuft, aber kaputt) — node bringt fetch
     # mit, /api/health antwortet ohne DB-Zugriff mit 200.
     healthcheck:

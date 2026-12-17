@@ -8,6 +8,8 @@ import { revalidatePath } from "next/cache";
 import { requireUser } from "@/lib/auth";
 import { AUSWEIS_MIME, PDF_MIME } from "@/lib/constants";
 import { validateUploadContent } from "@/lib/attachments";
+import { isDbId } from "@/lib/db-id";
+import { INTERNAL_INVENTORY_UPLOAD_KINDS } from "@/lib/inventory-attachment-kinds";
 import {
   canEditInventoryBoard,
   getInventoryBoardById,
@@ -21,7 +23,6 @@ import {
   addInventoryAttachment,
   deleteInventoryAttachment,
   getInventoryAttachmentById,
-  INVENTORY_ATTACHMENT_KINDS,
   type InventoryAttachmentKind,
 } from "@/lib/inventory-attachments";
 import type { InventoryItem, User } from "@/lib/db/schema";
@@ -47,10 +48,10 @@ export async function uploadInventoryAttachmentAction(
   const user = await requireUser();
   const itemId = Number(formData.get("itemId"));
   const kind = String(formData.get("kind")) as InventoryAttachmentKind;
-  if (!INVENTORY_ATTACHMENT_KINDS.includes(kind)) {
+  if (!INTERNAL_INVENTORY_UPLOAD_KINDS.includes(kind)) {
     return { error: "Ungültige Dateiart." };
   }
-  if (!(await editableItem(user, itemId))) return NO_ACCESS;
+  if (!isDbId(itemId) || !(await editableItem(user, itemId))) return NO_ACCESS;
 
   const file = formData.get("file");
   if (!(file instanceof File)) return { error: "Keine Datei ausgewählt." };

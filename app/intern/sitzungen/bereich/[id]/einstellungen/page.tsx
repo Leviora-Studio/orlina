@@ -20,7 +20,7 @@ import {wordTemplateSettings} from "@/lib/meetings/word";
 import { FinanceConfiguration } from "@/components/meetings/FinanceConfiguration";
 import { MeetingAreaManagementSettings } from "@/components/meetings/MeetingAreaManagementSettings";
 import { getMeetingAreaManagementPeople } from "@/lib/board-management";
-import { canManageArea, requireArea } from "@/lib/meetings/access";
+import { canManageArea, MeetingError, requireArea } from "@/lib/meetings/access";
 import { parseApiId } from "@/lib/api";
 import { ACCESS_LEVEL_OPTIONS } from "@/lib/access-level";
 import { Avatar } from "@/components/Avatar";
@@ -35,7 +35,7 @@ export default async function AreaSettings({params}:{params:Promise<{id:string}>
   const fullManagement=canManageArea(user,area);
   const managementPeople=fullManagement?await getMeetingAreaManagementPeople(id):null;
   let wordInfo=null,wordError="";
-  try{wordInfo=await wordTemplateSettings(user,id);}catch(error){wordError=error instanceof Error?error.message:"Die Wordvorlage ist nicht lesbar.";}
+  try{wordInfo=await wordTemplateSettings(user,id);}catch(error){wordError=error instanceof MeetingError?error.message:"Die Wordvorlage ist nicht lesbar.";}
   const templates=await meetingTemplates(user);
   const people=await db.select({id:users.id,name:users.username,avatarPath:users.avatarPath}).from(users).orderBy(asc(users.username));
   const groupRows=await db.select().from(groups).where(activeRows.groups).orderBy(asc(groups.name));

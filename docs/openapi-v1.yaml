@@ -1121,8 +1121,8 @@ paths:
         "400": &a23
           description: "Ungültige Eingabe: kaputtes JSON, unbekanntes Body-Feld, Schema-Verstoß, ein am Board
             **deaktiviertes** Feld, eine nicht zum Board gehörende `statusId`, eine unbekannte
-            `priorityId`/`accountId`, ein Nutzer ohne Board-Zugriff oder `archived: true` (manuelles
-            Archivieren gibt es nicht)."
+            `priorityId`/`accountId`, ein für das Board nicht freigegebenes neues `accountId`, ein
+            Nutzer ohne Board-Zugriff oder `archived: true` (manuelles Archivieren gibt es nicht)."
           content:
             application/json:
               schema:
@@ -1649,6 +1649,7 @@ components:
         - id
         - cardId
         - kind
+        - uploadPurpose
         - filename
         - mime
         - size
@@ -1795,6 +1796,8 @@ components:
         - description
         - role
         - doneStatusId
+        - isApplicationBoard
+        - completedStatusId
         - createdAt
       properties:
         id:
@@ -1853,6 +1856,7 @@ components:
         - name
         - position
         - isArchiveTrigger
+        - isLockColumn
       properties:
         id:
           type: integer
@@ -1940,6 +1944,9 @@ components:
         - budgetRevision
         - boardId
         - statusId
+        - lockedAt
+        - lockedBy
+        - publicStatusId
         - position
         - title
         - locationId
@@ -1975,7 +1982,8 @@ components:
           type: string
         boardName:
           type: string
-          description: Nur bei `GET /cards/{id}` und `GET /me/cards`.
+          description: Bei Kartenlisten und Kartendetails mit Boardbezug (`GET /cards`, `GET
+            /boards/{id}/cards`, `GET /cards/{id}`, `GET /me/cards`).
         position:
           type: integer
           format: int32

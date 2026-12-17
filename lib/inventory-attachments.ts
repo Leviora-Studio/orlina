@@ -86,10 +86,13 @@ export async function addInventoryAttachment(
   uploadedBy: number | null,
   loanId: number | null = null,
   details: Record<string, unknown> = {},
+  /** Prüfung unter Sperre in derselben Transaktion (z. B. Status und Höchstzahl öffentlicher Uploads). */
+  guard?: (tx: Parameters<Parameters<typeof db.transaction>[0]>[0]) => Promise<void>,
 ): Promise<number> {
   const saved = await saveNamedFile(join("inventory", String(itemId)), file);
   try {
     return await db.transaction(async (tx) => {
+      if (guard) await guard(tx);
       const [row] = await tx
         .insert(inventoryAttachments)
         .values({

@@ -30,7 +30,7 @@ export async function cashbookCandidates(user: User, book: Cashbook) {
             }
             const visible = await getVisibleFieldKeys(card.boardId);
             const receipts = (await db.select({ id: attachments.id, filename: attachments.filename, kind:attachments.kind, uploadPurpose:attachments.uploadPurpose }).from(attachments).where(trashAnd(activeRows.attachments, and(eq(attachments.cardId, card.id), eq(attachments.kind,"other"), eq(attachments.mime,"application/pdf"), eq(attachments.uploadPurpose, "receipt")))).orderBy(asc(attachments.id))).filter(file => isCardAttachmentVisible(file, visible));
-            result.push({ id: card.id, label: [card.number, card.title].filter(Boolean).join(" · "), number: card.number ?? String(card.id), receipts, hasAnnexB: await hasAnnexBPayee(card.id) });
+            result.push(candidate(card, visible, receipts, await hasAnnexBPayee(card.id, visible)));
         }
         return result;
     }
@@ -45,11 +45,19 @@ async function legacyCashbookCandidates(user: User, book: Cashbook) { const resu
         if (!card.lockedAt)
             continue;
         const receipts = (await db.select({ id: attachments.id, filename: attachments.filename, kind:attachments.kind, uploadPurpose:attachments.uploadPurpose }).from(attachments).where(trashAnd(activeRows.attachments, and(eq(attachments.cardId, card.id), eq(attachments.kind,"other"), eq(attachments.mime,"application/pdf"), eq(attachments.uploadPurpose, "receipt")))).orderBy(asc(attachments.id))).filter(file=>isCardAttachmentVisible(file,visible)).map(file=>({id:file.id,filename:file.filename}));
-        result.push({ id: card.id, label: [card.number, card.title].filter(Boolean).join(" · "), number: card.number ?? String(card.id), receipts, hasAnnexB: await hasAnnexBPayee(card.id) });
+        result.push(candidate(card, visible, receipts, await hasAnnexBPayee(card.id, visible)));
     }
 } return result; }
-/** Antragsportal: Hat die aktuelle Fassung Überweisungsdaten aus Anlage B? */
-async function hasAnnexBPayee(cardId: number): Promise<boolean> {
+/** Hidden board fields stay hidden in the cashbook: the number only when visible (fallback: card ID, as for cards without a number). */
+export function cashbookCardNumber(card: { id: number; number: string | null }, visible: Set<string>): string {
+    return (visible.has("number") ? card.number : null) ?? String(card.id);
+}
+function candidate<R>(card: { id: number; number: string | null; title: string }, visible: Set<string>, receipts: R[], hasAnnexB: boolean) {
+    return { id: card.id, label: [visible.has("number") ? card.number : null, card.title].filter(Boolean).join(" · "), number: cashbookCardNumber(card, visible), receipts, hasAnnexB };
+}
+/** Antragsportal: Hat die aktuelle Fassung Überweisungsdaten aus Anlage B (nur bei sichtbarem Feld Anlage B)? */
+async function hasAnnexBPayee(cardId: number, visible: Set<string>): Promise<boolean> {
+    if (!visible.has("annex_b")) return false;
     const version = await currentVersion(cardId);
     return !!version && versionPayload(version).payee != null;
 }

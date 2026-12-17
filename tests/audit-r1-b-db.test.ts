@@ -141,9 +141,11 @@ test("budget-plan warnings ignore accounts the board does not allow; finance lis
   const foreignRows = [{ amount: "5000", budgetTitle: "1200", accountId: foreign.id }];
   assert.deepEqual(await budgetPlanWarnings(writer, card.id, foreignRows), []);
   assert.deepEqual(await budgetPlanWarnings(admin, card.id, foreignRows), [], "the board does not allow this account, regardless of finance rights");
-  const allowedWarnings = await budgetPlanWarnings(writer, card.id, [{ amount: "5000", budgetTitle: "1200", accountId: allowed.id }]);
+  // ORL-R2-033: without finance access the classification alone would reveal headroom, so nothing is returned.
+  assert.deepEqual(await budgetPlanWarnings(writer, card.id, [{ amount: "5000", budgetTitle: "1200", accountId: allowed.id }]), []);
+  const allowedWarnings = await budgetPlanWarnings(admin, card.id, [{ amount: "5000", budgetTitle: "1200", accountId: allowed.id }]);
   assert.equal(allowedWarnings.length, 1);
-  assert.equal(allowedWarnings[0].planned, null, "no amounts without finance access");
+  assert.equal(allowedWarnings[0].planned, 1000, "finance readers see the planned amount");
 
   // ORL-017: finance rows keep amounts/titles but mask the hidden number and decision reference.
   await db.insert(s.cardBudgetPlans).values({ cardId: card.id, allocations: [{ amount: 700, budgetTitle: "1200", accountId: allowed.id }] });

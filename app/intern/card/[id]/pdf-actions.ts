@@ -19,7 +19,7 @@ import {
   saveAntragBuffer,
 } from "@/lib/attachments";
 import { allowRequest } from "@/lib/rate-limit";
-import { applyEditsAndSign, type EditSignInput } from "@/lib/pdf-apply";
+import { applyEditsAndSign, pdfErrorSummary, type EditSignInput } from "@/lib/pdf-apply";
 import { MAX_UPLOAD_BYTES, PUBLIC_ATTACHMENT_KINDS } from "@/lib/constants";
 import { cardFileFields, logFileEvent, prehashStoredFile, userActor } from "@/lib/file-audit";
 import { describeCardFile, formatFileSize } from "@/lib/file-audit-display";
@@ -191,7 +191,7 @@ export async function savePdfEditsAction(
           error: "Die PDF-Datei wurde inzwischen geändert oder gelöscht. Bitte neu öffnen.",
         };
       }
-      console.error("[pdf-edit] replace failed:", error);
+      console.error("[pdf-edit] replace failed:", pdfErrorSummary(error));
       return { ok: false, error: "Die PDF-Datei konnte nicht gespeichert werden." };
     }
     await deleteStoredFile(oldPath);
@@ -254,7 +254,7 @@ export async function savePdfEditsAction(
         error: "Die PDF-Datei wurde inzwischen geändert oder gelöscht. Bitte neu öffnen.",
       };
     }
-    console.error("[pdf-edit] create copy failed:", error);
+    console.error("[pdf-edit] create copy failed:", pdfErrorSummary(error));
     return { ok: false, error: "Die PDF-Kopie konnte nicht gespeichert werden." };
   }
   revalidatePath(`/intern/card/${card.id}`);

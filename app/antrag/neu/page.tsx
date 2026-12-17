@@ -48,7 +48,7 @@ export default async function NewApplicationPage() {
           </ol>
           <div className="flex items-start gap-2 border-t border-subtle pt-3.5 text-xs text-muted">
             <Icon icon={ShieldCheck} size={14} className="mt-0.5 shrink-0 text-success-600" />
-            <span>Studierendenausweis und Kontaktdaten bleiben intern und erscheinen nie öffentlich.</span>
+            <span>Dein Studierendenausweis bleibt intern. E-Mail-Adresse und Bankverbindung zeigt die Statusseite nicht an; sie stehen nur in deinem Antrags-PDF, das über deinen persönlichen Status-Link abrufbar ist. Gib diesen Link deshalb nicht weiter.</span>
           </div>
         </aside>
         <section className="card space-y-5 p-5 sm:p-7">

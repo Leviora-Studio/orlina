@@ -195,6 +195,7 @@ export async function submitPublicFeedback<T = never>(
                 eq(boardStatuses.id, area.targetStatusId),
                 eq(boardStatuses.boardId, area.targetBoardId),
                 isNull(boards.inventoryBoardId),
+                isNull(boards.closedAt),
               )),
             )
             .limit(1)
@@ -375,7 +376,9 @@ export async function getFeedbackByToken(
       })
       .from(feedbackSubmissions)
       .innerJoin(cards, trashAnd(activeRows.cards, eq(cards.id, feedbackSubmissions.cardId)))
-      .leftJoin(boardStatuses, trashAnd(activeRows.boardStatuses, eq(boardStatuses.id, cards.statusId)))
+      // Bestätigter öffentlicher Status: eine noch unbestätigte Bewegung in eine
+      // Sperrspalte (Feedback auf einem Antragsboard) bleibt öffentlich unsichtbar.
+      .leftJoin(boardStatuses, trashAnd(activeRows.boardStatuses, eq(boardStatuses.id, sql`${cards.publicStatusId}`)))
       .where(eq(cards.token, token))
       .limit(1);
     return row?.token ? { ...row, token: row.token } : undefined;
@@ -444,6 +447,6 @@ export async function listPublicFeedbackAreas(): Promise<
       )),
     )
     .innerJoin(boards, trashAnd(activeRows.boards, eq(boards.id, feedbackAreas.targetBoardId)))
-    .where(trashAnd(activeRows.feedbackAreas, and(eq(feedbackAreas.enabled, true), isNull(boards.inventoryBoardId))))
+    .where(trashAnd(activeRows.feedbackAreas, and(eq(feedbackAreas.enabled, true), isNull(boards.inventoryBoardId), isNull(boards.closedAt))))
     .orderBy(feedbackAreas.position, feedbackAreas.id);
 }

@@ -25,7 +25,7 @@ import { apiError, parseApiId } from "@/lib/api";
 import { resolveApiBoard, resolveApiCard } from "@/lib/api-access";
 import { canManageBoard, getBoardMemberUsers } from "@/lib/authz";
 import { getVisibleFieldKeys } from "@/lib/board-fields";
-import { visibleActivityDetail } from "@/lib/card-field-projection";
+import { visibleActivityDetail, visibleCardNumber } from "@/lib/card-field-projection";
 import { pagination } from "@/lib/api-query";
 import { sanitizeMultiLine } from "@/lib/text";
 import { readLimitedBody } from "@/lib/public-api";
@@ -72,7 +72,7 @@ export async function boardCatalog(
   if (kind === "users") {
     if (!visible.has("assignee") && !visible.has("creator"))
       return apiError(400, "Nutzerfelder sind auf diesem Board deaktiviert.");
-    const p = pagination(req),
+    const p = pagination(req, ["q"]),
       q =
         new URL(req.url).searchParams.get("q")?.trim().toLocaleLowerCase() ??
         "";
@@ -265,6 +265,9 @@ export async function storeApiAttachment(
   purpose?: "receipt",
   source: "api" | "mcp" = "api",
 ) {
+  // Feldsichtbarkeit vor der Kartensperre lesen: Quittungsnamen tragen nur eine sichtbare Antragsnummer.
+  const [owner] = purpose === "receipt" ? await db.select({ boardId: cards.boardId }).from(cards).where(eq(cards.id, cardId)) : [];
+  const visible = owner ? await getVisibleFieldKeys(owner.boardId) : new Set<string>();
   const saved = await saveAntragFile(cardId, file);
   // Prüfsummen einer ersetzten Slot-Datei außerhalb der Kartensperre ermitteln.
   const hashes = kind === "other" ? undefined : await prehashStoredFiles((await db.select({ id: attachments.id, path: attachments.path }).from(attachments)
@@ -285,7 +288,8 @@ export async function storeApiAttachment(
       let filename = saved.filename;
       if (purpose === "receipt") {
         const existing = await tx.select({ filename: attachments.filename }).from(attachments).where(trashAnd(activeRows.attachments, eq(attachments.cardId, cardId)));
-        filename = receiptFileName(card.number, nextReceiptIndex(card.number, existing.map(a => a.filename)), saved.filename, saved.mime);
+        const number = card.boardId === owner?.boardId ? visibleCardNumber(card.number, visible) : null;
+        filename = receiptFileName(number, nextReceiptIndex(number, existing.map(a => a.filename)), saved.filename, saved.mime);
       }
       let folderId: number | null = null;
       const replaced: Record<string, unknown>[] = [];

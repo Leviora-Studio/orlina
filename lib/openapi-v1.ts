@@ -121,7 +121,7 @@ const forbiddenWrite = {
 
 const badRequest = {
   description:
-    "Ungültige Eingabe: kaputtes JSON, unbekanntes Body-Feld, Schema-Verstoß, ein am Board **deaktiviertes** Feld, eine nicht zum Board gehörende `statusId`, eine unbekannte `priorityId`/`accountId`, ein Nutzer ohne Board-Zugriff oder `archived: true` (manuelles Archivieren gibt es nicht).",
+    "Ungültige Eingabe: kaputtes JSON, unbekanntes Body-Feld, Schema-Verstoß, ein am Board **deaktiviertes** Feld, eine nicht zum Board gehörende `statusId`, eine unbekannte `priorityId`/`accountId`, ein für das Board nicht freigegebenes neues `accountId`, ein Nutzer ohne Board-Zugriff oder `archived: true` (manuelles Archivieren gibt es nicht).",
   content: {
     "application/json": {
       schema: { $ref: "#/components/schemas/ValidationError" },
@@ -686,7 +686,7 @@ Der Token gilt nur im Rahmen der Rechte seines Nutzers. Die Anmeldung an dieser 
       },
       Board: {
         type: "object",
-        required: ["id", "name", "description", "role", "doneStatusId", "createdAt"],
+        required: ["id", "name", "description", "role", "doneStatusId", "isApplicationBoard", "completedStatusId", "createdAt"],
         properties: {
           id: { type: "integer", format: "int32" },
           name: { type: "string" },
@@ -722,7 +722,7 @@ Der Token gilt nur im Rahmen der Rechte seines Nutzers. Die Anmeldung an dieser 
       },
       BoardStatus: {
         type: "object",
-        required: ["id", "name", "position", "isArchiveTrigger"],
+        required: ["id", "name", "position", "isArchiveTrigger", "isLockColumn"],
         properties: {
           id: { type: "integer", format: "int32" },
           name: { type: "string" },
@@ -776,6 +776,9 @@ Der Token gilt nur im Rahmen der Rechte seines Nutzers. Die Anmeldung an dieser 
           "budgetRevision",
           "boardId",
           "statusId",
+          "lockedAt",
+          "lockedBy",
+          "publicStatusId",
           "position",
           "title",
           "locationId",
@@ -793,7 +796,7 @@ Der Token gilt nur im Rahmen der Rechte seines Nutzers. Die Anmeldung an dieser 
           statusName: { type: "string" },
           boardName: {
             type: "string",
-            description: "Nur bei `GET /cards/{id}` und `GET /me/cards`.",
+            description: "Bei Kartenlisten und Kartendetails mit Boardbezug (`GET /cards`, `GET /boards/{id}/cards`, `GET /cards/{id}`, `GET /me/cards`).",
           },
           position: { type: "integer", format: "int32" },
           title: { type: "string" },

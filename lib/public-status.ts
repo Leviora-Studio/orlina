@@ -14,6 +14,7 @@ import { dbErrorWithoutParams } from "@/lib/db-errors";
 import { isFeedbackToken } from "@/lib/public-feedback-submission";
 import { isArchiveTriggerEnabled } from "@/lib/board-trigger-policy";
 import { publicGates } from "@/lib/public-workflow";
+import { getVisibleFieldKeys } from "@/lib/board-fields";
 
 /**
  * Gemeinsame LESENDE Sicht auf den öffentlichen Antragsstatus — genutzt von
@@ -160,6 +161,16 @@ export type PublicApplicationStatus = {
 };
 
 /**
+ * Datei über den Status-Token abrufbar: Whitelist-Arten (ohne Studierendenausweis),
+ * aber nie die intern aus der Board-Vorlage erzeugten Anweisungen. Diese sind ein
+ * eigener interner Ablauf (Konten, Haushaltstitel, Unterschriften), auch wenn sie als
+ * `other` gespeichert sind. Gemeinsam für Statusansicht, Status-API und Download.
+ */
+export function isPublicStatusAttachment(att: { kind: string; uploadPurpose: string | null }): boolean {
+  return (PUBLIC_ATTACHMENT_KINDS as readonly string[]).includes(att.kind) && att.uploadPurpose !== "instruction";
+}
+
+/**
  * Lädt den öffentlichen Antragsstatus zu einem Token.
  *
  * Gibt `undefined` zurück, wenn es den Token nicht gibt ODER er zu einem
@@ -220,6 +231,14 @@ export async function getApplicationStatusByToken(
   // öffentlichen Weg (/inventar/status/{token}). Wie ein unbekannter Token
   // behandeln — von außen nicht unterscheidbar.
   if (board?.inventoryBoardId != null) return undefined;
+  // Genehmigter Betrag nur bei sichtbarem Kartenfeld; auf Antragsboards mit Sperrspalten
+  // erst nach der Kartensperre (vorher wäre es eine unbestätigte Entscheidung).
+  let approvedAmountCents: number | null = null;
+  if (board && row.approvedAmountCents != null && (await getVisibleFieldKeys(row.boardId)).has("approved_amount")) {
+    const hasLockColumns = board.isApplicationBoard && (await db.select({ id: boardStatuses.id }).from(boardStatuses)
+      .where(trashAnd(activeRows.boardStatuses, and(eq(boardStatuses.boardId, row.boardId), eq(boardStatuses.isLockColumn, true)))).limit(1)).length > 0;
+    if (!hasLockColumns || row.lockedAt != null) approvedAmountCents = row.approvedAmountCents;
+  }
 
   // Liegt der Antrag in der Archiv-Spalte (Nextcloud-Trigger), ist er
   // abgeschlossen: kein öffentliches Nachreichen / Einreichen mehr.
@@ -241,7 +260,8 @@ export async function getApplicationStatusByToken(
         inArray(attachments.kind, [...PUBLIC_ATTACHMENT_KINDS]),
       )),
     )
-    .orderBy(asc(attachments.uploadedAt));
+    .orderBy(asc(attachments.uploadedAt))
+    .then((rows) => rows.filter(isPublicStatusAttachment));
 
   const documents: PublicDocument[] = [];
   for (const n of NAMED_PUBLIC_KINDS) {
@@ -270,7 +290,7 @@ export async function getApplicationStatusByToken(
 
   return {
     token,
-    approvedAmountCents: row.approvedAmountCents,
+    approvedAmountCents,
     canResubmit,
     canReceipt,
     number: row.number,

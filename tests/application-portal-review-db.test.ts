@@ -127,7 +127,10 @@ test("application portal review: approved amounts, decision, lock gate, public v
     assert.equal(view.decision, null);
     assert.ok(view.items.every((item) => item.approvedCents == null));
     assert.match(view.payee!.iban, /^DE89 •••• •••• 3000$/);
-    assert.equal(view.canAmend, false, "Angenommen is no amendment column");
+    // ORL-R2-015: the move into the unconfirmed lock column is not public yet, so the public
+    // status (still an amendment column) keeps amending possible; a new version would make the
+    // decision stale before any lock.
+    assert.equal(view.canAmend, true, "an unconfirmed lock column does not reveal the internal move");
     assert.equal(view.canWithdraw, true);
     await assert.rejects(lockApplicationCard(admin, cardId, status("Angenommen").id), /nicht signiert/);
     // Signieren (wie im Viewer, inkrementell) beseitigt die Rückfrage.
@@ -141,6 +144,7 @@ test("application portal review: approved amounts, decision, lock gate, public v
     view = (await portalPublicView(submitted.statusToken))!;
     assert.ok(view.decision && view.decision.kind === "approved");
     assert.deepEqual(view.items.map((item) => item.approvedCents), [2500, 3500]);
+    assert.equal(view.canAmend, false, "Angenommen is no amendment column once confirmed");
     assert.equal(view.canWithdraw, false);
     await assert.rejects(withdrawApplication(submitted.statusToken, { reason: "", accepted: true }), /entschieden/);
 

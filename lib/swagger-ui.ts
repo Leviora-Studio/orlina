@@ -51,7 +51,37 @@ function swaggerDistDirs(): string[] {
  * und keine internen Daten — deshalb darf sie ohne Anmeldung abrufbar sein
  * (die interne Doku-Seite und die interne openapi.json sind es nicht).
  */
+/**
+ * Eigenes Start-Skript statt eines Inline-Skripts: Die Doku-Seiten laufen damit unter
+ * einer CSP ohne `'unsafe-inline'` für Skripte (next.config.mjs). Die Spezifikations-URL
+ * steht als data-Attribut im Markup. `persistAuthorization: false`: Ein eingegebener
+ * API-Token bleibt nur im Speicher der geöffneten Seite und landet nicht im localStorage.
+ */
+export const SWAGGER_INIT_FILE = "orlina-swagger-init.js";
+const SWAGGER_INIT_SCRIPT = `(function () {
+  var root = document.getElementById("swagger-ui");
+  window.ui = SwaggerUIBundle({
+    url: root.getAttribute("data-spec-url"),
+    dom_id: "#swagger-ui",
+    deepLinking: true,
+    presets: [SwaggerUIBundle.presets.apis, SwaggerUIStandalonePreset],
+    layout: "BaseLayout",
+    tryItOutEnabled: true,
+    defaultModelsExpandDepth: 1,
+    persistAuthorization: false
+  });
+})();
+`;
+
+/** CSP der Doku-Seiten: nur eigene Skripte/Verbindungen, keine Objekte, keine Einbettung. */
+export const SWAGGER_CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; font-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'";
+
 export async function serveSwaggerAsset(file: string): Promise<Response> {
+  if (file === SWAGGER_INIT_FILE) {
+    return new Response(SWAGGER_INIT_SCRIPT, {
+      headers: { "Content-Type": "application/javascript; charset=utf-8", "X-Content-Type-Options": "nosniff", "Cache-Control": "public, max-age=3600" },
+    });
+  }
   // `Object.hasOwn` statt Index-Zugriff: Ein Objektliteral erbt von
   // Object.prototype, `ALLOWED_ASSETS["constructor"]` lieferte also den
   // Function-Konstruktor — ein wahrheitswerter Treffer, der als Content-Type
@@ -94,26 +124,13 @@ function esc(s: string): string {
 }
 
 /**
- * Wert für die Einbettung in einen `<script>`-Block.
- *
- * `JSON.stringify` allein genügt dafür NICHT: Es lässt `<` unverändert, und ein
- * enthaltenes `</script>` beendet den Block mitten im String — der Rest wäre
- * Markup. Die Werte hier stammen zwar aus dem Code und nicht von außen, aber
- * eine Einbettung, die nur wegen ihrer Aufrufer sicher ist, bleibt eine
- * Stolperfalle für die nächste Änderung.
- */
-function jsonForScript(value: unknown): string {
-  return JSON.stringify(value).replace(/</g, "\\u003c");
-}
-
-/**
  * Seitengerüst der Swagger UI. `specUrl` wird von der Oberfläche per fetch
  * geladen — same-origin, sodass die Session-Cookies der internen Doku
  * automatisch mitgehen.
  *
- * `persistAuthorization` hält den im „Authorize"-Dialog eingegebenen API-Token
- * nur im localStorage des Browsers. Serverseitig wird NIE ein Token erzeugt,
- * eingebettet oder gespeichert.
+ * Der im „Authorize"-Dialog eingegebene API-Token bleibt nur im Speicher der
+ * geöffneten Seite (kein localStorage, siehe `SWAGGER_INIT_FILE`). Serverseitig
+ * wird NIE ein Token erzeugt, eingebettet oder gespeichert.
  */
 export function swaggerHtml(opts: {
   title: string;
@@ -142,21 +159,10 @@ export function swaggerHtml(opts: {
   </head>
   <body>
     ${notice}
-    <div id="swagger-ui"></div>
+    <div id="swagger-ui" data-spec-url="${esc(opts.specUrl)}"></div>
     <script src="${SWAGGER_ASSET_BASE}/swagger-ui-bundle.js"></script>
     <script src="${SWAGGER_ASSET_BASE}/swagger-ui-standalone-preset.js"></script>
-    <script>
-      window.ui = SwaggerUIBundle({
-        url: ${jsonForScript(opts.specUrl)},
-        dom_id: "#swagger-ui",
-        deepLinking: true,
-        presets: [SwaggerUIBundle.presets.apis, SwaggerUIStandalonePreset],
-        layout: "BaseLayout",
-        tryItOutEnabled: true,
-        defaultModelsExpandDepth: 1,
-        persistAuthorization: true,
-      });
-    </script>
+    <script src="${SWAGGER_ASSET_BASE}/${SWAGGER_INIT_FILE}"></script>
   </body>
 </html>`;
 }

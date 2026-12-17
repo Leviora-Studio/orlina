@@ -12,6 +12,7 @@ import { buildConfirmationPdf } from "@/lib/pdf";
 import { resolveApplicationCardId } from "@/lib/public-status";
 import { dbErrorWithoutParams } from "@/lib/db-errors";
 import { allowFormRequest } from "@/lib/rate-limit";
+import { publicPdfResponse } from "@/lib/pdf-render/chromium";
 
 export const dynamic = "force-dynamic";
 
@@ -48,13 +49,15 @@ export async function GET(
     return new Response("Not found", { status: 404 });
   }
 
+  const card = antrag;
+  return publicPdfResponse(async () => {
   const pdf = await buildConfirmationPdf({
-    title: antrag.title,
-    applicant: antrag.applicant,
-    eingang: antrag.createdAt,
-    branding: await getReceiptBranding(antrag.locationId==null?undefined:{kind:"location",id:antrag.locationId}),
+    title: card.title,
+    applicant: card.applicant,
+    eingang: card.createdAt,
+    branding: await getReceiptBranding(card.locationId==null?undefined:{kind:"location",id:card.locationId}),
     statusLink: `${publicBaseUrl()}/status/${token}`,
-    number: antrag.number,
+    number: card.number,
   });
 
   return new Response(new Uint8Array(pdf), {
@@ -64,5 +67,6 @@ export async function GET(
       // Enthält Antragsteller/Antragsnummer — nicht in Caches ablegen.
       "Cache-Control": "private, no-store",
     },
+  });
   });
 }

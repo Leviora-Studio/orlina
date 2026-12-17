@@ -116,6 +116,8 @@ test("public gates overlap; parallel receipts have unique names, general names s
     assert.equal((await db.select().from(boardStatuses).where(eq(boardStatuses.boardId, board.id))).filter(s => s.isArchiveTrigger).length, 4);
     await setBoardTriggerSources(board.id, "archive", []);
     await db.update(boards).set({ receiptToStatusId: statuses[3].id, resubmitStatusId: statuses[0].id }).where(eq(boards.id, board.id));
+    // Number and approved amount are public only while their card fields are visible (ORL-R2-012/015).
+    await db.insert(boardCardFields).values(["number", "approved_amount"].map(fieldKey => ({ boardId: board.id, fieldKey, visible: true })));
     const [card] = await db.insert(cards).values({ boardId: board.id, statusId: statuses[0].id, title: suffix, applicant: "Test", token: suffix, number: "2026_1", approvedAmount: 0 }).returning();
     let view = await getApplicationStatusByToken(suffix);
     assert.equal(view?.canReceipt, true); assert.equal(view?.canResubmit, true); assert.equal(view?.approvedAmountCents, 0);

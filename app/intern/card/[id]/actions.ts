@@ -2,6 +2,8 @@
 // Copyright (C) 2026 Leviora Studio
 
 "use server";
+import { isDbId } from "@/lib/db-id";
+import { boardAllowedAccountIds } from "@/lib/fiscal-years";
 
 import { bookedFinalStatusError } from "@/lib/card-final-status";
 import { moveToTrash, TrashError } from "@/lib/trash";
@@ -296,7 +298,15 @@ export async function saveCardAction(
         .from(accounts)
         .where(trashAnd(activeRows.accounts, eq(accounts.id, v)))
         .limit(1);
-      update.accountId = acc ? v : null;
+      if (!acc) update.accountId = null;
+      else {
+        // Same rule as the shared planning writer: only accounts the board (or its fiscal year)
+        // permits; the card's current account stays valid.
+        const allowed = v === card.accountId ? null : await boardAllowedAccountIds(board);
+        if (allowed !== null && !allowed.includes(v))
+          return { ok: false, error: "Bitte nur Konten wählen, die für dieses Board freigegeben sind." };
+        update.accountId = v;
+      }
     } else {
       update.accountId = null;
     }
@@ -378,7 +388,7 @@ export async function setCardStatusAction(
   cardId: number,
   statusId: number,
 ): Promise<void> {
-  if (!Number.isInteger(statusId)) return;
+  if (!isDbId(statusId)) return;
   const { user, board, card } = await loadCard(cardId, false);
   if (!(await canEditBoard(user, board))) {
     await moveCardAction(cardId, statusId, []);
@@ -391,14 +401,29 @@ export async function setCardStatusAction(
     .where(trashAnd(activeRows.boardStatuses, and(eq(boardStatuses.id, statusId), eq(boardStatuses.boardId, board.id))))
     .limit(1);
   if (!target) return;
-  const statusChanged = card.statusId !== statusId;
-  const finalError = statusChanged ? await bookedFinalStatusError(card.id, board, statusId) : null;
-  if (finalError) throw new Error(finalError);
-  // Bei Statuswechsel die Karte ans Ende der Zielspalte setzen (sonst landet
-  // sie nach (position,id) an willkürlicher Stelle) — wie moveCardAction/REST.
-  let newPosition = card.position;
-  if (statusChanged) {
-    const [posRow] = await db
+  // Alle Entscheidungen aus der gesperrten Zeile: Parallele Sperren, Buchungen oder
+  // Verschiebungen dürfen weder Trigger doppelt auslösen noch die Endspalten-Prüfung umgehen.
+  let statusChanged = false;
+  let previousStatusId = card.statusId;
+  await db.transaction(async (tx) => {
+    const [fresh] = await tx.select().from(cards).where(trashAnd(activeRows.cards, eq(cards.id, card.id))).for("update");
+    if (!fresh || fresh.boardId !== board.id) throw new Error("Die Karte ist nicht mehr verfügbar. Bitte neu laden.");
+    previousStatusId = fresh.statusId;
+    statusChanged = fresh.statusId !== statusId;
+    if (!statusChanged) return;
+    // Gesperrte Karten behalten archivedAt; ihre Verschiebung erzeugte eine unsichtbare Karte.
+    if (fresh.archivedAt != null && fresh.lockedAt) throw new Error("Diese Karte liegt im Archiv und ist dauerhaft gesperrt.");
+    const finalError = await bookedFinalStatusError(fresh.id, board, statusId, tx);
+    if (finalError) throw new Error(finalError);
+    // Leihboard: Erreicht die Karte die Ausleih-Spalte, muss der Bestand unter
+    // denselben Sperren wie bei Anfragen noch frei sein (keine Überbuchung).
+    if (board.inventoryBoardId != null) {
+      const loanError = await loanCardMoveError(tx, fresh.id, statusId);
+      if (loanError) throw new Error(loanError);
+    }
+    // Bei Statuswechsel die Karte ans Ende der Zielspalte setzen (sonst landet
+    // sie nach (position,id) an willkürlicher Stelle) — wie moveCardAction/REST.
+    const [posRow] = await tx
       .select({ m: max(cards.position) })
       .from(cards)
       .where(
@@ -408,44 +433,30 @@ export async function setCardStatusAction(
           isNull(cards.archivedAt),
         )),
       );
-    newPosition = (posRow?.m ?? -1) + 1;
-  }
-  await db.transaction(async (tx) => {
-    // Leihboard: Erreicht die Karte die Ausleih-Spalte, muss der Bestand unter
-    // denselben Sperren wie bei Anfragen noch frei sein (keine Überbuchung).
-    if (statusChanged && board.inventoryBoardId != null) {
-      await tx.select({ id: cards.id }).from(cards).where(eq(cards.id, card.id)).for("update");
-      const loanError = await loanCardMoveError(tx, card.id, statusId);
-      if (loanError) throw new Error(loanError);
-    }
     await tx
       .update(cards)
       // Statuswechsel hebt die „Nachgereicht"-Markierung auf.
       .set({
         statusId,
         updatedAt: new Date(),
-        ...(statusChanged
-          ? {
-              position: newPosition,
-              ...(card.lockedAt ? {} : { resubmittedAt: null }),
-              // Eine archivierte Karte wird durch den Statuswechsel wieder aktiv
-              // (sonst „Phantom"-Karte mit neuem Status, die ausgeblendet bleibt).
-              ...(card.lockedAt ? {} : { archivedAt: null }),
-              doneSince: doneSinceForStatus(
-                effectiveDoneStatusId(board),
-                statusId,
-                card.doneSince,
-              ),
-            }
-          : {}),
+        position: (posRow?.m ?? -1) + 1,
+        ...(fresh.lockedAt ? {} : { resubmittedAt: null }),
+        // Eine archivierte Karte wird durch den Statuswechsel wieder aktiv
+        // (sonst „Phantom"-Karte mit neuem Status, die ausgeblendet bleibt).
+        ...(fresh.lockedAt ? {} : { archivedAt: null }),
+        doneSince: doneSinceForStatus(
+          effectiveDoneStatusId(board),
+          statusId,
+          fresh.doneSince,
+        ),
       })
-      .where(eq(cards.id, card.id));
+      .where(eq(cards.id, fresh.id));
   });
   if (statusChanged) {
     const [old] = await db
       .select({ name: boardStatuses.name })
       .from(boardStatuses)
-      .where(trashAnd(activeRows.boardStatuses, eq(boardStatuses.id, card.statusId)))
+      .where(trashAnd(activeRows.boardStatuses, eq(boardStatuses.id, previousStatusId)))
       .limit(1);
     await logActivity(
       card.id,
