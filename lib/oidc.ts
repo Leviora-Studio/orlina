@@ -17,12 +17,18 @@ function internalIssuer(): string {
   return trimSlash(env.OIDC_INTERNAL_ISSUER || env.OIDC_ISSUER);
 }
 
-/** Öffentliche (Browser-)URL → containerinterne URL für Server-zu-Server-Calls. */
-function toInternal(url: string): string {
+/**
+ * Öffentliche (Browser-)URL → containerinterne URL für Server-zu-Server-Calls.
+ * Nur an einer Pfadgrenze: `https://sso.example.org/realms-x` oder `…org:443` werden
+ * nicht zu einem anderen internen Host bzw. Port umgeschrieben.
+ */
+export function toInternal(url: string): string {
   const pub = publicIssuer();
   const int = internalIssuer();
-  if (pub !== int && url.startsWith(pub)) return int + url.slice(pub.length);
-  return url;
+  if (pub === int || !url.startsWith(pub)) return url;
+  const rest = url.slice(pub.length);
+  if (rest && !/^[/?#]/.test(rest)) return url;
+  return int + rest;
 }
 
 function base64url(buf: Buffer): string {
@@ -300,11 +306,19 @@ export async function fetchPicture(pictureUrl: string): Promise<Buffer | null> {
     new URL(publicIssuer()).origin,
     new URL(internalIssuer()).origin,
   ]);
-  if (!allowedOrigins.has(parsed.origin)) return null;
+  if (!allowedOrigins.has(parsed.origin) || parsed.username || parsed.password) return null;
+  // Auch das umgeschriebene Ziel muss unter einer SSO-Origin liegen.
+  let target: URL;
+  try {
+    target = new URL(toInternal(parsed.href));
+  } catch {
+    return null;
+  }
+  if (!allowedOrigins.has(target.origin) || target.username || target.password) return null;
 
   const MAX_PICTURE_BYTES = 5_000_000; // 5 MB
   try {
-    const res = await fetch(toInternal(pictureUrl), {
+    const res = await fetch(target, {
       cache: "no-store",
       redirect: "manual",
       signal: AbortSignal.timeout(5000),

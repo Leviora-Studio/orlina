@@ -2,7 +2,8 @@
 // Copyright (C) 2026 Leviora Studio
 
 import { NextResponse, type NextRequest } from "next/server";
-import { clearOidcState, getSession, readOidcState, saveSession } from "@/lib/auth/session";
+import { clearOidcState, consumeOidcState, getSession, readOidcState, saveSession } from "@/lib/auth/session";
+import { allowRequest } from "@/lib/rate-limit";
 import { exchangeCode, revokeToken, verifyIdToken } from "@/lib/oidc";
 import { provisionUser } from "@/lib/auth/provision";
 import { env } from "@/lib/env";
@@ -15,6 +16,8 @@ export async function GET(req: NextRequest) {
   const sp = req.nextUrl.searchParams;
   // Kanonischer Origin aus APP_BASE_URL (nicht aus fälschbaren Headern).
   const base = env.APP_BASE_URL.replace(/\/+$/, "");
+  // Jeder Callback löst einen Token-Austausch am SSO aus: je IP begrenzt (wie der Login-Start).
+  if (!(await allowRequest("oidc-callback", 30, 60_000))) return new NextResponse("Zu viele Anfragen.", { status: 429, headers: { "Retry-After": "60" } });
   const oauth = await readOidcState();
   const code = sp.get("code");
   const state = sp.get("state");
@@ -23,6 +26,8 @@ export async function GET(req: NextRequest) {
   const stateOk = !!oauth && !!state && state === oauth.state;
   const redirectError = (error: string) => NextResponse.redirect(`${base}/login?error=${encodeURIComponent(error)}`);
   if (!oauth || !stateOk) return redirectError("state");
+  // Ein State gilt genau einmal, auch wenn das Cookie erneut gesendet wird.
+  if (!consumeOidcState(oauth.state)) return redirectError("state");
 
   const fail = async (error: string) => {
     await clearOidcState();

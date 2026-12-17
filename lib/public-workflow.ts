@@ -8,6 +8,7 @@ import { MAX_PUBLIC_OTHER_FILES } from "@/lib/constants";
 import { nextReceiptIndex, receiptFileName, saveAntragFile, deleteStoredFile } from "@/lib/attachments";
 import { doneSinceForStatus } from "@/lib/done-archive";
 import { isArchiveTriggerEnabled } from "@/lib/board-trigger-policy";
+import { isPublicFinalStatus } from "@/lib/application-board-roles";
 import { cardFileFields, logFileEvent, PUBLIC_ACTOR, sha256OfStoredFile } from "@/lib/file-audit";
 import { itemCaption, replaceReceiptItemsTx, ReceiptItemError } from "@/lib/application-portal/receipt-items";
 
@@ -15,8 +16,9 @@ export type UploadPurpose = "general" | "resubmission" | "receipt";
 export class PublicWorkflowError extends Error {}
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
-export function publicGates(archive: boolean, receipt: boolean, statusId: number, board: { resubmitStatusId: number | null; receiptToStatusId: number | null }, validTarget: boolean) {
-  return { canUploadDocuments: !archive, canResubmit: !archive && board.resubmitStatusId === statusId,
+export function publicGates(archive: boolean, receipt: boolean, statusId: number | null, board: { resubmitStatusId: number | null; receiptToStatusId: number | null }, validTarget: boolean) {
+  // null === null wäre „Nachreichung“ für Karten ohne bestätigten Status (unbestätigte Sperrspalte).
+  return { canUploadDocuments: !archive, canResubmit: !archive && board.resubmitStatusId != null && board.resubmitStatusId === statusId,
     canReceipt: !archive && receipt && board.receiptToStatusId != null && validTarget };
 }
 
@@ -35,7 +37,7 @@ async function lockedWorkflow(tx: Tx, cardId: number) {
   if (board.closedAt) throw new PublicWorkflowError("Das Haushaltsjahr dieses Antrags ist abgeschlossen. Es können keine Dateien mehr eingereicht werden.");
   if (card.withdrawnAt) throw new PublicWorkflowError("Dieser Antrag wurde zurückgezogen. Es können keine Dateien mehr eingereicht werden.");
   const archived = isArchiveTriggerEnabled(board, status);
-  const gates = publicGates(archived, !!status?.isReceiptTrigger, card.publicStatusId ?? 0, board, statuses.some((s) => s.id === board.receiptToStatusId));
+  const gates = publicGates(archived, !!status?.isReceiptTrigger, card.publicStatusId, board, statuses.some((s) => s.id === board.receiptToStatusId));
   if (!gates.canUploadDocuments) throw new PublicWorkflowError("Dieser Antrag ist bereits archiviert. Es können keine Dateien mehr eingereicht werden.");
   if (card.lockedAt) { gates.canResubmit = false; gates.canReceipt = !archived; }
   if (board.attachmentFields!=null && !board.attachmentFields.includes("receipts")) gates.canReceipt=false;
@@ -44,7 +46,9 @@ async function lockedWorkflow(tx: Tx, cardId: number) {
   // Interne Bewegung in eine noch unbestätigte Sperrspalte: Öffentlich bleibt der bisherige
   // Status maßgeblich, die Karte darf aber nicht aus der ausstehenden Sperre gezogen werden.
   const pendingLock = !card.lockedAt && card.statusId !== card.publicStatusId;
-  return { card, board, gates, inReceiptSource: !!status?.isReceiptTrigger, pendingLock };
+  // Abschlussspalten (Abgelehnt, Zurückgezogen, Verfallen, Zahlungen abgeschlossen): keine allgemeinen Nachträge mehr.
+  const finalColumn = await isPublicFinalStatus(board, card.publicStatusId, tx);
+  return { card, board, gates, inReceiptSource: !!status?.isReceiptTrigger, pendingLock, finalColumn };
 }
 
 /** Antragsnummer nur, wenn das Feld am Board sichtbar ist (sonst verriete der
@@ -61,8 +65,9 @@ export async function insertPublicAttachment(cardId: number, purpose: UploadPurp
   // Prüfsumme vor der Transaktion (normalerweise bereits beim Speichern berechnet).
   const sha256 = saved.sha256 ?? await sha256OfStoredFile(saved.relPath);
   return db.transaction(async (tx) => {
-    const { card, gates } = await lockedWorkflow(tx, cardId);
+    const { card, gates, finalColumn } = await lockedWorkflow(tx, cardId);
     if (card.lockedAt && purpose !== "receipt") throw new PublicWorkflowError("Dieser Antrag ist gesperrt. Nur Quittungen können ergänzt werden.");
+    if (finalColumn && purpose !== "receipt") throw new PublicWorkflowError("Dieser Antrag ist abgeschlossen. Es können keine Dateien mehr eingereicht werden.");
     if ((purpose === "receipt" && !gates.canReceipt) || (purpose === "resubmission" && !gates.canResubmit)) throw new PublicWorkflowError("Dieser Einreichungsbereich ist aktuell nicht freigeschaltet.");
     const existing = await tx.select({ filename: attachments.filename }).from(attachments).where(trashAnd(activeRows.attachments, and(eq(attachments.cardId, cardId), eq(attachments.kind, "other"))));
     if (existing.length >= MAX_PUBLIC_OTHER_FILES) throw new PublicWorkflowError("Maximale Anzahl an Dateien erreicht.");

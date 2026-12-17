@@ -765,7 +765,7 @@ Bereits ausgegebene Links unter dem bisherigen \`APP_BASE_URL\`-Origin bleiben g
           receiptPdfUrl: { type: "string", format: "uri" },
           number: {
             type: ["string", "null"],
-            description: "Antragsnummer; `null`, wenn die Board-Nummerierung aus ist.",
+            description: "Antragsnummer; `null`, wenn die Board-Nummerierung aus ist oder das Kartenfeld „Antragsnummer“ ausgeblendet ist.",
           },
           submittedAt: { type: "string", format: "date-time" },
           updatedAt: { type: "string", format: "date-time" },
@@ -971,7 +971,7 @@ Bereits ausgegebene Links unter dem bisherigen \`APP_BASE_URL\`-Origin bleiben g
           number: {
             type: ["string", "null"],
             description:
-              "Kartennummer, falls die Board-Nummerierung aktiv ist — sonst `null`.",
+              "Kartennummer, falls die Board-Nummerierung aktiv und das Kartenfeld „Antragsnummer“ sichtbar ist — sonst `null`.",
             examples: ["F_0042_2026"],
           },
         },
@@ -1042,7 +1042,7 @@ Bereits ausgegebene Links unter dem bisherigen \`APP_BASE_URL\`-Origin bleiben g
           number: {
             type: ["string", "null"],
             description:
-              "Vergebene Antragsnummer, oder `null`, wenn die Nummerierung des Ziel-Boards deaktiviert ist.",
+              "Vergebene Antragsnummer, oder `null`, wenn die Nummerierung des Ziel-Boards deaktiviert oder das Kartenfeld „Antragsnummer“ ausgeblendet ist.",
             examples: ["A_0042_2026"],
           },
         },

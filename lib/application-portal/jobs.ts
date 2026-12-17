@@ -7,6 +7,8 @@
 import { createHash } from "node:crypto";
 import { and, asc, eq, sql } from "drizzle-orm";
 import { db } from "@/lib/db";
+import { getVisibleFieldKeys } from "@/lib/board-fields";
+import { visibleCardNumber } from "@/lib/card-field-projection";
 import { applicationPdfJobs, applicationVersions, attachments, cardActivity, cards } from "@/lib/db/schema";
 import { deleteStoredFile, saveAntragBuffer } from "@/lib/attachments";
 import { activeSealCertificate, sealPdf } from "@/lib/seal";
@@ -28,14 +30,16 @@ export function applicationPdfFileName(number: string | null, version: number): 
 export async function versionPdfData(versionId: number, sealFingerprint: string | null): Promise<ApplicationPdfData | null> {
   const [version] = await db.select().from(applicationVersions).where(eq(applicationVersions.id, versionId));
   if (!version) return null;
-  const [card] = await db.select({ number: cards.number }).from(cards).where(eq(cards.id, version.cardId));
+  const [card] = await db.select({ number: cards.number, boardId: cards.boardId }).from(cards).where(eq(cards.id, version.cardId));
   if (!card) return null;
+  // Das gesiegelte PDF ist über den Status-Link abrufbar: Nummer nur bei sichtbarem Kartenfeld.
+  const number = visibleCardNumber(card.number, await getVisibleFieldKeys(card.boardId));
   const payload = versionPayload(version);
   const items = await versionItems(version.id);
   const [previous] = version.version > 1 ? await db.select().from(applicationVersions).where(and(eq(applicationVersions.cardId, version.cardId), eq(applicationVersions.version, version.version - 1))) : [];
   const hasReceipts = items.some((item) => item.annex === "B");
   return {
-    preview: false, number: card.number, version: version.version, submittedAt: version.submittedAt, locationName: payload.locationName,
+    preview: false, number, version: version.version, submittedAt: version.submittedAt, locationName: payload.locationName,
     applicant: payload.applicant, event: { ...payload.event, participants: payload.event.participants ?? 0 },
     items: items.map((item) => ({ position: item.position, annex: item.annex, label: item.label, productName: item.productName, requestedCents: item.requestedCents, productUrl: item.productUrl, offers: item.offers, offerReason: item.offerReason })),
     payee: hasReceipts ? payload.payee : null,

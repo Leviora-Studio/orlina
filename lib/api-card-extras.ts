@@ -19,11 +19,12 @@ import {
   cardActivity,
   users,
   attachments,
+  boards,
   cards,
 } from "@/lib/db/schema";
-import { apiError, parseApiId } from "@/lib/api";
+import { apiError, parseApiId, readApiJson } from "@/lib/api";
 import { resolveApiBoard, resolveApiCard } from "@/lib/api-access";
-import { canManageBoard, getBoardMemberUsers } from "@/lib/authz";
+import { canEditBoard, canManageBoard, getBoardMemberUsers } from "@/lib/authz";
 import { getVisibleFieldKeys } from "@/lib/board-fields";
 import { visibleActivityDetail, visibleCardNumber } from "@/lib/card-field-projection";
 import { pagination } from "@/lib/api-query";
@@ -159,10 +160,13 @@ export async function commentsApi(
       pagination: { limit, offset, hasMore: rows.length > limit },
     });
   }
-  const parsed =
-    req.method === "DELETE"
-      ? null
-      : commentSchema.safeParse(await apiJson(req, 40000));
+  let parsed: ReturnType<typeof commentSchema.safeParse> | null = null;
+  if (req.method !== "DELETE") {
+    // Zu große Bodies ergeben 413 (wie alle JSON-Endpunkte), nicht 400.
+    const body = await readApiJson(req, 40000);
+    if (!body.ok) return body.response;
+    parsed = commentSchema.safeParse(body.body);
+  }
   if (parsed && !parsed.success)
     return apiError(400, "Kommentar muss 1 bis 5000 Zeichen enthalten.");
   try { return await db.transaction(async tx => {
@@ -235,7 +239,7 @@ export async function activityApi(req: Request, id: string) {
     userId: row.userId,
     type: row.type,
     createdAt: row.createdAt,
-    detail: visibleActivityDetail(row, visible, r.board.isApplicationBoard),
+    detail: visibleActivityDetail(row, visible, r.board.isApplicationBoard, true),
   }));
   return NextResponse.json({
     activity,
@@ -258,6 +262,13 @@ function attachmentMetadata(a: typeof attachments.$inferSelect) {
   };
 }
 
+/** Das Anhangfeld wurde während des Uploads deaktiviert. */
+export class AttachmentFieldHiddenError extends Error {
+  constructor() {
+    super("Anhangfeld ist deaktiviert.");
+  }
+}
+
 /** Shared file writer. Disk operations happen outside the card lock. */
 export async function storeApiAttachment(
   cardId: number,
@@ -269,9 +280,6 @@ export async function storeApiAttachment(
   /** Board, für das Rechte und Felder geprüft wurden; eine inzwischen verschobene Karte wird abgewiesen. */
   expectedBoardId?: number,
 ) {
-  // Feldsichtbarkeit vor der Kartensperre lesen: Quittungsnamen tragen nur eine sichtbare Antragsnummer.
-  const [owner] = purpose === "receipt" ? await db.select({ boardId: cards.boardId }).from(cards).where(eq(cards.id, cardId)) : [];
-  const visible = owner ? await getVisibleFieldKeys(owner.boardId) : new Set<string>();
   const saved = await saveAntragFile(cardId, file);
   // Prüfsummen einer ersetzten Slot-Datei außerhalb der Kartensperre ermitteln.
   const hashes = kind === "other" ? undefined : await prehashStoredFiles((await db.select({ id: attachments.id, path: attachments.path }).from(attachments)
@@ -286,6 +294,14 @@ export async function storeApiAttachment(
         .for("update");
       if (!card) throw new Error("Card removed");
       if (expectedBoardId != null && card.boardId !== expectedBoardId) throw new Error("Card moved");
+      // Während des (langsamen) Uploads können Konto, Schreibrecht oder Feldkonfiguration
+      // geändert worden sein: unter der Kartensperre live prüfen. Die Board-Zeile (FOR SHARE)
+      // serialisiert mit Änderungen der Kartenfelder.
+      const [liveUser] = await tx.select().from(users).where(eq(users.id, userId)).for("share");
+      const [liveBoard] = await tx.select().from(boards).where(trashAnd(activeRows.boards, eq(boards.id, card.boardId))).for("share");
+      if (!liveUser?.isActive || !liveBoard || !(await canEditBoard(liveUser, liveBoard))) throw new Error("Write access revoked");
+      const visible = await getVisibleFieldKeys(card.boardId, tx);
+      if (!visible.has(purpose === "receipt" ? "receipts" : CARD_ATTACHMENT_FIELD[kind])) throw new AttachmentFieldHiddenError();
       if (card.lockedAt && purpose !== "receipt") throw new CardFrozenError();
       if (purpose === "receipt" && kind !== "other") throw new Error("Receipt requires other slot");
       // Portal-Karten: Den Finanzantrag-Slot belegt nur das erzeugte Antrags-PDF (auch während es noch entsteht).
@@ -293,7 +309,7 @@ export async function storeApiAttachment(
       let filename = saved.filename;
       if (purpose === "receipt") {
         const existing = await tx.select({ filename: attachments.filename }).from(attachments).where(trashAnd(activeRows.attachments, eq(attachments.cardId, cardId)));
-        const number = card.boardId === owner?.boardId ? visibleCardNumber(card.number, visible) : null;
+        const number = visibleCardNumber(card.number, visible);
         filename = receiptFileName(number, nextReceiptIndex(number, existing.map(a => a.filename)), saved.filename, saved.mime);
       }
       let folderId: number | null = null;
@@ -443,7 +459,7 @@ export async function attachmentsApi(
     } catch (error) {
       return apiError(
         409,
-        error instanceof PortalFinanceRequestError ? error.message : "Upload konnte nicht gespeichert werden. Karte erneut laden.",
+        error instanceof PortalFinanceRequestError || error instanceof AttachmentFieldHiddenError ? error.message : "Upload konnte nicht gespeichert werden. Karte erneut laden.",
       );
     }
   }

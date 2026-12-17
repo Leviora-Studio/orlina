@@ -17,6 +17,7 @@ import { boardTemplates, boardTemplateStatuses } from "@/lib/db/schema";
 import { requireTemplateManager } from "@/lib/auth";
 import { normalizeOrderIds } from "@/lib/board-order";
 import { isDbId } from "@/lib/db-id";
+import { sanitizeSingleLine } from "@/lib/text";
 
 export type State = { error?: string; success?: string };
 
@@ -97,7 +98,8 @@ export async function addTemplateStatusAction(
   formData: FormData,
 ): Promise<void> {
   await requireTemplateManager();
-  const name = String(formData.get("name") ?? "").trim();
+  // Gleiche Grenze wie Board-Spalten (120 Zeichen).
+  const name = sanitizeSingleLine(formData.get("name")).trim().slice(0, 120);
   if (!name) return;
   const [row] = await db
     .select({ m: max(boardTemplateStatuses.position) })
@@ -116,7 +118,7 @@ export async function renameTemplateStatusAction(
   formData: FormData,
 ): Promise<State> {
   await requireTemplateManager();
-  const name = String(formData.get("name") ?? "").trim();
+  const name = sanitizeSingleLine(formData.get("name")).trim().slice(0, 120);
   if (!name) return { error: "Name erforderlich." };
   await db
     .update(boardTemplateStatuses)

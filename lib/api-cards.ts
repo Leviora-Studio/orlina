@@ -36,7 +36,7 @@ import { setCardAssignees } from "@/lib/assignees";
 import { maybeArchive } from "@/lib/archive";
 import { applyStatusTriggerAssignments } from "@/lib/trigger-assignments";
 import { syncLoanFromCard } from "@/lib/inventory-loans";
-import { assignCardNumber } from "@/lib/numbering";
+import { assignCardNumberTx } from "@/lib/numbering";
 import { MAX_AMOUNT_CENTS } from "@/lib/money";
 import { sanitizeMultiLine, sanitizeSingleLine } from "@/lib/text";
 import { API_FIELD_TO_KEY, getVisibleFieldKeys } from "@/lib/board-fields";
@@ -44,7 +44,7 @@ import { generateToken, isTokenConflict } from "@/lib/token";
 import { doneSinceForStatus } from "@/lib/done-archive";
 import { budgetPositionsInputSchema } from "@/lib/card-budget";
 import { limitArrayLength } from "@/lib/zod-limits";
-import { BudgetValidationError, guardBudgetCardUpdate, writeBudgetPositions } from "@/lib/card-budget-db";
+import { BudgetCardMovedError, BudgetValidationError, guardBudgetCardUpdate, writeBudgetPositions } from "@/lib/card-budget-db";
 import { CardFrozenError } from "@/lib/card-freeze";
 import { isPortalCard, lockedSubmissionKeys, PORTAL_SUBMISSION_API_KEYS, PORTAL_SUBMISSION_LOCKED_MESSAGE } from "@/lib/application-portal/locked-fields";
 
@@ -316,8 +316,8 @@ export async function loadApiCard(
 export const deleteCardSchema=z.object({confirmation:z.literal("LÖSCHEN")}).strict();
 
 /** Keep the card and its files in the board bin for 30 days. */
-export async function deleteCardViaApi(user:User, cardId:number, confirmation:unknown):Promise<void> {
-  await moveToTrash(user,"card",cardId,confirmation);
+export async function deleteCardViaApi(user:User, cardId:number, confirmation:unknown, expectedBoardId:number):Promise<void> {
+  await moveToTrash(user,"card",cardId,confirmation,{expectedBoardId});
 }
 
 /** Neue Karte über die API anlegen. */
@@ -356,16 +356,16 @@ export async function createCardViaApi(
     statusId = first.id;
   }
 
-  const [maxRow] = await db
-    .select({ m: sql<number>`coalesce(max(${cards.position}), -1)` })
-    .from(cards)
-    .where(trashAnd(activeRows.cards, and(eq(cards.boardId, board.id), eq(cards.statusId, statusId))));
-  const position = (maxRow?.m ?? -1) + 1;
-
   let newId: number | undefined;
   for (let attempt = 0; ; attempt++) {
     try {
       newId = await db.transaction(async (tx) => {
+        // Position, Zuweisungen und Nummer gehören zur selben Transaktion wie die Anlage.
+        const [maxRow] = await tx
+          .select({ m: sql<number>`coalesce(max(${cards.position}), -1)` })
+          .from(cards)
+          .where(trashAnd(activeRows.cards, and(eq(cards.boardId, board.id), eq(cards.statusId, statusId))));
+        const position = (maxRow?.m ?? -1) + 1;
         const [c] = await tx
           .insert(cards)
           .values({
@@ -397,6 +397,9 @@ export async function createCardViaApi(
         if (input.position != null) {
           await repositionCard(tx, board.id, statusId, c.id, input.position);
         }
+        if (assigneeUserIds?.length) await setCardAssignees(c.id, assigneeUserIds, tx);
+        // Antragsnummer vergeben (falls Board-Nummerierung aktiv).
+        await assignCardNumberTx(tx, board.id, c.id);
         return c.id;
       });
       break;
@@ -407,9 +410,6 @@ export async function createCardViaApi(
     }
   }
 
-  if (assigneeUserIds?.length) await setCardAssignees(newId!, assigneeUserIds);
-  // Antragsnummer vergeben (falls Board-Nummerierung aktiv).
-  await assignCardNumber(board.id, newId!);
   // Archive published trigger statuses; unconfirmed lock columns wait.
   await maybeArchive(newId!);
   return { ok: true, value: await freshCard(newId!) };
@@ -477,7 +477,6 @@ export async function updateCardViaApi(
   }
 
   const wantsReposition = moveTo != null || "position" in input;
-  const targetStatusId = moveTo?.id ?? card.statusId;
 
   if (Object.keys(update).length === 0 && !wantsReposition && !input.budgetPositions && assigneeUserIds === undefined) {
     return { ok: true, value: card }; // nichts zu tun
@@ -486,10 +485,11 @@ export async function updateCardViaApi(
   update.updatedAt = new Date();
   const visible = input.budgetPositions ? await getVisibleFieldKeys(board.id) : null;
   try { await db.transaction(async (tx) => {
-    const fresh = await guardBudgetCardUpdate(tx, card.id, update);
     // Rechte, Token-Board und Felder wurden für das bisherige Board geprüft: eine zwischenzeitlich
-    // (Jahresübertrag) verschobene Karte wird nicht auf ihrem neuen Board geändert.
-    if (fresh.boardId !== board.id) throw new CardMovedConcurrently();
+    // (Jahresübertrag) verschobene Karte wird nicht auf ihrem neuen Board geändert. Die
+    // Board-Prüfung läuft unter der Kartensperre VOR jeder Zustandsprüfung (keine Hinweise auf
+    // Sperre/Modus einer Karte auf einem fremden Board).
+    const fresh = await guardBudgetCardUpdate(tx, card.id, update, board.id);
     if (fresh.lockedAt && Object.keys(input).some(key => !["statusId", "position"].includes(key))) throw new CardFrozenError();
     if (!fullWrite && (!(await canMoveBoardCard(user, board, fresh, input.statusId!, tx)) || fresh.statusId !== card.statusId)) throw new OfficeMoveDenied();
     // Re-evaluate the move under the card lock: a concurrent move, booking or lock must not
@@ -504,8 +504,10 @@ export async function updateCardViaApi(
     if (Object.keys(update).length > 0) {
       await tx.update(cards).set(update).where(eq(cards.id, card.id));
     }
-    if (wantsReposition) {
-      await repositionCard(tx, board.id, targetStatusId, card.id, input.position);
+    // Zielspalte aus dem frischen Stand: Ein paralleler Spaltenwechsel darf keine veraltete
+    // Spalte neu nummerieren; archivierte Karten werden nicht in aktive Positionen einsortiert.
+    if (wantsReposition && fresh.archivedAt == null) {
+      await repositionCard(tx, board.id, moveTo?.id ?? fresh.statusId, card.id, input.position);
     }
     if (assigneeUserIds !== undefined) {
       const { added, removed } = await setCardAssignees(card.id, assigneeUserIds, tx);
@@ -516,7 +518,7 @@ export async function updateCardViaApi(
   }); } catch (e) {
     if (e instanceof CardFrozenError) return fail(409, e.message);
     if (e instanceof OfficeMoveDenied) return fail(403, "Dieser Statuswechsel ist nicht mehr erlaubt. Bitte neu laden.");
-    if (e instanceof CardMovedConcurrently) return fail(409, "Die Karte wurde zwischenzeitlich verschoben. Bitte neu laden.");
+    if (e instanceof CardMovedConcurrently || e instanceof BudgetCardMovedError) return fail(409, "Die Karte wurde zwischenzeitlich verschoben. Bitte neu laden.");
     if (e instanceof CardMoveRejected) return fail(409, e.message);
     if (e instanceof BudgetValidationError) return fail(400, e.message);
     throw e;

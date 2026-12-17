@@ -14,7 +14,7 @@ import { TrashError } from "@/lib/trash-error";
 import { cardFileFields, knownFileSha, logFileEvent, prehashStoredFiles, SYSTEM_ACTOR, userActor, type FileHashes } from "@/lib/file-audit";
 import { describeCardFile } from "@/lib/file-audit-display";
 export { TrashError } from "@/lib/trash-error";
-import { requireMeeting, requireTopic } from "@/lib/meetings/access";
+import { canManageMeeting, requireMeeting, requireTopic } from "@/lib/meetings/access";
 
 export const trashKinds = {
  attachment:{table:"attachments",label:"Datei"},card:{table:"cards",label:"Karte"},
@@ -65,7 +65,7 @@ async function resolutionLevel(client:PoolClient,user:User,registerId:number):Pr
  const rows=(await client.query("select a.access_level from resolution_register_access a where a.register_id=$1 and (a.user_id=$2 or a.group_id in (select ug.group_id from user_groups ug join groups g on g.id=ug.group_id and g.deleted_at is null where ug.user_id=$2))",[registerId,user.id])).rows;
  return rows.some(row=>row.access_level==="write")?"write":rows.length?"read":null;
 }
-export async function moveToTrash(user:User,kind:TrashKind,id:number,confirmation:unknown,options:{revision?:number;trackingInventoryId?:number;cashbookName?:unknown;financeName?:unknown;boardName?:unknown;inventoryName?:unknown;areaName?:unknown;entityName?:unknown}={}){
+export async function moveToTrash(user:User,kind:TrashKind,id:number,confirmation:unknown,options:{revision?:number;trackingInventoryId?:number;expectedBoardId?:number;cashbookName?:unknown;financeName?:unknown;boardName?:unknown;inventoryName?:unknown;areaName?:unknown;entityName?:unknown}={}){
  if(kind==="attachment")throw new TrashError("Dateien bitte über die Karte in den Board-Papierkorb verschieben.");
  const error=deleteConfirmationError(confirmation);if(error)throw new TrashError(error.error);
  const {table}=kindInfo(kind);if(!Number.isSafeInteger(id)||id<1)throw new TrashError("Ungültiger Eintrag.");
@@ -78,6 +78,8 @@ export async function moveToTrash(user:User,kind:TrashKind,id:number,confirmatio
   const lockedMeetingId=await lockMeetingParent(client,kind,id);
   const row=(await client.query<ResourceRow>(`select * from ${table} where id=$1 and deleted_at is null for update`,[id])).rows[0];if(!row)throw new TrashError("Der Eintrag ist nicht verfügbar oder liegt bereits im Papierkorb.");
   if(kind==="topic"&&(row.meeting_id??null)!==lockedMeetingId)throw new TrashError("Das Thema wurde zwischenzeitlich verschoben. Bitte neu laden.");
+  // REST/MCP: boardbeschränkte Freigaben dürfen nur Karten des geprüften Boards löschen.
+  if(kind==="card"&&options.expectedBoardId!=null&&row.board_id!==options.expectedBoardId)throw new TrashError("Die Karte wurde zwischenzeitlich verschoben. Bitte neu laden.");
   await authorize(client,user,kind,row);
   // Gesperrte Haushaltsjahr-Bestände und das Archiv sind unlöschbar (Migration 0119).
   const closedRow=(kind==="board"||kind==="finance"||kind==="cashbook")&&(row as {closed_at?:Date|null}).closed_at!=null;
@@ -117,7 +119,11 @@ export async function moveToTrash(user:User,kind:TrashKind,id:number,confirmatio
   }
   if(kind==="topic"){
    const children=(await client.query("select id,parent_id,confidential from meeting_topics where parent_id=$1 and deleted_at is null order by id for update",[id])).rows;
-   if(row.is_finance_topic&&children.length)throw new TrashError("Bitte zuerst die Unter-TOPs entfernen.");
+   if(row.is_finance_topic&&children.length){
+    // Nur vertrauliche Unter-TOPs: Für Personen ohne Verwaltungsrecht wie ein fehlender Zugriff (kein Hinweis auf sie).
+    const hiddenOnly=children.every(child=>child.confidential)&&row.meeting_id!=null&&!canManageMeeting(user,await requireMeeting(user,row.meeting_id));
+    throw new TrashError(hiddenOnly?"Kein Zugriff.":"Bitte zuerst die Unter-TOPs entfernen.");
+   }
    const detached=(await client.query("update meeting_topics set parent_id=null,confidential=confidential or $2 where id=any($1) returning id,to_jsonb(meeting_topics) as snapshot",[children.map(child=>child.id),!!row.confidential])).rows;
    context.children=children.map(child=>({...child,snapshot:detached.find(after=>after.id===child.id)!.snapshot}));
    if(row.meeting_id!=null)await client.query("update meetings set revision=revision+1 where id=$1",[row.meeting_id]);

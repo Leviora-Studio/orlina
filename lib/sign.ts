@@ -19,11 +19,11 @@ import {
   pushGraphicsState,
   rgb,
 } from "pdf-lib";
-import { SignPdf } from "@signpdf/signpdf";
-import { P12Signer } from "@signpdf/signer-p12";
+import { SignPdf, Signer } from "@signpdf/signpdf";
 import { pdflibAddPlaceholder } from "@signpdf/placeholder-pdf-lib";
 import { appendPdfRevision, documentHasSignatures } from "@/lib/pdf-incremental";
 import { placeVisibleBox, sanitizeWinAnsi } from "@/lib/pdf-edit";
+import { signCmsIsolated } from "@/lib/cert";
 
 const SIGNATURE_LENGTH = 30000;
 // Gleiche Werte wie die Voreinstellungen von @signpdf (Platzhalter, PKCS#7 detached).
@@ -55,7 +55,22 @@ export type SignOptions = {
    * erste Signieren eines Dokuments zulässig.
    */
   certify?: 1 | 2 | 3;
+  /** Höchstens ein gleichzeitiger Signaturauftrag je Schlüssel (z. B. `user:<id>`). */
+  slotKey?: string;
 };
+
+/**
+ * Signer für @signpdf: Öffnen der .p12 und die CMS-Signatur laufen im begrenzten
+ * Worker (`signCmsIsolated`), nie synchron auf dem Event-Loop.
+ */
+class IsolatedP12Signer extends Signer {
+  constructor(private readonly opts: Pick<SignOptions, "p12" | "passphrase" | "slotKey">) {
+    super();
+  }
+  async sign(pdfBuffer: Buffer, signingTime?: Date): Promise<Buffer> {
+    return signCmsIsolated(this.opts.p12, this.opts.passphrase, pdfBuffer, signingTime ?? new Date(), this.opts.slotKey);
+  }
+}
 
 /**
  * Bereitet die AcroForm eines bestehenden Formulars fürs Signieren vor, damit
@@ -121,8 +136,7 @@ export async function signPdf(pdf: Buffer, opts: SignOptions): Promise<Buffer> {
 
   // @signpdf braucht die ByteRange/Contents im Klartext → keine Object Streams.
   const withPlaceholder = await doc.save({ useObjectStreams: false });
-  const signer = new P12Signer(opts.p12, { passphrase: opts.passphrase });
-  const signed = await new SignPdf().sign(Buffer.from(withPlaceholder), signer);
+  const signed = await new SignPdf().sign(Buffer.from(withPlaceholder), new IsolatedP12Signer(opts));
   return signed;
 }
 
@@ -370,5 +384,5 @@ export async function signPdfIncremental(pdf: Buffer, opts: SignOptions): Promis
     const box = opts.placement ? placeVisibleBox(page,opts.placement,{width:60,height:28}).rect : {x:0,y:0,width:0,height:0};
     await addSignaturePlaceholder(doc,page,opts,[box.x,box.y,box.x+box.width,box.y+box.height]);
   });
-  return new SignPdf().sign(prepared,new P12Signer(opts.p12,{passphrase:opts.passphrase}));
+  return new SignPdf().sign(prepared,new IsolatedP12Signer(opts));
 }

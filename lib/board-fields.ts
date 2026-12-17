@@ -15,15 +15,16 @@ import { boardCardFields, boards } from "@/lib/db/schema";
  */
 export async function getVisibleFieldKeys(
   boardId: number,
+  reader: Pick<typeof db, "select"> = db,
 ): Promise<Set<string>> {
-  const rows = await db
+  const rows = await reader
     .select({ fieldKey: boardCardFields.fieldKey })
     .from(boardCardFields)
     .where(
       and(eq(boardCardFields.boardId, boardId), eq(boardCardFields.visible, true)),
     );
   const visible = new Set(rows.map((r) => r.fieldKey));
-  const [board] = await db.select({attachmentFields:boards.attachmentFields}).from(boards).where(trashAnd(activeRows.boards, eq(boards.id,boardId)));
+  const [board] = await reader.select({attachmentFields:boards.attachmentFields}).from(boards).where(trashAnd(activeRows.boards, eq(boards.id,boardId)));
   if (board && (board.attachmentFields == null || board.attachmentFields.includes("receipts"))) visible.add("receipts");
   return visible;
 }

@@ -18,6 +18,7 @@ import { isTriggerKind, setTriggerAssignmentConfig } from "@/lib/trigger-assignm
 
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
+import { isDbId } from "@/lib/db-id";
 import { and, asc, eq, isNull, max, ne, sql } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "@/lib/db";
@@ -97,7 +98,7 @@ export async function renameStatusAction(
 ): Promise<State> {
   await requireBoardSettingsAccess(boardId);
   // Manipulierte RPC-Argumente dürfen keinen pg-Fehler/500 auslösen.
-  if (!Number.isInteger(statusId)) return { error: "Ungültige Spalte." };
+  if (!isDbId(statusId)) return { error: "Ungültige Spalte." };
   const name = String(formData.get("name") ?? "").trim().slice(0, 120);
   if (!name) return { error: "Name erforderlich." };
   await db
@@ -172,7 +173,7 @@ export async function deleteStatusAction(
   statusId: number,
 ): Promise<State> {
   await requireBoardSettingsAccess(boardId);
-  if (!Number.isInteger(statusId)) return { error: "Ungültige Spalte." };
+  if (!isDbId(statusId)) return { error: "Ungültige Spalte." };
   try {
     // Zählen und Löschen unter einem Advisory-Lock je Board („BS" = Board
     // Statuses): Zwei parallele Löschungen der letzten beiden (leeren) Spalten
@@ -333,16 +334,21 @@ export async function setReceiptToStatusAction(
   _prev: State,
   formData: FormData,
 ): Promise<State> {
-  const { board } = await requireBoardSettingsAccess(boardId);
+  await requireBoardSettingsAccess(boardId);
   const id = await validBoardStatus(boardId, formData.get("statusId"));
-  if (board.isApplicationBoard && receiptsActive(board)) {
-    if (id == null) return { error: "Auf Antragsboards muss eine Quittungs-Zielspalte festgelegt sein." };
-    if (id === board.withdrawnStatusId) return { error: "Die Spalte „Zurückgezogen“ kann keine Quittungsspalte sein." };
-  }
-  await db
-    .update(boards)
-    .set({ receiptToStatusId: id })
-    .where(eq(boards.id, boardId));
+  // Unter Sperre der Board-Zeile prüfen: Eine parallele Rollenänderung (z. B. „Zurückgezogen“)
+  // darf nicht zwischen Prüfung und Schreiben fallen.
+  const error = await db.transaction(async (tx) => {
+    const [board] = await tx.select().from(boards).where(eq(boards.id, boardId)).for("update");
+    if (!board) return "Board nicht gefunden.";
+    if (board.isApplicationBoard && receiptsActive(board)) {
+      if (id == null) return "Auf Antragsboards muss eine Quittungs-Zielspalte festgelegt sein.";
+      if (id === board.withdrawnStatusId) return "Die Spalte „Zurückgezogen“ kann keine Quittungsspalte sein.";
+    }
+    await tx.update(boards).set({ receiptToStatusId: id }).where(eq(boards.id, boardId));
+    return null;
+  });
+  if (error) return { error };
   rev(boardId);
   return { success: "Gespeichert." };
 }
@@ -484,7 +490,7 @@ export async function removeAccessAction(
 ): Promise<void> {
   await requireBoardSettingsAccess(boardId);
   // Manipulierte RPC-Argumente dürfen keinen pg-Fehler/500 auslösen.
-  if (!Number.isInteger(accessId)) return;
+  if (!isDbId(accessId)) return;
   await db
     .delete(boardAccess)
     .where(and(eq(boardAccess.id, accessId), eq(boardAccess.boardId, boardId)));
@@ -861,7 +867,7 @@ export async function deleteBoardConfirmedAction(
 export async function updateAccessLevelAction(boardId: number, accessId: number, formData: FormData): Promise<void> {
   await requireBoardSettingsAccess(boardId);
   const accessLevel = parseAccessLevel(formData.get("accessLevel"));
-  if (!accessLevel || !Number.isSafeInteger(accessId)) return;
+  if (!accessLevel || !isDbId(accessId)) return;
   await db.update(boardAccess).set({ accessLevel }).where(and(eq(boardAccess.id, accessId), eq(boardAccess.boardId, boardId)));
   rev(boardId);
 }

@@ -1,13 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Leviora Studio
 import Link from "next/link";
-import { eq } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { ArrowLeft } from "lucide-react";
 import { PublicNav } from "@/components/PublicNav";
 import { Badge } from "@/components/ui/Badge";
 import { Icon } from "@/components/ui/Icon";
 import { db } from "@/lib/db";
 import { cards } from "@/lib/db/schema";
+import { activeRows } from "@/lib/trash-visibility";
+import { getVisibleFieldKeys } from "@/lib/board-fields";
+import { visibleCardNumber } from "@/lib/card-field-projection";
 import { publicBaseUrl } from "@/lib/public-api";
 import { draftState } from "@/lib/application-portal/submission";
 import { getApplicationSettings } from "@/lib/application-portal/settings";
@@ -38,7 +41,9 @@ export default async function DraftPage({ params, searchParams }: { params: Prom
     </main>;
   }
   const settings = await getApplicationSettings();
-  const [source] = state.draft.sourceCardId ? await db.select({ number: cards.number }).from(cards).where(eq(cards.id, state.draft.sourceCardId)) : [];
+  // Bezugsnummer nur von aktiven Karten und nur bei sichtbarem Kartenfeld „Antragsnummer“.
+  const [sourceRow] = state.draft.sourceCardId ? await db.select({ number: cards.number, boardId: cards.boardId }).from(cards).where(and(activeRows.cards, eq(cards.id, state.draft.sourceCardId))) : [];
+  const source = sourceRow ? { number: visibleCardNumber(sourceRow.number, await getVisibleFieldKeys(sourceRow.boardId)) } : undefined;
   return <main className="mx-auto max-w-5xl px-4 pb-16 pt-8 sm:pt-10">
     <PublicNav current="antrag" />
     <div className="mb-6">

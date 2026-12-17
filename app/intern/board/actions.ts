@@ -242,10 +242,12 @@ export async function createBlankCardAction(
  */
 export async function finalizeNewCardAction(cardId: number): Promise<void> {
   const user = await requireUser();
+  if (!isDbId(cardId)) return;
   const [card] = await db.select().from(cards).where(trashAnd(activeRows.cards, eq(cards.id, cardId))).limit(1);
   if (!card) return;
   const board = await getBoardById(card.boardId);
-  if (!board || !(await canEditBoard(user, board))) return;
+  // Leih-Systemboards: Tracking-Karten werden über das Inventar verwaltet.
+  if (!board || board.inventoryBoardId != null || !(await canEditBoard(user, board))) return;
   await assignCardNumber(card.boardId, cardId);
   revalidatePath(`/intern/board/${card.boardId}`);
   revalidatePath(`/intern/card/${cardId}`);

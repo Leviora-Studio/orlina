@@ -44,12 +44,12 @@ export type PortalLocation = { id: number; name: string; thresholdCents: number;
  * vollständig geroutet (gleiche Quelle wie bisher), Antragsboard mit Finanzantrag
  * und Studierendenausweis sowie vollständigen Pflichtspalten.
  */
-export async function listPortalLocations(): Promise<PortalLocation[]> {
-  const [moduleState] = await db.select().from(applicationFormModules).where(eq(applicationFormModules.id, 1));
+export async function listPortalLocations(reader: Pick<typeof db, "select"> = db): Promise<PortalLocation[]> {
+  const [moduleState] = await reader.select().from(applicationFormModules).where(eq(applicationFormModules.id, 1));
   if (moduleState?.activeModule !== "finance") return [];
-  const routed = await listPublicLocations({ includeFinance: true });
+  const routed = await listPublicLocations({ includeFinance: true }, reader);
   if (!routed.length) return [];
-  const rows = await db.select({ id: locations.id, name: locations.name, thresholdCents: locations.offerThresholdCents, boardId: boards.id, board: boards })
+  const rows = await reader.select({ id: locations.id, name: locations.name, thresholdCents: locations.offerThresholdCents, boardId: boards.id, board: boards })
     .from(locations).innerJoin(boards, and(activeRows.boards, eq(boards.id, locations.targetBoardId)))
     .where(and(inArray(locations.id, routed.map((row) => row.id)), eq(locations.module, "finance")));
   const result: PortalLocation[] = [];
@@ -58,7 +58,7 @@ export async function listPortalLocations(): Promise<PortalLocation[]> {
     if (!match) continue;
     const fields = match.board.attachmentFields;
     if (fields != null && !(fields.includes("finance_request") && fields.includes("student_card"))) continue;
-    if ((await boardRoleIssues(match.board)).length) continue;
+    if ((await boardRoleIssues(match.board, reader)).length) continue;
     result.push({ id: match.id, name: match.name, thresholdCents: match.thresholdCents, boardId: match.boardId });
   }
   return result;

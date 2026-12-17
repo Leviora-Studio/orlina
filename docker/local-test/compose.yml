@@ -20,7 +20,7 @@ x-orlina-env: &orlina-env
 
 services:
   orlina-db:
-    image: postgres:16-alpine
+    image: postgres:16-alpine@sha256:32d89e53fae4fdd5b1dfc4d5b3bab30ddc63bc11828467ac89f80e4fcb9ae585
     environment:
       POSTGRES_USER: orlina
       POSTGRES_PASSWORD: ${ORLINA_DB_PASSWORD}
@@ -33,7 +33,7 @@ services:
       retries: 30
 
   limen-db:
-    image: postgres:16-alpine
+    image: postgres:16-alpine@sha256:32d89e53fae4fdd5b1dfc4d5b3bab30ddc63bc11828467ac89f80e4fcb9ae585
     environment:
       POSTGRES_USER: limen
       POSTGRES_PASSWORD: ${LIMEN_DB_PASSWORD}

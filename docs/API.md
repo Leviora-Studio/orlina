@@ -299,7 +299,9 @@ Konto der Karte bleibt zulässig); `assigneeUserIds`/`creatorUserId` müssen
 Board-Zugriff haben (sonst `400`).
 
 ### `DELETE /api/v1/cards/{id}`
-Karte und ihre Anhänge löschen. → `200 { "ok": true }`
+Karte samt Anhängen für 30 Tage in den Board-Papierkorb verschieben. Der Body muss
+genau `{ "confirmation": "LÖSCHEN" }` enthalten (MCP `delete_card`: Argument
+`confirmation`). Dauerhaft gesperrte Karten sind nicht löschbar. → `200 { "ok": true }`
 
 ## Statuscodes
 
@@ -330,13 +332,13 @@ Board-Beschränkungen und Feldsichtbarkeiten. Die öffentliche API bleibt unver�
 | `GET /boards/{id}/priorities` | Prioritäten (`id`, `label`, `color`, `position`), wenn Priorität aktiviert ist. |
 | `GET /cards` | Boardübergreifende Suche innerhalb des erlaubten Zugriffs; immer paginiert. |
 | `GET /cards/{id}/comments` | Kommentare, neueste zuerst, inklusive Autor-Anzeigename/-Benutzername; paginiert. |
-| `POST /cards/{id}/comments` | Kommentar hinzufügen: `{ "body": "…" }` (1–5000 bereinigte Zeichen). |
+| `POST /cards/{id}/comments` | Kommentar hinzufügen: `{ "body": "…" }` (1–5000 bereinigte Zeichen; Bodies über 40 KB ergeben `413`). |
 | `PATCH /cards/{id}/comments/{commentId}` | Eigenen Kommentar bearbeiten: gleicher Body; auch Verwalter können keine fremden Kommentare umschreiben. Erstellungszeit bleibt erhalten. |
 | `DELETE /cards/{id}/comments/{commentId}` | Eigener Kommentar oder Board-Verwalter; zusätzlich Schreib-Scope. |
 | `GET /cards/{id}/activity` | Unveränderlicher Verlauf, neueste zuerst; paginiert. |
 | `GET /cards/{id}/attachments` | Sichtbare Anhänge mit Metadaten und geschütztem `downloadPath`; paginiert. |
 | `GET /cards/{id}/attachments/{attachmentId}` | Binärdownload mit Bearer-Token, `no-store`, `nosniff` und sicherem Dateinamen. |
-| `POST /cards/{id}/attachments` | Multipart-Upload mit genau `file` und `kind`. Die ersten Bytes müssen zum Typ passen (PDF-Kopf, PNG-/JPEG-Signatur), sonst `400`; der gespeicherte Dateiname endet immer auf eine passende Endung. Auf Antragsportal-Karten ergibt `kind=finance_request` `409` (das gesiegelte Antrags-PDF erzeugt Orlina selbst). |
+| `POST /cards/{id}/attachments` | Multipart-Upload mit genau `file` und `kind`, optional `uploadPurpose=receipt` (nur mit `kind=other`; Quittung, auch auf gesperrten Karten). Schreibrecht, Kontostatus und Feldsichtbarkeit werden beim Speichern unter der Kartensperre erneut geprüft. Die ersten Bytes müssen zum Typ passen (PDF-Kopf, PNG-/JPEG-Signatur), sonst `400`; der gespeicherte Dateiname endet immer auf eine passende Endung. Auf Antragsportal-Karten ergibt `kind=finance_request` `409` (das gesiegelte Antrags-PDF erzeugt Orlina selbst). |
 
 **Suche/Filter** gelten für `/cards`, `/boards/{id}/cards` und `/me/cards`:
 `q`, `boardId`, `statusId`, `priorityId`, `accountId`, `assigneeUserId`,
@@ -362,6 +364,8 @@ Offset-Seiten bilden keinen gemeinsamen Snapshot über parallele Änderungen.
 inzwischen ausgeblendeten Zuständigen/Deadlines sind `null`. Datei- und
 Archiv-Ereignisse erhalten allgemeine Texte statt alter Dateinamen oder interner
 Pfade; unbekannte Ereignisdetails werden vorsichtshalber nicht ausgegeben.
+Einplanungsereignisse auf Antragsboards nennen Beträge, Konten und Haushaltstitel,
+aber keine Bezeichnungen von Antragspositionen oder davon-Positionen.
 
 **Dateien:** Maximal 25 MiB je Datei. `kind` ist `finance_request`, `annex_a`,
 `annex_b`, `student_card` oder `other`. PDF ist überall erlaubt; `student_card`
@@ -537,7 +541,8 @@ für externe Clients und werden in keiner OpenAPI- oder MCP-Liste angeboten.
 ### Konten und Korrektureinträge der Einplanung
 
 `GET/PATCH /api/v1/cards/{id}/budget-plan` enthält je Zeile `amountCents`,
-`budgetTitle` und `accountId`. Fehlt `accountId` beim Schreiben, wird das
+`budgetTitle` und `accountId` (beim Schreiben eine Ganzzahl oder weggelassen,
+nicht `null`; höchstens 100 Zeilen). Fehlt `accountId` beim Schreiben, wird das
 Standardkonto des Boards verwendet (bei Altboards ersatzweise das Kartenkonto).
 Ein vorhandenes Konto ist für jede neue/aktualisierte Zeile Pflicht. Kontowechsel
 gegenüber dem bisherigen Stand oder Standardkonto erfordern

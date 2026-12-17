@@ -104,7 +104,11 @@ export async function queryApiCards(
   );
   if (!parsed.success)
     return apiError(400, "Ungültige Suchparameter.", {
-      issues: parsed.error.issues,
+      // Vertrag (ValidationError): nur Pfad und Meldung, keine internen Zod-Details.
+      issues: parsed.error.issues.map((issue) => ({
+        path: issue.path.join("."),
+        message: issue.message,
+      })),
     });
   const p = parsed.data;
   if (options.boardId && p.boardId && p.boardId !== options.boardId)

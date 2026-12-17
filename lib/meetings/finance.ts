@@ -6,7 +6,7 @@ import { and, asc, eq, inArray, isNull, notInArray, sql } from "drizzle-orm";
 import { db } from "@/lib/db";
 import { boards, boardStatuses, cards, meetingAreas, meetingTopics, meetingTopicCards, type User } from "@/lib/db/schema";
 import { canAccessBoard, canManageBoard, getBoardById } from "@/lib/authz";
-import { requireArea, lockAreaSettings, requireTopic, MeetingError } from "./access";
+import { canManageMeeting, requireArea, lockAreaSettings, requireTopic, MeetingError } from "./access";
 import {getVisibleFieldKeys} from "@/lib/board-fields";
 import {sanitizeMultiLine} from "@/lib/text";
 import {financeMotionFields,validFinanceMotion} from "./finance-motion";
@@ -39,10 +39,14 @@ export async function markFinanceTopic(user:User,topicId:number,enabled:boolean,
   if(!meeting||topic.parentId!=null||topic.isFinanceItem)throw new MeetingError("Bitte einen Haupt-TOP dieser Sitzung auswählen.");
   if(enabled&&!["scheduled","treated"].includes(topic.state))throw new MeetingError("Bitte den Haupt-TOP zuerst einplanen.");
   await db.transaction(async tx=>{
-    await touchMeeting(tx,meeting.id,revision);
+    await touchMeeting(tx,meeting.id,revision,true,{user,mode:"write"});
     const rows=await tx.select().from(meetingTopics).where(trashAnd(activeRows.meetingTopics, eq(meetingTopics.meetingId,meeting.id)));
-    if(enabled&&rows.some(t=>t.isFinanceTopic&&!t.transferred&&t.id!==topicId))throw new MeetingError("Diese Sitzung hat bereits einen Finanzanträge-TOP. Bitte dort die Markierung zuerst entfernen.");
-    if(!enabled&&rows.some(t=>t.parentId===topicId&&t.isFinanceItem))throw new MeetingError("Bitte zuerst die eingeplanten Finanzanträge aus diesem TOP entfernen.");
+    // Vertrauliche TOPs bleiben für Personen ohne Verwaltungsrecht unerwähnt (Meldung wie bei fehlendem Zugriff).
+    const manage=canManageMeeting(user,meeting);
+    const otherFinance=rows.filter(t=>t.isFinanceTopic&&!t.transferred&&t.id!==topicId);
+    if(enabled&&otherFinance.length)throw new MeetingError(!manage&&otherFinance.every(t=>t.confidential)?"Kein Zugriff.":"Diese Sitzung hat bereits einen Finanzanträge-TOP. Bitte dort die Markierung zuerst entfernen.");
+    const plannedItems=rows.filter(t=>t.parentId===topicId&&t.isFinanceItem);
+    if(!enabled&&plannedItems.length)throw new MeetingError(!manage&&plannedItems.every(t=>t.confidential)?"Kein Zugriff.":"Bitte zuerst die eingeplanten Finanzanträge aus diesem TOP entfernen.");
     await tx.update(meetingTopics).set({isFinanceTopic:enabled}).where(eq(meetingTopics.id,topicId));
   });
 }
@@ -52,7 +56,8 @@ export async function financeCandidates(user:User,topicId:number) {
   const area=await requireArea(user,meeting.areaId);
   const board=area.financeBoardId==null?null:await getBoardById(area.financeBoardId);
   if(!board||!await canAccessBoard(user,board,"write"))return [];
-  const existing=await db.select({id:meetingTopics.financeCardId}).from(meetingTopics).where(trashAnd(activeRows.meetingTopics, and(eq(meetingTopics.meetingId,meeting.id),eq(meetingTopics.transferred,false))));
+  // Vertraulich eingeplante Karten bleiben für Personen ohne Verwaltungsrecht in der Liste (kein Hinweis auf sie).
+  const existing=await db.select({id:meetingTopics.financeCardId}).from(meetingTopics).where(trashAnd(activeRows.meetingTopics, and(eq(meetingTopics.meetingId,meeting.id),eq(meetingTopics.transferred,false),canManageMeeting(user,meeting)?undefined:eq(meetingTopics.confidential,false))));
   const excluded=existing.flatMap(t=>t.id==null?[]:[t.id]);
   return db.select({id:cards.id,title:cards.title,number:sql<string|null>`case when exists(select 1 from board_card_fields f where f.board_id=${board.id} and f.field_key='number' and f.visible) then ${cards.number} else null end`}).from(cards).where(trashAnd(activeRows.cards, and(eq(cards.boardId,board.id),isNull(cards.archivedAt),area.financeSourceStatusIds.length?inArray(cards.statusId,area.financeSourceStatusIds):undefined,excluded.length?notInArray(cards.id,excluded):undefined))).orderBy(asc(cards.position),asc(cards.id));
 }
@@ -62,7 +67,7 @@ export async function planFinanceCard(user:User,topicId:number,cardId:number,rev
   if(!meeting||!topic.isFinanceTopic||!["scheduled","treated"].includes(topic.state))throw new MeetingError("Bitte einen eingeplanten Finanzanträge-TOP wählen.");
   if(!meeting.startsAt)throw new MeetingError("Bitte zuerst das Sitzungsdatum festlegen.");
   const result=await db.transaction(async tx=>{
-    await touchMeeting(tx,meeting.id,revision);
+    await touchMeeting(tx,meeting.id,revision,true,{user,mode:"write"});
     const [parent]=await tx.select().from(meetingTopics).where(trashAnd(activeRows.meetingTopics, eq(meetingTopics.id,topicId)));
     if(!parent?.isFinanceTopic||parent.parentId!=null||!["scheduled","treated"].includes(parent.state))throw new MeetingError("Der Finanzanträge-TOP wurde geändert. Bitte neu laden.");
     const [area]=await tx.select().from(meetingAreas).where(eq(meetingAreas.id,meeting.areaId)).for("share");
@@ -73,7 +78,7 @@ export async function planFinanceCard(user:User,topicId:number,cardId:number,rev
     const [card]=await tx.select().from(cards).where(trashAnd(activeRows.cards, and(eq(cards.id,cardId),eq(cards.boardId,board.id),isNull(cards.archivedAt)))).for("update");
     if(!card||(area.financeSourceStatusIds.length&&!area.financeSourceStatusIds.includes(card.statusId)))throw new MeetingError("Diese Karte ist nicht aus einer freigegebenen Quellspalte verfügbar.");
     const [existing]=await tx.select().from(meetingTopics).where(trashAnd(activeRows.meetingTopics, and(eq(meetingTopics.meetingId,meeting.id),eq(meetingTopics.financeCardId,card.id),eq(meetingTopics.transferred,false))));
-    if(existing)throw new MeetingError("Diese Karte ist in der Sitzung bereits eingeplant.");
+    if(existing)throw new MeetingError(existing.confidential&&!canManageMeeting(user,meeting)?"Kein Zugriff.":"Diese Karte ist in der Sitzung bereits eingeplant.");
     const [max]=await tx.select({position:sql<number>`coalesce(max(${meetingTopics.position}),-1)+1`}).from(meetingTopics).where(trashAnd(activeRows.meetingTopics, eq(meetingTopics.meetingId,meeting.id)));
     const [created]=await tx.insert(meetingTopics).values({meetingId:meeting.id,parentId:topicId,section:parent.section,confidential:parent.confidential,title:"Finanzantrag",motion:area.financeMotionTemplate,isFinanceItem:true,financeCardId:card.id,state:"scheduled",kind:"decision",createdBy:user.id,position:max.position}).returning({id:meetingTopics.id});
     await tx.insert(meetingTopicCards).values({topicId:created.id,cardId:card.id});

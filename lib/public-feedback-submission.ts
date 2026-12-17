@@ -18,6 +18,7 @@ import {
 } from "@/lib/db/schema";
 import { dbErrorWithoutParams } from "@/lib/db-errors";
 import { getVisibleFieldKeys } from "@/lib/board-fields";
+import { visibleCardNumber } from "@/lib/card-field-projection";
 import { assignCardNumberTx } from "@/lib/numbering";
 import { generateToken, isTokenConflict } from "@/lib/token";
 import {
@@ -59,7 +60,7 @@ export {
 
 const schema = z.object({
   email: z.preprocess(value=>value===undefined||typeof value==="string"&&!value.trim()?"":value,z.union([z.literal(""),emailAddressSchema])),
-  areaId: z.coerce.number().int().positive("Bitte einen Bereich wählen."),
+  areaId: z.coerce.number().int().positive("Bitte einen Bereich wählen.").max(2147483647, "Bitte einen Bereich wählen."),
   // OPTIONAL: Ohne Angabe wird „Anonym" gespeichert (siehe
   // normalizeSubmitterName). Deshalb kein min(1) — nur die Längenobergrenze,
   // die erst NACH der Normalisierung greift.
@@ -134,6 +135,9 @@ export type FeedbackOptions<T> = {
 };
 
 
+
+/** Das Routing hat sich zwischen Vorabprüfung und Anlage geändert (Rollback). */
+class FeedbackRoutingChanged extends Error {}
 
 /**
  * Validiert Felder und Bereich und legt bei Erfolg die Feedback-Karte an.
@@ -256,6 +260,44 @@ export async function submitPublicFeedback<T = never>(
             }
           }
 
+          // Routing unter Sperren erneut prüfen: Ein Admin kann den Bereich zwischen
+          // Vorabprüfung und Anlage deaktivieren, umleiten oder löschen bzw. das Board
+          // sperren (gleiche Reihenfolge wie bei Anträgen: Board, Quelle, Spalte).
+          const [freshBoard] = await tx
+            .select({ inventoryBoardId: boards.inventoryBoardId, closedAt: boards.closedAt })
+            .from(boards)
+            .where(trashAnd(activeRows.boards, eq(boards.id, targetBoardId)))
+            .for("share");
+          const [freshArea] = await tx
+            .select({
+              enabled: feedbackAreas.enabled,
+              targetBoardId: feedbackAreas.targetBoardId,
+              targetStatusId: feedbackAreas.targetStatusId,
+            })
+            .from(feedbackAreas)
+            .where(trashAnd(activeRows.feedbackAreas, eq(feedbackAreas.id, area.id)))
+            .for("share");
+          const [freshStatus] = await tx
+            .select({ id: boardStatuses.id })
+            .from(boardStatuses)
+            .where(
+              trashAnd(activeRows.boardStatuses, and(
+                eq(boardStatuses.id, targetStatusId),
+                eq(boardStatuses.boardId, targetBoardId),
+              )),
+            )
+            .for("share");
+          if (
+            !freshBoard ||
+            freshBoard.inventoryBoardId != null ||
+            freshBoard.closedAt != null ||
+            !freshArea?.enabled ||
+            freshArea.targetBoardId !== targetBoardId ||
+            freshArea.targetStatusId !== targetStatusId ||
+            !freshStatus
+          )
+            throw new FeedbackRoutingChanged();
+
           const [inserted] = await tx
             .insert(cards)
             .values({
@@ -292,11 +334,12 @@ export async function submitPublicFeedback<T = never>(
             detail: opts.activityDetail,
           });
 
-          assignedNumber = await assignCardNumberTx(
+          // Öffentlich (Antwort, Bestätigung) nur bei sichtbarem Kartenfeld „Antragsnummer“.
+          assignedNumber = visibleCardNumber(await assignCardNumberTx(
             tx,
             targetBoardId,
             inserted.id,
-          );
+          ), await getVisibleFieldKeys(targetBoardId, tx));
 
           if(parsed.data.email)await queueConfirmation(tx, "feedback", targetBoardId, parsed.data.email, { receiptScope:{kind:"feedback",id:area.id}, title, applicant: submitterName, areaName: area.name, feedbackText, number: assignedNumber, statusLink: token, receivedAt: inserted.createdAt.toISOString() });
 
@@ -315,7 +358,16 @@ export async function submitPublicFeedback<T = never>(
         throw e;
       }
     }
-  } catch {
+  } catch (e) {
+    if (e instanceof FeedbackRoutingChanged)
+      return {
+        ok: false,
+        reason: "area",
+        message: "Der gewählte Bereich ist nicht verfügbar.",
+        issues: [
+          { field: "areaId", message: "Der gewählte Bereich ist nicht verfügbar." },
+        ],
+      };
     return {
       ok: false,
       reason: "internal",

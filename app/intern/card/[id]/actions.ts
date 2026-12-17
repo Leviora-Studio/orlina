@@ -85,6 +85,9 @@ async function loadCard(cardId: number, write = true) {
   if (!card) notFound();
   const board = await getBoardById(card.boardId);
   if (!board || !(await (write ? canEditBoard(user, board) : canAccessBoard(user, board)))) notFound();
+  // Leih-Systemboards: Tracking-Karten werden ausschließlich über das Inventar verwaltet
+  // (die Kartenansicht leitet dorthin weiter); nur Spaltenwechsel bleiben erlaubt.
+  if (write && board.inventoryBoardId != null) notFound();
   if (write && card.lockedAt) throw new Error("Diese Karte ist dauerhaft gesperrt.");
   return { user, board, card };
 }
@@ -443,7 +446,8 @@ export async function setCardStatusAction(
         ...(fresh.lockedAt ? {} : { resubmittedAt: null }),
         // Eine archivierte Karte wird durch den Statuswechsel wieder aktiv
         // (sonst „Phantom"-Karte mit neuem Status, die ausgeblendet bleibt).
-        ...(fresh.lockedAt ? {} : { archivedAt: null }),
+        // Leihkarten bleiben, wie sie sind: deren Archiv steuert das Inventar.
+        ...(fresh.lockedAt || board.inventoryBoardId != null ? {} : { archivedAt: null }),
         doneSince: doneSinceForStatus(
           effectiveDoneStatusId(board),
           statusId,
@@ -654,7 +658,7 @@ export async function deleteCommentAction(
   const { user, board, card } = await loadCard(cardId);
   // Manipulierte RPC-Argumente dürfen keinen pg-Fehler/500 auslösen
   // (gleiches Muster wie deleteAttachmentAction).
-  if (!Number.isInteger(commentId)) return;
+  if (!isDbId(commentId)) return;
   const [c] = await db
     .select()
     .from(cardComments)

@@ -61,38 +61,51 @@ export async function createLoanBoardForInventory(
   inventoryBoard: InventoryBoard,
   name: string,
 ): Promise<number> {
-  // Grundgerüst (Kartenfelder/Archiv/Nummerierung) wie ein normales Board.
-  const boardId = await createBoardFromTemplate(
-    inventoryBoard.ownerId,
-    name,
-    `Leihvorgänge – ${inventoryBoard.name}`,
-    null,
-  );
-  for (let i = 0; i < LOAN_BOARD_COLUMNS.length; i++) {
-    await db
-      .insert(boardStatuses)
-      .values({ boardId, name: LOAN_BOARD_COLUMNS[i], position: i });
-  }
-  const cols = await db
-    .select({ id: boardStatuses.id, name: boardStatuses.name })
-    .from(boardStatuses)
-    .where(trashAnd(activeRows.boardStatuses, eq(boardStatuses.boardId, boardId)));
-  const activeCol = cols.find((c) => c.name === LOAN_ACTIVE_COLUMN);
-  const returnedCol = cols.find((c) => c.name === LOAN_RETURNED_COLUMN);
+  // Eine Transaktion unter Sperre der Inventarzeile: Gleichzeitiges Aktivieren legte sonst
+  // zwei System-Boards an, von denen eines verwaist (und nicht einzeln löschbar) bliebe.
+  return db.transaction(async (tx) => {
+    const [inventory] = await tx
+      .select({ id: inventoryBoards.id, ownerId: inventoryBoards.ownerId, name: inventoryBoards.name, loanBoardId: inventoryBoards.loanBoardId })
+      .from(inventoryBoards)
+      .where(trashAnd(activeRows.inventoryBoards, eq(inventoryBoards.id, inventoryBoard.id)))
+      .for("update");
+    if (!inventory) throw new BoardCreationError("Das Inventar ist nicht verfügbar.");
+    if (inventory.loanBoardId != null) throw new BoardCreationError("Aufgabentracking ist bereits aktiv.");
+    // Grundgerüst (Kartenfelder/Archiv/Nummerierung) wie ein normales Board.
+    const boardId = await createBoardFromTemplate(
+      inventory.ownerId,
+      name,
+      `Leihvorgänge – ${inventory.name}`,
+      null,
+      undefined,
+      tx,
+    );
+    for (let i = 0; i < LOAN_BOARD_COLUMNS.length; i++) {
+      await tx
+        .insert(boardStatuses)
+        .values({ boardId, name: LOAN_BOARD_COLUMNS[i], position: i });
+    }
+    const cols = await tx
+      .select({ id: boardStatuses.id, name: boardStatuses.name })
+      .from(boardStatuses)
+      .where(trashAnd(activeRows.boardStatuses, eq(boardStatuses.boardId, boardId)));
+    const activeCol = cols.find((c) => c.name === LOAN_ACTIVE_COLUMN);
+    const returnedCol = cols.find((c) => c.name === LOAN_RETURNED_COLUMN);
 
-  await db
-    .update(boards)
-    .set({ inventoryBoardId: inventoryBoard.id })
-    .where(eq(boards.id, boardId));
-  await db
-    .update(inventoryBoards)
-    .set({
-      loanBoardId: boardId,
-      loanActiveStatusId: activeCol?.id ?? null,
-      loanReturnedStatusId: returnedCol?.id ?? null,
-    })
-    .where(eq(inventoryBoards.id, inventoryBoard.id));
-  return boardId;
+    await tx
+      .update(boards)
+      .set({ inventoryBoardId: inventory.id })
+      .where(eq(boards.id, boardId));
+    await tx
+      .update(inventoryBoards)
+      .set({
+        loanBoardId: boardId,
+        loanActiveStatusId: activeCol?.id ?? null,
+        loanReturnedStatusId: returnedCol?.id ?? null,
+      })
+      .where(eq(inventoryBoards.id, inventory.id));
+    return boardId;
+  });
 }
 
 /** Fachliche, für Nutzer bestimmte Ablehnung beim Anlegen eines Boards. */
@@ -110,22 +123,24 @@ export async function createBoardFromTemplate(
   description: string | null,
   templateId: number | null,
   application?: { attachmentFields: string[]; fiscalYearId?: number | null; roles?: TemplateRoleAssignment },
+  /** Optional: in einer bestehenden Transaktion anlegen (als Savepoint). */
+  executor: Pick<typeof db, "select" | "transaction"> = db,
 ): Promise<number> {
   if (application) {
-    const [creator] = await db.select().from(users).where(eq(users.id, ownerId));
+    const [creator] = await executor.select().from(users).where(eq(users.id, ownerId));
     if (!creator?.isActive || creator.role !== "admin") throw new BoardCreationError("Nur Administrationskonten dürfen Antragsboards erstellen.");
     const allowed = ["finance_request","annex_a","annex_b","student_card","receipts"];
     if (application.attachmentFields.some(key=>!allowed.includes(key)) || new Set(application.attachmentFields).size!==application.attachmentFields.length) throw new BoardCreationError("Ungültige Anhangstypen.");
   }
   const templateStatuses = templateId
-    ? await db
+    ? await executor
         .select()
         .from(boardTemplateStatuses)
         .where(trashAnd(activeRows.boardTemplateStatuses, eq(boardTemplateStatuses.templateId, templateId)))
         .orderBy(asc(boardTemplateStatuses.position))
     : [];
 
-  return db.transaction(async (tx) => {
+  return executor.transaction(async (tx) => {
     // Haushaltsjahr (Migration 0119): nur offene, nicht archivierte Jahre.
     if (application?.fiscalYearId != null) {
       const [year] = await tx.select().from(fiscalYears).where(eq(fiscalYears.id, application.fiscalYearId)).for("share");

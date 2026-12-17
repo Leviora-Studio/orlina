@@ -60,7 +60,7 @@ test("öffentliche Leih-Anfrage bereinigt NUL/Steuerzeichen statt 500", async (t
     .returning();
   const [inv] = await db
     .insert(inventoryBoards)
-    .values({ name: `LoanSan ${suffix}`, ownerId: user.id })
+    .values({ name: `LoanSan ${suffix}`, ownerId: user.id, isPublic: true })
     .returning();
   const [item] = await db
     .insert(inventoryItems)

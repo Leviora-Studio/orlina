@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Leviora Studio
 import nodemailer from "nodemailer";
+import { isIP } from "node:net";
 import { and, asc, eq, lte } from "drizzle-orm";
 import { db } from "@/lib/db";
 import { emailConfirmationSettings, emailOutbox, smtpSettings } from "@/lib/db/schema";
@@ -10,15 +11,32 @@ import { publicBaseUrl } from "@/lib/public-api";
 import { buildConfirmationPdf, buildFeedbackConfirmationPdf } from "@/lib/pdf";
 import { env } from "@/lib/env";
 import { PDF_COLORS } from "@/lib/pdf-render/document";
+import { normalizeHost, resolveSmtpTarget } from "@/lib/url-guard";
 
 import { receiptCopy } from "@/lib/receipt-copy";
 import { getReceiptBranding } from "@/lib/receipt-branding";
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
-export function mailTransport(config: typeof smtpSettings.$inferSelect) {
-  return nodemailer.createTransport({ host: config.host, port: config.port, secure: config.security === "tls", requireTLS: config.security === "starttls", ignoreTLS: config.security === "none",
+type SmtpConfig = typeof smtpSettings.$inferSelect;
+const smtpSecurity = (config: SmtpConfig) => (config.security === "tls" || config.security === "starttls" ? config.security : "none");
+/**
+ * Transport an genau die vorher geprüfte Adresse. SNI und Zertifikatsprüfung verwenden
+ * weiter den konfigurierten Hostnamen (`servername`).
+ */
+function mailTransport(config: SmtpConfig, address: string) {
+  return nodemailer.createTransport({ host: address, servername: isIP(normalizeHost(config.host)) ? undefined : config.host, port: config.port, secure: config.security === "tls", requireTLS: config.security === "starttls", ignoreTLS: config.security === "none",
     auth: config.username ? { user: config.username, pass: config.passwordEnc ? decryptSecret(config.passwordEnc) : "" } : undefined,
     connectionTimeout: 10000, greetingTimeout: 10000, socketTimeout: 30000, disableFileAccess: true, disableUrlAccess: true, logger: false, debug: false,
   });
+}
+
+/**
+ * Löst das SMTP-Ziel unmittelbar vor jeder Verbindung auf, prüft es (Link-Local/Metadata
+ * nie, unverschlüsselt nur intern) und bindet den Transport an die geprüfte IP.
+ */
+export async function checkedMailTransport(config: SmtpConfig): Promise<{ transport: ReturnType<typeof mailTransport> } | { error: string }> {
+  const target = await resolveSmtpTarget(config.host, smtpSecurity(config));
+  if ("error" in target) return target;
+  return { transport: mailTransport(config, target.address) };
 }
 
 /** Queue in the submission transaction; replay/rollback cannot create another mail. */
@@ -56,7 +74,13 @@ export async function processEmailQueue(limit = 10): Promise<number> {
   if (!config?.enabled) return 0;
   await db.update(emailOutbox).set({ state: "pending", lockedAt: null }).where(and(eq(emailOutbox.state, "sending"), lte(emailOutbox.lockedAt, new Date(Date.now() - 10 * 60_000))));
   let sent = 0;
-  const transport = mailTransport(config);
+  const checked = await checkedMailTransport(config);
+  if ("error" in checked) {
+    // Aufträge bleiben unverändert in der Warteschlange; der nächste Lauf prüft erneut.
+    console.error("[email] SMTP-Ziel abgelehnt:", checked.error);
+    return 0;
+  }
+  const transport = checked.transport;
   try {
     for (let i = 0; i < Math.min(limit, 50); i++) {
       const job = await db.transaction(async tx => {

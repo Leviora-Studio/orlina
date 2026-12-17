@@ -22,7 +22,7 @@ import { resolveDavonLabels } from "./application-portal/item-plan-db";
 /** `explicitItems`: Die Weboberfläche sendet Positionsbezüge vollständig; REST/MCP kennen sie nicht und erben sie (siehe normalizeItemAllocations). */
 export type BudgetPlanWriteOptions = { confirmAccountChange?:boolean; correction?: {reason:string;confirmation:string}; explicitItems?: boolean };
 /** REST/MCP only (not client-settable): rows cannot express davon positions, which are inherited from the stored plan. */
-export type BudgetPlanWriteContext = { fromApi?: boolean };
+export type BudgetPlanWriteContext = { fromApi?: boolean; expectedBoardId?: number };
 
 /**
  * Accounts outside the board's selection stay permitted only as often as they already occur in
@@ -45,7 +45,8 @@ export async function writeBudgetPlan(user: User, cardId: number, revision: numb
   if (!Number.isSafeInteger(cardId) || cardId < 1 || cardId > 2147483647 || !Number.isSafeInteger(revision) || revision < 0) throw new BudgetPlanError("Ungültige Einplanung.");
   return db.transaction(async tx => {
     const [source] = await tx.select({ board: boards }).from(cards).innerJoin(boards, trashAnd(activeRows.boards, eq(boards.id, cards.boardId))).where(trashAnd(activeRows.cards, eq(cards.id, cardId)));
-    if (!source) throw new BudgetPlanError("Karte nicht verfügbar.");
+    // REST/MCP: boardbeschränkte Freigaben gelten nur für das geprüfte Board.
+    if (!source || context.expectedBoardId != null && source.board.id !== context.expectedBoardId) throw new BudgetPlanError("Karte nicht verfügbar.");
     const [board] = await tx.select().from(boards).where(trashAnd(activeRows.boards, eq(boards.id, source.board.id))).for("share");
     if (!board?.isApplicationBoard || board.inventoryBoardId != null || !await canEditBoard(user, board)) throw new BudgetPlanError("Zum Einplanen ist Schreibzugriff auf ein aktives Antragsboard erforderlich.");
     const [card] = await tx.select().from(cards).where(trashAnd(activeRows.cards, eq(cards.id,cardId))).for("update");

@@ -18,6 +18,7 @@ import { maskHiddenFinanceCardFields } from "@/lib/card-field-projection";
 import { cashbookPermission } from "@/lib/cashbook/access";
 import { effectiveCashbookEntries } from "@/lib/cashbook/projection";
 import { accountCashbooks, cardPlanYears } from "@/lib/finance-accounts";
+import { isAccountYearArchived, isFiscalYearArchived } from "@/lib/archive-access";
 import type { AntragRow } from "@/lib/finance-data";
 
 export type AccountFinanceProjection = {
@@ -44,6 +45,9 @@ export async function accountFinanceProjection(fb: FinanceBoard): Promise<Accoun
 
   // Payments: every readable cashbook of the account; totals only from this year's book.
   const books = await accountCashbooks(accountId);
+  // Archivgrenze: Eine offene Übersicht zeigt keine Kartenangaben archivierter Antragsboards, auch wenn
+  // ihr Eigentümer (System, Admin) das Archiv lesen darf. Bezahlte Beträge früherer Jahre zählen weiter.
+  const financeArchived = await isAccountYearArchived(accountId, year);
   const readable = [];
   for (const book of books) if (owner && ["manage", "read", "write"].includes(await cashbookPermission(owner, book) ?? "")) readable.push(book);
   const yearBook = books.find(book => book.year === year) ?? null;
@@ -77,7 +81,7 @@ export async function accountFinanceProjection(fb: FinanceBoard): Promise<Accoun
   const positions = cardIds.length ? await db.select().from(cardBudgetPositions).where(and(activeRows.cardBudgetPositions, inArray(cardBudgetPositions.cardId, cardIds))) : [];
   const boardRows = cardList.length ? await db.select().from(boards).where(and(activeRows.boards, inArray(boards.id, [...new Set(cardList.map(card => card.boardId))]))) : [];
   const readableBoards = new Set<number>();
-  for (const board of boardRows) if (owner && await canAccessBoard(owner, board)) readableBoards.add(board.id);
+  for (const board of boardRows) if (owner && (financeArchived || !await isFiscalYearArchived(board.fiscalYearId)) && await canAccessBoard(owner, board)) readableBoards.add(board.id);
   const years = await cardPlanYears(cardIds);
 
   const cardRows: AntragRow[] = [];

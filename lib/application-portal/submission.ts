@@ -14,6 +14,8 @@ import {
 } from "@/lib/db/schema";
 import { absPath, deleteStoredFile, saveAntragBuffer, slotFileName } from "@/lib/attachments";
 import { assignCardNumberTx } from "@/lib/numbering";
+import { getVisibleFieldKeys } from "@/lib/board-fields";
+import { visibleCardNumber } from "@/lib/card-field-projection";
 import { generateToken, isTokenConflict } from "@/lib/token";
 import { queueConfirmation } from "@/lib/email";
 import { activeRows } from "@/lib/trash-visibility";
@@ -150,7 +152,8 @@ async function carryOverItemPlanTx(tx: Tx, cardId: number, oldItems: Application
 async function lockedRoutingTx(tx: Tx, location: PortalLocation): Promise<{ board: Board; statusId: number }> {
   const [route] = await tx.select({ boardId: locations.targetBoardId, statusId: locations.targetStatusId }).from(locations).where(and(activeRows.locations, eq(locations.id, location.id))).for("share");
   const [board] = route?.boardId ? await tx.select().from(boards).where(and(activeRows.boards, eq(boards.id, route.boardId))).for("share") : [];
-  const current = (await listPortalLocations()).find((row) => row.id === location.id);
+  // Dieselbe Verbindung wie die Sperren: keine zweite Pool-Verbindung, solange Sperren gehalten werden.
+  const current = (await listPortalLocations(tx)).find((row) => row.id === location.id);
   if (!route?.statusId || !board || !current || current.boardId !== board.id) throw new SubmissionError("Der gewählte Standort nimmt gerade keine Anträge an. Bitte wähle einen anderen Standort.");
   return { board, statusId: route.statusId };
 }
@@ -164,7 +167,8 @@ async function createCardTx(tx: Tx, cardId: number, token: string, data: DraftDa
     submitterEmail: data.applicant.email.trim(), requestedAmount: totals(data).total, eventDate: data.event.date, token, position: (position?.value ?? -1) + 1,
   });
   await tx.insert(cardActivity).values({ cardId, userId: null, type: "created", detail });
-  const number = await assignCardNumberTx(tx, routing.board.id, cardId);
+  // Öffentlich (Bestätigung, Antwort) nur bei sichtbarem Kartenfeld „Antragsnummer“.
+  const number = visibleCardNumber(await assignCardNumberTx(tx, routing.board.id, cardId), await getVisibleFieldKeys(routing.board.id, tx));
   if (prepared.studentCard) {
     const [file] = await tx.insert(attachments).values({ cardId, kind: "student_card", filename: slotFileName("student_card", prepared.studentCard.filename, number, prepared.studentCard.mime), path: prepared.studentCard.relPath, mime: prepared.studentCard.mime, size: prepared.studentCard.size }).returning();
     await logFileEvent(tx, { ...cardFileFields(file), action: "upload", actor: PUBLIC_ACTOR, boardId: routing.board.id, sha256: prepared.studentCard.sha256, details: { source: "portal", originalFilename: prepared.studentCard.filename } });
@@ -271,6 +275,11 @@ async function submitAmendment(draft: ApplicationDraft, data: DraftData, locatio
       const gate = await amendmentGateTx(tx, card, board);
       if (!gate.allowed) throw new SubmissionError(gate.reason);
       if (location.boardId !== card.boardId) throw new SubmissionError("Eine neue Fassung bleibt beim bisherigen Gremium. Bitte wähle einen Standort dieses Gremiums.");
+      // Ausweis unter der Kartensperre erneut lesen: Ein interner Ersatz zwischen Vorprüfung und
+      // Sperre führte sonst zu einem zweiten Ausweis-Slot bzw. einer veralteten Entscheidung.
+      const lockedCards = await tx.select({ id: attachments.id }).from(attachments).where(and(eq(attachments.cardId, cardId), eq(attachments.kind, "student_card")));
+      if (lockedCards.length !== (existingCard ? 1 : 0) || (existingCard && lockedCards[0].id !== existingCard.id))
+        throw new SubmissionError("Der Antrag wurde gerade geändert. Bitte die Änderung erneut einreichen.");
       const current = await currentVersion(cardId, tx);
       if (!current) throw new SubmissionError("Für diesen Antrag gibt es keine Fassung aus dem Antragsportal.");
       const now = new Date();

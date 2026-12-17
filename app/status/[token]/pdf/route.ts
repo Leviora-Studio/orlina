@@ -52,11 +52,12 @@ export async function GET(
 
   const card = antrag;
   // Ausgeblendete Antragsnummer bleibt auch in der öffentlichen Bestätigung verborgen.
-  const showNumber = (await getVisibleFieldKeys(card.boardId)).has("number");
+  const visible = await getVisibleFieldKeys(card.boardId);
+  const showNumber = visible.has("number");
   return publicPdfResponse(async () => {
   const pdf = await buildConfirmationPdf({
     title: card.title,
-    applicant: card.applicant,
+    applicant: visible.has("applicant") ? card.applicant : "—",
     eingang: card.createdAt,
     branding: await getReceiptBranding(card.locationId==null?undefined:{kind:"location",id:card.locationId}),
     statusLink: `${publicBaseUrl()}/status/${token}`,

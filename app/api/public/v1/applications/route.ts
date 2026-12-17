@@ -7,6 +7,8 @@ import { NextResponse } from "next/server";
 import { eq } from "drizzle-orm";
 import { db } from "@/lib/db";
 import { cards } from "@/lib/db/schema";
+import { getVisibleFieldKeys } from "@/lib/board-fields";
+import { visibleCardNumber } from "@/lib/card-field-projection";
 import { MAX_UPLOAD_BYTES } from "@/lib/constants";
 import {
   enforceRateLimits,
@@ -197,7 +199,7 @@ export const POST = withPublicApi500(async function POST(req: Request) {
     // Replay: nichts wurde erneut geschrieben — keine Karte, keine Datei,
     // keine Aktivität, keine Antragsnummer. Dieselbe Antwort wie beim Original.
     const [card] = await db
-      .select({ token: cards.token, number: cards.number })
+      .select({ token: cards.token, number: cards.number, boardId: cards.boardId })
       .from(cards)
       .where(trashAnd(activeRows.cards, eq(cards.id, result.value.cardId)))
       .limit(1);
@@ -210,7 +212,7 @@ export const POST = withPublicApi500(async function POST(req: Request) {
       );
     }
     return NextResponse.json(
-      { ...publicApplicationLinks(card.token), number: card.number },
+      { ...publicApplicationLinks(card.token), number: visibleCardNumber(card.number, await getVisibleFieldKeys(card.boardId)) },
       {
         status: 200,
         headers: {

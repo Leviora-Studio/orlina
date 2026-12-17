@@ -115,7 +115,7 @@ const budgetPlan = {
     correction: { type:"object", additionalProperties:false, required:["reason","confirmation"], properties:{reason:{type:"string",minLength:1,maxLength:4000},confirmation:{type:"string",const:"BESTÄTIGEN"}} },
     allocations: { type: "array", maxItems: 100, items: {
       type: "object", additionalProperties: false, required: ["amountCents", "budgetTitle"],
-      properties: { accountId: { type:["integer","null"], minimum:1, maximum:2147483647 }, amountCents: { type: "integer", minimum: 0, maximum: MAX_AMOUNT_CENTS }, budgetTitle: { type: "string", minLength: 1, maxLength: 200 } },
+      properties: { accountId: { type:"integer", minimum:1, maximum:2147483647, description:"Optional; fehlt es, gilt das gespeicherte Konto der Zeile bzw. das Standardkonto des Boards." }, amountCents: { type: "integer", minimum: 0, maximum: MAX_AMOUNT_CENTS }, budgetTitle: { type: "string", minLength: 1, maxLength: 200 } },
     } },
   },
 };
@@ -133,6 +133,10 @@ const budgetPlanRead = {
 const payloadTooLarge = json(
   { $ref: "#/components/schemas/ErrorResponse" },
   "Request-Body größer als 1 MB (beim Lesen geprüft, auch ohne Content-Length).",
+);
+const commentTooLarge = json(
+  { $ref: "#/components/schemas/ErrorResponse" },
+  "Request-Body größer als 40 KB (beim Lesen geprüft, auch ohne Content-Length).",
 );
 const commentWrite = {
   type: "object",
@@ -346,7 +350,7 @@ export const extraPaths = {
       summary: "Kommentar hinzufügen",
       parameters: [pathId()],
       requestBody: body(commentWrite),
-      responses: responses(envelope("comment", ref("Comment")), true),
+      responses: { ...responses(envelope("comment", ref("Comment")), true), 413: commentTooLarge },
     },
   },
   "/api/v1/cards/{id}/comments/{commentId}": {
@@ -358,7 +362,7 @@ export const extraPaths = {
         "Author only, even for administrators. Requires write scope. Does not change the original creation time.",
       parameters: [pathId(), pathId("commentId")],
       requestBody: body(commentWrite),
-      responses: responses(envelope("comment", ref("Comment"))),
+      responses: { ...responses(envelope("comment", ref("Comment"))), 413: commentTooLarge },
     },
     delete: {
       tags: ["Kommentare"],
@@ -457,7 +461,7 @@ export const extraPaths = {
       tags: ["Anhänge"], operationId: "readCardAttachmentText", summary: "PDF-Text einschließlich Formularwerten lesen",
       description: "Reads stored PDF bytes locally without modifying the file. No OCR. Default 10, maximum 20 pages; follow nextPage. At most 200,000 extracted characters and 500 fields per page; truncation is explicit. Password-protected, pure XFA or unreadable PDFs return 422. Processing is limited to 15 seconds, two concurrent extractions per process, one concurrent extraction per user and 30 requests per user per minute; busy slots return 429 before the file is read.",
       parameters: [pathId(), pathId("attachmentId"), query("startPage", { type: "integer", minimum: 1, maximum: 1000000, default: 1 }), query("pageLimit", { type: "integer", minimum: 1, maximum: 20, default: 10 })],
-      responses: { ...responses(ref("AttachmentText")), 413: error, 415: error, 422: error, 429: error },
+      responses: { ...responses(ref("AttachmentText")), 413: error, 415: error, 422: error },
     },
   },
 } as const;

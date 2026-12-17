@@ -22,3 +22,16 @@ export const REPORT_RATE_LIMIT_MESSAGE = "Zu viele Exporte in kurzer Zeit. Bitte
  */
 export const downloadZipSlots = createSlotLimiter({ global: 2, perKey: 1 });
 export const ZIP_BUSY_MESSAGE = "Gerade werden zu viele ZIP-Dateien erstellt. Bitte kurz warten und erneut versuchen.";
+
+/**
+ * PDF-Reports mit angehängten Unterlagen (Kassenbuch-Report, Antragsexporte) laden bis zu
+ * 300 MB Dateien in den Speicher, bevor Chromium rendert: höchstens zwei gleichzeitig, je
+ * Person einer. Der Platz wird vor dem Lesen der Dateien reserviert; sonst sofort 503.
+ */
+export const reportPdfSlots = createSlotLimiter({ global: 2, perKey: 1 });
+export const REPORT_BUSY_MESSAGE = "Gerade werden zu viele Berichte erstellt. Bitte kurz warten und erneut versuchen.";
+export async function withReportSlot(userId: number, headers: Record<string, string>, build: () => Promise<Response>): Promise<Response> {
+  const release = reportPdfSlots.tryAcquire(`user:${userId}`);
+  if (!release) return Response.json({ error: REPORT_BUSY_MESSAGE }, { status: 503, headers: { ...headers, "Retry-After": "30" } });
+  try { return await build(); } finally { release(); }
+}

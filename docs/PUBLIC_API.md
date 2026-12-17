@@ -161,7 +161,8 @@ curl -X POST "https://orlina.example/api/public/v1/applications" \
 }
 ```
 
-`number` ist `null`, wenn die Nummerierung des Ziel-Boards deaktiviert ist.
+`number` ist `null`, wenn die Nummerierung des Ziel-Boards deaktiviert oder das
+Kartenfeld „Antragsnummer“ ausgeblendet ist (gilt auch für Idempotenz-Replays).
 
 Die Antwort enthält **bewusst nicht**: interne Karten-ID, `/intern/card/{id}`,
 Ziel-Board, Zielspalte, Dateipfade oder Nextcloud-Informationen. `statusUrl` und
@@ -270,7 +271,8 @@ curl -X POST "https://orlina.example/api/public/v1/feedback" \
 }
 ```
 
-`number` ist `null`, wenn die Board-Nummerierung deaktiviert ist. Die Antwort
+`number` ist `null`, wenn die Board-Nummerierung deaktiviert oder das Kartenfeld
+„Antragsnummer“ ausgeblendet ist. Die Antwort
 enthält bewusst **nichts Internes**: keine Karten-ID, kein Board, keine Spalte,
 keine Notizen.
 
@@ -372,6 +374,8 @@ Nur `application/json`, Body maximal 8 KiB, nur das Feld `statusUrl`.
   ],
   "availableActions": {
     "canUploadDocuments": true,
+    "canResubmit": false,
+    "canReceipt": true,
     "submitMode": "receipt"
   }
 }
@@ -644,7 +648,7 @@ Finanzanträge-Modul aktiv, ist die Standortliste der API deshalb leer.
 im Schema, werden aber nicht mehr geliefert; beim Standort-Modul gilt unverändert:
 alle vier Slots sind verfügbar, Finanzantrag und Studierendenausweis sind Pflicht.
 
-Für Portal-Anträge liefert `GET /status/{token}` den bisherigen Vertrag ohne neue
+Für Portal-Anträge liefert `POST /api/public/v1/status` den bisherigen Vertrag ohne neue
 Felder: keine Positionen, keine Bankdaten, keine Fassungen und keinen Bescheid.
 Zurückgezogene Anträge melden `canUploadDocuments`, `canResubmit` und `canReceipt`
 als `false`.

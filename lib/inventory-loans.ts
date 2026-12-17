@@ -28,6 +28,7 @@ import {
   cardActivity,
   cards,
   inventoryAttachments,
+  inventoryBoardFields,
   inventoryBoards,
   inventoryDefects,
   inventoryItems,
@@ -343,11 +344,12 @@ export async function addLoanItem(
       sql`SELECT pg_advisory_xact_lock(${LOAN_ITEMS_LOCK_NS}, ${loanId})`,
     );
     const [loan] = await tx
-      .select({ itemId: inventoryLoans.itemId })
+      .select({ itemId: inventoryLoans.itemId, status: inventoryLoans.status })
       .from(inventoryLoans)
       .where(trashAnd(activeRows.inventoryLoans, eq(inventoryLoans.id, loanId)))
       .limit(1);
-    if (!loan) return;
+    // Abgeschlossene Vorgänge (zurückgegeben, abgelehnt, zurückgezogen) bleiben unverändert.
+    if (!loan || !MUTABLE_LOAN_STATUSES.includes(loan.status)) return;
     const [lead] = await tx
       .select({
         boardId: inventoryItems.boardId,
@@ -374,6 +376,14 @@ export async function addLoanItem(
     ) {
       return;
     }
+    // Ohne sichtbares Feld „Gruppe“ keine Gruppenzuordnung (die Mitgliedschaft bliebe sonst
+    // über die Auswahl erkennbar).
+    const [groupField] = await tx
+      .select({ visible: inventoryBoardFields.visible })
+      .from(inventoryBoardFields)
+      .where(and(eq(inventoryBoardFields.boardId, lead.boardId), eq(inventoryBoardFields.fieldKey, "group")))
+      .limit(1);
+    if (!groupField?.visible) return;
     // Keine Überbuchung: nur zuordnen, wenn noch eine Einheit frei ist.
     const free = await getFreeQuantities([itemId], {
       excludeLoanId: loanId,
@@ -414,6 +424,13 @@ export async function removeLoanItem(
     await tx.execute(
       sql`SELECT pg_advisory_xact_lock(${LOAN_ITEMS_LOCK_NS}, ${loanId})`,
     );
+    const [current] = await tx
+      .select({ status: inventoryLoans.status })
+      .from(inventoryLoans)
+      .where(trashAnd(activeRows.inventoryLoans, eq(inventoryLoans.id, loanId)))
+      .limit(1);
+    // Abgeschlossene Vorgänge (zurückgegeben, abgelehnt, zurückgezogen) bleiben unverändert.
+    if (!current || !MUTABLE_LOAN_STATUSES.includes(current.status)) return;
     const rows = await tx
       .select({
         id: inventoryLoanItems.itemId,
@@ -728,6 +745,13 @@ export async function createLoanRequest(
               sql`SELECT pg_advisory_xact_lock(${LOAN_REQUEST_LOCK_NS}, ${lockItemId})`,
             );
           }
+          // Inventar weiterhin öffentlich und nicht im Papierkorb: unter Zeilensperre, damit ein
+          // gleichzeitiges Verbergen oder Löschen keine Anfrage mehr durchlässt.
+          const boardIds = [...new Set((await tx.select({ boardId: inventoryItems.boardId }).from(inventoryItems)
+            .where(trashAnd(activeRows.inventoryItems, inArray(inventoryItems.id, units.map((u) => u.itemId))))).map((row) => row.boardId))];
+          const publicBoards = boardIds.length ? await tx.select({ id: inventoryBoards.id }).from(inventoryBoards)
+            .where(trashAnd(activeRows.inventoryBoards, and(inArray(inventoryBoards.id, boardIds), eq(inventoryBoards.isPublic, true)))).for("share") : [];
+          if (!boardIds.length || publicBoards.length !== boardIds.length) throw new LoanCapacityError();
           // Verfügbarkeit INNERHALB der Sperren erneut prüfen — die Werte aus der
           // Server-Action können zwischenzeitlich veraltet sein.
           const free = await getFreeQuantities(
@@ -799,6 +823,8 @@ export const PENDING_LOAN_STATUSES = [
   "contract_provided",
   "contract_signed",
 ] as const;
+/** Zustände, in denen die Stückzuordnung eines Vorgangs noch geändert werden darf. */
+const MUTABLE_LOAN_STATUSES: readonly string[] = [...PENDING_LOAN_STATUSES, "active"];
 
 // Namespace für den Transaktions-Advisory-Lock, der Sync-Aufrufe je Karte
 // serialisiert (pg_advisory_xact_lock(ns, cardId)); "LS" = Loan Sync.
@@ -958,14 +984,22 @@ export async function getLoanCardProgress(
  * Der Vorgang selbst darf zu diesem Zeitpunkt noch nicht als verliehen zählen.
  */
 async function lockAndCheckLoanCapacity(tx: Tx, loanId: number): Promise<boolean> {
-  const units = await tx
+  const readUnits = () => tx
     .select({ itemId: inventoryLoanItems.itemId, quantity: inventoryLoanItems.quantity })
     .from(inventoryLoanItems)
     .where(eq(inventoryLoanItems.loanId, loanId));
-  if (!units.length) return false;
-  for (const lockItemId of loanRequestLockIds(units)) {
+  const preview = await readUnits();
+  if (!preview.length) return false;
+  const locked = loanRequestLockIds(preview);
+  for (const lockItemId of locked) {
     await tx.execute(sql`SELECT pg_advisory_xact_lock(${LOAN_REQUEST_LOCK_NS}, ${lockItemId})`);
   }
+  // Danach die Vorgangs-Sperre (verbindliche Reihenfolge: Stücke, dann Vorgang) und die Stücke
+  // frisch lesen: Ein paralleles `addLoanItem` hätte sonst ein ungesperrtes Stück ergänzen können,
+  // das eine dritte Anfrage gleichzeitig vergibt. Kam ein Stück hinzu, wird abgelehnt (neu versuchen).
+  await tx.execute(sql`SELECT pg_advisory_xact_lock(${LOAN_ITEMS_LOCK_NS}, ${loanId})`);
+  const units = await readUnits();
+  if (!units.length || loanRequestLockIds(units).some((id) => !locked.includes(id))) return false;
   const free = await getFreeQuantities(units.map((u) => u.itemId), { tx });
   return units.every((u) => u.quantity <= (free.get(u.itemId) ?? 0));
 }
@@ -1039,17 +1073,41 @@ export async function rejectLoan(loanId: number): Promise<void> {
     );
 }
 
-/** Anfrage vom Einreicher zurückziehen (öffentlich). */
-export async function withdrawLoan(loanId: number): Promise<void> {
-  await db
-    .update(inventoryLoans)
-    .set({ status: "withdrawn" })
-    .where(
-      and(
-        eq(inventoryLoans.id, loanId),
-        inArray(inventoryLoans.status, [...PENDING_LOAN_STATUSES]),
-      ),
-    );
+/**
+ * Anfrage vom Einreicher zurückziehen (öffentlich). Serialisiert mit Kartenbewegungen und
+ * `syncLoanFromCard` (Kartensperre, Sync-Sperre): Steht die Tracking-Karte bereits in der
+ * Ausleih- oder Rückgabespalte, ist die Ausleihe angenommen und der Rückzug unwirksam —
+ * sonst würde der Bestand freigegeben, während die Karte „in Ausleihe“ steht.
+ */
+export async function withdrawLoan(loanId: number): Promise<boolean> {
+  return db.transaction(async (tx) => {
+    const [pre] = await tx.select({ cardId: inventoryLoans.cardId }).from(inventoryLoans)
+      .where(trashAnd(activeRows.inventoryLoans, eq(inventoryLoans.id, loanId)));
+    if (!pre) return false;
+    if (pre.cardId != null) {
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(${LOAN_SYNC_LOCK_NS}, ${pre.cardId})`);
+      const [card] = await tx.select({ statusId: cards.statusId }).from(cards).where(eq(cards.id, pre.cardId)).for("update");
+      const [cfg] = await tx.select({ activeId: inventoryBoards.loanActiveStatusId, returnedId: inventoryBoards.loanReturnedStatusId })
+        .from(inventoryLoans)
+        .innerJoin(inventoryItems, eq(inventoryItems.id, inventoryLoans.itemId))
+        .innerJoin(inventoryBoards, eq(inventoryBoards.id, inventoryItems.boardId))
+        .where(eq(inventoryLoans.id, loanId));
+      if (card && cfg && (card.statusId === cfg.activeId || card.statusId === cfg.returnedId)) return false;
+    }
+    const updated = await tx
+      .update(inventoryLoans)
+      .set({ status: "withdrawn" })
+      .where(
+        and(
+          eq(inventoryLoans.id, loanId),
+          pre.cardId == null ? isNull(inventoryLoans.cardId) : eq(inventoryLoans.cardId, pre.cardId),
+          activeRows.inventoryLoans,
+          inArray(inventoryLoans.status, [...PENDING_LOAN_STATUSES]),
+        ),
+      )
+      .returning({ id: inventoryLoans.id });
+    return updated.length > 0;
+  });
 }
 
 /** Auto: Vertrag bereitgestellt (intern hochgeladen). */
@@ -1109,6 +1167,7 @@ export async function submitLoanContract(loanId: number): Promise<boolean> {
       .where(
         and(
           eq(inventoryLoans.id, loanId),
+          activeRows.inventoryLoans,
           inArray(inventoryLoans.status, ["requested", "contract_provided"]),
         ),
       )

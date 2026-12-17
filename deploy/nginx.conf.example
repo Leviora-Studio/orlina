@@ -42,6 +42,8 @@ ssl_prefer_server_ciphers off;
 # Grobe Drosselung der öffentlichen Domains vor der App (die App begrenzt
 # zusätzlich je Formular/Endpunkt). Werte bei Bedarf anpassen.
 limit_req_zone $binary_remote_addr zone=orlina_public:10m rate=10r/s;
+# Anmelde-, OAuth- und API-Endpunkte des internen vhosts (ohne Sitzung erreichbar).
+limit_req_zone $binary_remote_addr zone=orlina_auth:10m rate=10r/s;
 limit_req_status 429;
 
 # --- Gemeinsame Proxy-Einstellungen (per include in beide vhosts ziehbar) ---
@@ -76,6 +78,23 @@ server {
     # Relativer Redirect → bleibt auf orlina.sturahsa.de.
     location = / {
         return 302 /intern;
+    }
+
+    # Ohne Sitzung erreichbare Endpunkte (OIDC-Callback, OAuth, Bearer-API, MCP)
+    # vor der App drosseln; die App begrenzt zusätzlich je IP/Token.
+    location ~ ^/(api/auth/|oauth/|\.well-known/oauth|api/v1/|api/mcp) {
+        limit_req zone=orlina_auth burst=60 nodelay;
+        proxy_pass http://127.0.0.1:3010;
+        proxy_http_version 1.1;
+
+        proxy_set_header Host              $host;
+        proxy_set_header X-Forwarded-Host  $host;
+        proxy_set_header X-Real-IP         $remote_addr;
+        proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+
+        proxy_set_header Connection "";
+        proxy_read_timeout 5m;
     }
 
     location / {

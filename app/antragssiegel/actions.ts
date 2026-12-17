@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Leviora Studio
 "use server";
 import { checkFormTiming, FORM_GUARD_EXPIRED_MESSAGE, isHoneypotFilled, makeFormGuard } from "@/lib/antispam";
-import { allowFormRequest } from "@/lib/rate-limit";
+import { allowFormRequest, clientKey } from "@/lib/rate-limit";
 import { compromisedSealWarning, looksLikePdf, MAX_VERIFY_BYTES, verifyDocument, VerifyBusyError, withVerifySlot, type VerifyResult } from "@/lib/application-portal/verify";
 
 export type PublicVerifyState = { error?: string; guard?: { ts: string; sig: string }; result?: { status: string; text: string; detail?: string; warning?: string } };
@@ -22,7 +22,7 @@ export async function verifyPublicDocumentAction(_previous: PublicVerifyState, f
   // Kein PDF-Kopf: nie ein bekanntes Dokument, die Datei wird gar nicht erst vollständig gelesen.
   if (!looksLikePdf(new Uint8Array(await file.slice(0, 1024).arrayBuffer()))) return { guard, result: { status: "unknown", text: "Nicht bekannt: Diese Datei ist kein PDF aus Orlina." } };
   let result: VerifyResult;
-  try { result = await withVerifySlot("public", null, async () => verifyDocument(Buffer.from(await file.arrayBuffer()))); }
+  try { result = await withVerifySlot("public", await clientKey("application-verify-slot"), async () => verifyDocument(Buffer.from(await file.arrayBuffer()))); }
   catch (error) { if (error instanceof VerifyBusyError) return { error: error.message, guard }; throw error; }
   switch (result.status) {
     case "application": return { guard, result: { status: "valid", text: `Echt: Antrag ${result.number ?? ""}, Fassung ${result.version}, eingereicht am ${dateTime(result.submittedAt)}.`.replace("Antrag ,", "Antrag,"), detail: result.withdrawn ? "Der Antrag wurde inzwischen zurückgezogen." : result.current ? "Das ist die aktuelle Fassung." : "Diese Fassung wurde durch eine neuere Fassung ersetzt.", warning: compromisedSealWarning(result.sealCompromisedAt) } };

@@ -75,7 +75,8 @@ test("application boards are admin-created with immutable attachment areas; publ
   assert.deepEqual(listed.find(row=>row.id===newLocation.id),{id:newLocation.id,name:newLocation.name,attachmentFields:["finance_request"],requiredAttachmentFields:["finance_request"]});
   const beforeRejected=await db.select({id:s.cards.id}).from(s.cards);
   const rejected=await submitPublicApplication({...raw,locationId:newLocation.id},{activityDetail:"Finance module submission"});assert.equal(rejected.ok,false);
-  if(!rejected.ok&&"message" in rejected)assert.match(rejected.message,/Antragsportal/);
+  // Ohne Studierendenausweis-Slot bietet das Portal diesen Standort nicht an: allgemeine Meldung, kein Existenzhinweis.
+  if(!rejected.ok&&"message" in rejected)assert.match(rejected.message,/nicht verfügbar/);
   assert.deepEqual(await db.select({id:s.cards.id}).from(s.cards),beforeRejected,"the former upload path cannot create finance cards");
   const [result]=await db.insert(s.cards).values({boardId:appId,statusId:appStatus.id,title:"Portal",applicant:"",token:randomUUID().replace(/-/g,"").slice(0,30)}).returning({cardId:s.cards.id,token:s.cards.token});
   await db.insert(s.attachments).values({cardId:result.cardId,kind:"finance_request",filename:"a.pdf",path:"synthetic-only.pdf",mime:"application/pdf",size:1});

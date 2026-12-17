@@ -62,7 +62,7 @@ test("meeting finance links, configuration and personal transfers respect meetin
     assert.equal((await financeTopic(mA.id)).state, "scheduled");
     // An individually confidential withdrawn sub-TOP is neither rescheduled nor revealed by a non-manager.
     await db.update(s.meetingTopics).set({ confidential: true }).where(eq(s.meetingTopics.id, topicB.id));
-    await assert.rejects(linkCardMeeting(writer, card.id, mB.id, await rev()), /nicht zugänglich/);
+    await assert.rejects(linkCardMeeting(writer, card.id, mB.id, await rev()), /Kein Zugriff/);
     assert.equal((await financeTopic(mB.id)).state, "withdrawn");
     assert.equal((await financeTopic(mA.id)).state, "scheduled");
     await linkCardMeeting(owner, card.id, mB.id, await rev());

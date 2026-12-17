@@ -8,6 +8,7 @@ import { revalidatePath } from "next/cache";
 import { db } from "@/lib/db";
 import { attachments, boards, cards, cardActivity } from "@/lib/db/schema";
 import { requireUser } from "@/lib/auth";
+import { isDbId } from "@/lib/db-id";
 import { canEditBoard } from "@/lib/authz";
 import { deleteStoredFile, nextReceiptIndex, receiptFileName, saveAntragFile, validateUploadContent } from "@/lib/attachments";
 import { lockApplicationCard, LockGateError } from "@/lib/card-lock";
@@ -32,6 +33,7 @@ export async function uploadReceiptAction(cardId: number, _prev: {
     success?: string;
 }, data: FormData) {
     const user = await requireUser();
+    if (!isDbId(cardId)) return { error: "Kein Schreibzugriff." };
     const [card] = await db.select().from(cards).where(trashAnd(activeRows.cards, eq(cards.id, cardId)));
     const [board] = card ? await db.select().from(boards).where(trashAnd(activeRows.boards, eq(boards.id, card.boardId))) : [];
     if (!card || !board || !await canEditBoard(user, board))

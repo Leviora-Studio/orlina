@@ -7,6 +7,8 @@ import { NextResponse } from "next/server";
 import { eq } from "drizzle-orm";
 import { db } from "@/lib/db";
 import { cards } from "@/lib/db/schema";
+import { getVisibleFieldKeys } from "@/lib/board-fields";
+import { visibleCardNumber } from "@/lib/card-field-projection";
 import {
   enforceRateLimits,
   publicApiError,
@@ -207,7 +209,7 @@ export const POST = withPublicApi500(async function POST(req: Request) {
     // Replay: nichts wurde erneut geschrieben — keine Karte, kein Snapshot,
     // keine Aktivität, keine Nummer. Dieselbe Antwort wie beim Original.
     const [card] = await db
-      .select({ token: cards.token, number: cards.number })
+      .select({ token: cards.token, number: cards.number, boardId: cards.boardId })
       .from(cards)
       .where(trashAnd(activeRows.cards, eq(cards.id, result.value.cardId)))
       .limit(1);
@@ -219,7 +221,7 @@ export const POST = withPublicApi500(async function POST(req: Request) {
       );
     }
     return NextResponse.json(
-      { ...publicFeedbackLinks(card.token), number: card.number },
+      { ...publicFeedbackLinks(card.token), number: visibleCardNumber(card.number, await getVisibleFieldKeys(card.boardId)) },
       {
         status: 200,
         headers: {

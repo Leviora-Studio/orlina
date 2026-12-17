@@ -18,7 +18,7 @@ import { groups, inventoryBoardAccess, inventoryBoardFields, inventoryBoards, in
 
 import { requireInventoryBoardManage, requireInventorySettingsAccess } from "@/lib/inventory";
 
-import { createLoanBoardForInventory } from "@/lib/boards";
+import { BoardCreationError, createLoanBoardForInventory } from "@/lib/boards";
 import { INVENTORY_FIELD_KEYS } from "@/lib/inventory-fields";
 
 export type LoanBoardState = { error?: string; success?: string };
@@ -120,7 +120,12 @@ export async function activateLoanTrackingAction(
   const name =
     String(formData.get("boardName") ?? "").trim().slice(0, 120) ||
     `${board.name} – Leihvorgänge`;
-  await createLoanBoardForInventory(board, name);
+  try {
+    await createLoanBoardForInventory(board, name);
+  } catch (error) {
+    if (error instanceof BoardCreationError) return { error: error.message };
+    throw error;
+  }
   revLoanBoard(boardId);
   return { success: "Leihvorgang-Board erstellt." };
 }

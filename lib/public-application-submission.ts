@@ -8,6 +8,8 @@ import { and, asc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 import { emailAddressSchema } from "@/lib/email-validation";
 import { queueConfirmation } from "@/lib/email";
+import { getVisibleFieldKeys } from "@/lib/board-fields";
+import { visibleCardNumber } from "@/lib/card-field-projection";
 import { db } from "@/lib/db";
 import {
   attachments,
@@ -61,7 +63,7 @@ export type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 // Zod prüft nur die Länge.
 const schema = z.object({
   email: emailAddressSchema,
-  locationId: z.coerce.number().int().positive("Bitte einen Standort wählen."),
+  locationId: z.coerce.number().int().positive("Bitte einen Standort wählen.").max(2147483647, "Bitte einen Standort wählen."),
   title: z
     .preprocess(sanitizeSingleLine, z.string())
     .pipe(z.string().min(1, "Bitte einen Antragsgegenstand angeben.").max(200)),
@@ -203,23 +205,31 @@ export type PublicApplicationLocation = {id:number;name:string;attachmentFields?
  * (docs/ANTRAGSPORTAL_PLAN.md); seine Standorte erscheinen hier nur für das Portal
  * (`includeFinance`), nicht im bisherigen Formular und nicht in der öffentlichen API.
  */
-export async function listPublicLocations(options:{includeFinance?:boolean}={}):Promise<PublicApplicationLocation[]> {
- const rows=await db.select({id:locations.id,name:locations.name,module:locations.module,boardId:boards.id,attachmentFields:boards.attachmentFields}).from(locations)
+export async function listPublicLocations(options:{includeFinance?:boolean}={},reader:Pick<typeof db,"select">=db):Promise<PublicApplicationLocation[]> {
+ const rows=await reader.select({id:locations.id,name:locations.name,module:locations.module,boardId:boards.id,attachmentFields:boards.attachmentFields}).from(locations)
  .innerJoin(applicationFormModules,and(eq(applicationFormModules.id,1),eq(applicationFormModules.activeModule,locations.module)))
  .innerJoin(boardStatuses,trashAnd(activeRows.boardStatuses, and(eq(boardStatuses.id,locations.targetStatusId),eq(boardStatuses.boardId,locations.targetBoardId))))
  .innerJoin(boards,trashAnd(activeRows.boards, eq(boards.id,locations.targetBoardId)))
  .where(trashAnd(activeRows.locations, and(eq(locations.enabled,true),isNull(boards.inventoryBoardId),isNull(boards.closedAt),sql`(${locations.module}='locations' OR ${boards.isApplicationBoard}=true)`))).orderBy(asc(locations.position),asc(locations.id));
- const fieldRows=rows.length?await db.select({boardId:boardCardFields.boardId,key:boardCardFields.fieldKey}).from(boardCardFields).where(and(inArray(boardCardFields.boardId,rows.map(row=>row.boardId)),eq(boardCardFields.visible,true))):[];
+ const fieldRows=rows.length?await reader.select({boardId:boardCardFields.boardId,key:boardCardFields.fieldKey}).from(boardCardFields).where(and(inArray(boardCardFields.boardId,rows.map(row=>row.boardId)),eq(boardCardFields.visible,true))):[];
  const result:PublicApplicationLocation[]=[];
  for(const row of rows){
   if(row.module==='finance'&&!options.includeFinance)continue;
-  const allowed=row.module==='finance'&&row.attachmentFields!=null?APPLICATION_FILE_SLOTS.filter(slot=>row.attachmentFields!.includes(slot.field)):APPLICATION_FILE_SLOTS;
-  const required=['applicant','submitter_email',...allowed.filter(slot=>slot.required).map(slot=>slot.field)];
+  const allowed=allowedSlots(row.module,row.attachmentFields);
+  const required=requiredVisibleFields(row.module,row.attachmentFields);
   const visible=fieldRows.filter(field=>field.boardId===row.boardId);
-  if((row.module==='finance'||row.attachmentFields!=null)&&!required.every(key=>visible.some(field=>field.key===key)))continue;
+  if(!required.every(key=>visible.some(field=>field.key===key)))continue;
   result.push({id:row.id,name:row.name,...(row.module==='finance'?{attachmentFields:allowed.map(slot=>slot.field),requiredAttachmentFields:allowed.filter(slot=>slot.required).map(slot=>slot.field)}:{})});
  }
  return result;
+}
+function allowedSlots(module:string,attachmentFields:string[]|null){
+ return module==='finance'&&attachmentFields!=null?APPLICATION_FILE_SLOTS.filter(slot=>attachmentFields.includes(slot.field)):APPLICATION_FILE_SLOTS;
+}
+/** Kartenfelder, die ein öffentlich angebotener Standort sichtbar braucht (Bestandsboards ohne feste Anhangsbereiche: keine). */
+function requiredVisibleFields(module:string,attachmentFields:string[]|null):string[]{
+ if(module!=='finance'&&attachmentFields==null)return [];
+ return ['applicant','submitter_email',...allowedSlots(module,attachmentFields).filter(slot=>slot.required).map(slot=>slot.field)];
 }
 class ApplicationRoutingChangedError extends Error {}
 
@@ -303,11 +313,12 @@ export async function submitPublicApplication<T = never>(
         )[0]
       : undefined;
   // Finanzanträge werden ausschließlich über das Antragsportal gestellt. Der Hinweis nur
-  // für Standorte, die das Portal gerade tatsächlich anbietet (aktiviert und vollständig
-  // geroutet); alle anderen erhalten dieselbe Meldung wie nicht vorhandene (kein Existenzorakel).
+  // für Standorte, die das Portal gerade tatsächlich anbietet (dieselbe Liste wie das
+  // Portal); alle anderen erhalten dieselbe Meldung wie nicht vorhandene (kein Existenzorakel).
+  const { listPortalLocations } = await import("@/lib/application-portal/settings");
   if (
     location?.module === "finance" && location.enabled && moduleState?.activeModule === "finance" &&
-    (await listPublicLocations({ includeFinance: true })).some(entry => entry.id === location.id)
+    (await listPortalLocations()).some(entry => entry.id === location.id)
   ) {
     return {
       ok: false,
@@ -323,7 +334,10 @@ export async function submitPublicApplication<T = never>(
     !location.targetBoardId ||
     !location.targetStatusId ||
     !routedStatus ||
-    (location.module==="finance"&&!routedStatus.isApplicationBoard)
+    // Dieses Formular nimmt nur das bisherige Standortmodul an, und nur Standorte, die
+    // auch angeboten werden (gleiche Prüfung inklusive sichtbarer Pflichtfelder).
+    location.module!=="locations" ||
+    !(await listPublicLocations()).some(entry => entry.id === location.id)
   ) {
     return {
       ok: false,
@@ -339,10 +353,6 @@ export async function submitPublicApplication<T = never>(
   const picked: { slot: (typeof APPLICATION_FILE_SLOTS)[number]; file: File }[] = [];
   for (const slot of APPLICATION_FILE_SLOTS) {
     const file = fileOrNull(raw.files[slot.field]);
-    if(location.module==="finance" && routedStatus.attachmentFields!=null && !routedStatus.attachmentFields.includes(slot.field)){
-      if(file)return {ok:false,reason:"validation",message:"Dieser Anhangstyp ist für den gewählten Standort nicht verfügbar.",issues:[{field:slot.field,message:"Anhangstyp nicht verfügbar."}]};
-      continue;
-    }
     if (!file) {
       if (slot.required) {
         return {
@@ -448,7 +458,14 @@ export async function submitPublicApplication<T = never>(
           const [freshBoard]=await tx.select().from(boards).where(trashAnd(activeRows.boards, eq(boards.id,targetBoardId))).for("share");
           const [freshLocation]=await tx.select().from(locations).where(trashAnd(activeRows.locations, eq(locations.id,location.id))).for("share");
           const [freshStatus]=await tx.select().from(boardStatuses).where(trashAnd(activeRows.boardStatuses, and(eq(boardStatuses.id,targetStatusId),eq(boardStatuses.boardId,targetBoardId)))).for("share");
-          if(!freshModule||freshModule.activeModule!==location.module||!freshLocation?.enabled||freshLocation.module!==location.module||freshLocation.targetBoardId!==targetBoardId||freshLocation.targetStatusId!==targetStatusId||!freshBoard||freshBoard.inventoryBoardId!=null||freshBoard.closedAt!=null||!freshStatus||(location.module==="finance"&&!freshBoard.isApplicationBoard))throw new ApplicationRoutingChangedError("Das Formular wurde zwischenzeitlich umgestellt. Bitte die Seite neu laden und den Standort erneut auswählen.");
+          const routingChanged=()=>new ApplicationRoutingChangedError("Das Formular wurde zwischenzeitlich umgestellt. Bitte die Seite neu laden und den Standort erneut auswählen.");
+          if(!freshModule||freshModule.activeModule!=="locations"||!freshLocation?.enabled||freshLocation.module!=="locations"||freshLocation.targetBoardId!==targetBoardId||freshLocation.targetStatusId!==targetStatusId||!freshBoard||freshBoard.inventoryBoardId!=null||freshBoard.closedAt!=null||!freshStatus)throw routingChanged();
+          // Feldkonfiguration und Routing serialisieren über die Board-Zeile (oben FOR SHARE).
+          const requiredFields=requiredVisibleFields(freshLocation.module,freshBoard.attachmentFields);
+          if(requiredFields.length){
+            const visibleFields=new Set((await tx.select({key:boardCardFields.fieldKey}).from(boardCardFields).where(and(eq(boardCardFields.boardId,targetBoardId),eq(boardCardFields.visible,true)))).map(row=>row.key));
+            if(!requiredFields.every(key=>visibleFields.has(key)))throw routingChanged();
+          }
           // Vor JEDEM Schreibzugriff: Aufrufer darf abbrechen (Idempotenz).
           // Die Transaktion bleibt dann schreibfrei — ein Commit ohne Wirkung.
           if (opts.preflightTx) {
@@ -490,11 +507,12 @@ export async function submitPublicApplication<T = never>(
 
           // Antragsnummer vergeben (falls aktiv) — die Anhänge werden danach
           // automatisch nach dem Schema „<Antragsnummer>_<Label>" benannt.
-          assignedNumber = await assignCardNumberTx(
+          // Öffentlich (Antwort, Bestätigung, Dateinamen) nur bei sichtbarem Kartenfeld „Antragsnummer“.
+          assignedNumber = visibleCardNumber(await assignCardNumberTx(
             tx,
             targetBoardId,
             inserted.id,
-          );
+          ), await getVisibleFieldKeys(targetBoardId, tx));
 
           for (const {upload:up,saved} of savedUploads) {
             const [file] = await tx.insert(attachments).values({

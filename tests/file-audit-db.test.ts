@@ -303,9 +303,10 @@ test("file audit log: every file action writes exactly one immutable row in the 
     const [trackingCard] = await db.insert(s.cards).values({ boardId: trackingBoard.id, statusId: trackingStatus.id, title: "Leihe Stativ", applicant: "", token: randomUUID() }).returning();
     const [loan2] = await db.insert(s.inventoryLoans).values({ itemId: item2.id, status: "requested", token: randomUUID(), borrower: "Synthetic", cardId: trackingCard.id }).returning();
     await db.insert(s.inventoryLoanItems).values({ loanId: loan2.id, itemId: item2.id, quantity: 1 });
-    const keptFile = await storeApiAttachment(trackingCard.id, writer.id, "other", pdfFile("bleibt.pdf", await pdf("bleibt")));
+    // Uploads prüfen unter der Kartensperre live das Schreibrecht: auf dem Leihboard hat es nur `owner` (Eigentum am Inventar).
+    const keptFile = await storeApiAttachment(trackingCard.id, owner.id, "other", pdfFile("bleibt.pdf", await pdf("bleibt")));
     const trashedBytes = await pdf("Papierkorb");
-    const trashedFile = await storeApiAttachment(trackingCard.id, writer.id, "other", pdfFile("papierkorb.pdf", trashedBytes));
+    const trashedFile = await storeApiAttachment(trackingCard.id, owner.id, "other", pdfFile("papierkorb.pdf", trashedBytes));
     const { stageAttachmentTrash } = await import("../lib/attachment-trash");
     const trackingTrashId = await db.transaction((tx) => stageAttachmentTrash(tx, trackingCard.id, trashedFile.id, writer.id));
     const historyBefore = (await pool.query("select count(*)::int as n from file_audit_log where card_ref=$1", [trackingCard.id])).rows[0].n;

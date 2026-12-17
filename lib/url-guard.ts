@@ -83,7 +83,7 @@ function isAmbiguousNumericHost(host: string): boolean {
   return /^(?:\d+|0x[0-9a-f]*)$/i.test(last);
 }
 
-function normalizeHost(rawHost: string): string {
+export function normalizeHost(rawHost: string): string {
   // URL.hostname liefert IPv6 in Klammern ("[::1]") — entfernen. Ein
   // abschließender Punkt (FQDN „localhost.“) ändert das Ziel nicht.
   return rawHost.trim().toLowerCase().replace(/^\[|\]$/g, "").replace(/\.+$/, "");
@@ -152,11 +152,21 @@ type AddressLookup = (host: string) => Promise<{ address: string }[]>;
  * Liefert eine Fehlermeldung oder null.
  */
 export async function smtpTargetError(host: string, security: "starttls" | "tls" | "none", lookup?: AddressLookup): Promise<string | null> {
+  const result = await resolveSmtpTarget(host, security, lookup);
+  return "error" in result ? result.error : null;
+}
+
+/**
+ * Wie `smtpTargetError`, liefert aber die geprüfte Adresse, mit der die Verbindung
+ * aufgebaut werden muss: Der Transport verbindet sich nur mit dieser IP (kein zweites
+ * Auflösen durch nodemailer, kein DNS-Rebinding zwischen Prüfung und Verbindung).
+ */
+export async function resolveSmtpTarget(host: string, security: "starttls" | "tls" | "none", lookup?: AddressLookup): Promise<{ address: string } | { error: string }> {
   const resolve: AddressLookup = lookup ?? (async (name) => (await import("node:dns")).promises.lookup(name, { all: true, verbatim: true }));
   let addresses: { address: string }[];
   try { addresses = await resolve(normalizeHost(host)); } catch { addresses = []; }
-  if (!addresses.length) return "Der SMTP-Host konnte nicht aufgelöst werden.";
-  if (addresses.some((a) => isLinkLocalAddress(a.address))) return "Link-Local-Adressen sind als SMTP-Host nicht erlaubt.";
-  if (security === "none" && (isPublicHost(host) || addresses.some((a) => isPublicHost(a.address)))) return "Für öffentliche SMTP-Server ist TLS oder STARTTLS erforderlich.";
-  return null;
+  if (!addresses.length) return { error: "Der SMTP-Host konnte nicht aufgelöst werden." };
+  if (addresses.some((a) => isLinkLocalAddress(a.address))) return { error: "Link-Local-Adressen sind als SMTP-Host nicht erlaubt." };
+  if (security === "none" && (isPublicHost(host) || addresses.some((a) => isPublicHost(a.address)))) return { error: "Für öffentliche SMTP-Server ist TLS oder STARTTLS erforderlich." };
+  return { address: addresses[0].address };
 }

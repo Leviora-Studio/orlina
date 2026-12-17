@@ -10,6 +10,7 @@ import { and as trashAnd } from "drizzle-orm";
 import {snapshotCashbookSources,mergeSourceSnapshots,verifyCashbookFiles} from "./source-files";
 import { sanitizeMultiLine, sanitizeSingleLine } from "@/lib/text";
 import { and, eq } from "drizzle-orm";
+import { z } from "zod";
 import { db } from "@/lib/db";
 import { accounts, attachments, cards, cashbooks, cashbookAccess, cashbookEntries, cashbookActivity, fiscalYears, fiscalYearAccounts, users, groups, type User } from "@/lib/db/schema";
 import { isSystemOwned } from "@/lib/system-user";
@@ -81,7 +82,7 @@ await db.transaction(async (tx) => { const [current] = await tx.select().from(ca
     if(config.bookingNumbering.year?.trim())config={...config,bookingNumbering:{...config.bookingNumbering,year:String(calendarYear)}};
     if(config.numbering.year.trim())config={...config,numbering:{...config.numbering,year:String(calendarYear)}};
     await tx.update(cashbooks).set({ config, year:calendarYear, accountId:nextAccount, revision: revision + 1, ...(financeBoardId !== undefined ? {financeBoardId} : {}) }).where(eq(cashbooks.id, id)); await activity(tx, user, id, null, "settings", { before: {...current.config,year:current.year,financeBoardId:current.financeBoardId,accountId:current.accountId}, after: {...config,year:calendarYear,financeBoardId:financeBoardId===undefined?current.financeBoardId:financeBoardId,accountId:nextAccount} }); }); }
-export async function saveCashbookGrant(user: User, id: number, kind: "user" | "group", subjectId: number, access: "read" | "write" | "remove") { await requireCashbook(user, id, "manage"); const [subject] = kind === "user" ? await db.select({ name: users.username }).from(users).where(eq(users.id, subjectId)) : await db.select({ name: groups.name }).from(groups).where(trashAnd(activeRows.groups, eq(groups.id, subjectId))); if (!subject)
+export async function saveCashbookGrant(user: User, id: number, kind: "user" | "group", subjectId: number, access: "read" | "write" | "remove") { await requireCashbook(user, id, "manage"); const [subject] = kind === "user" ? await db.select({ name: users.username }).from(users).where(access === "remove" ? and(eq(users.id, subjectId), eq(users.isSystem, false)) : and(eq(users.id, subjectId), eq(users.isSystem, false), eq(users.isActive, true))) : await db.select({ name: groups.name }).from(groups).where(trashAnd(activeRows.groups, eq(groups.id, subjectId))); if (!subject)
     throw new Error("Die Person oder Gruppe ist nicht verfügbar."); await db.transaction(async (tx) => { const [current] = await tx.select().from(cashbooks).where(trashAnd(activeRows.cashbooks, eq(cashbooks.id, id))).for("update"); if (!current)
     throw new Error("Kassenbuch nicht verfügbar."); await liveCashbookManager(tx, user, current); const field = kind === "user" ? cashbookAccess.userId : cashbookAccess.groupId; const where = and(eq(cashbookAccess.cashbookId, id), eq(field, subjectId)); const before = await tx.select().from(cashbookAccess).where(trashAnd(activeRows.cashbookAccess, where)); await tx.delete(cashbookAccess).where(where); if (access !== "remove")
     await tx.insert(cashbookAccess).values({ cashbookId: id, ...(kind === "user" ? { userId: subjectId } : { groupId: subjectId }), accessLevel: access }); await activity(tx, user, id, null, "sharing", { kind, subjectId, subjectName: subject.name, before, after: access }); }); }
@@ -109,8 +110,9 @@ export async function saveCashbookDraft(user: User, bookId: number, entryId: num
     const snapshots=await snapshotCashbookSources(user,book,data);
     const savedId = await db.transaction(async (tx) => {
         const [currentBook] = await tx.select().from(cashbooks).where(trashAnd(activeRows.cashbooks, eq(cashbooks.id, bookId))).for("update");
-        await requireCashbook(await liveCashbookActor(tx, user), bookId, "write");
-        await validateSource(user, currentBook, data);
+        const live = await liveCashbookActor(tx, user);
+        await requireCashbook(live, bookId, "write");
+        await validateSource(live, currentBook, data);
         const role = currentBook.config.speakerId === user.id ? "speaker" : currentBook.config.financeId === user.id ? "finance" : chosenRole;
         if (!["speaker", "finance"].includes(role))
             throw new Error("Bitte die eigene Rolle auswählen.");
@@ -152,12 +154,23 @@ export async function saveCashbookDraft(user: User, bookId: number, entryId: num
     await syncCashbookDocuments(savedId).catch(()=>{});
     return savedId;
 }
+const transitionOptionsSchema = z.object({
+    secondSignerId: z.number().int().positive().max(2147483647).optional(),
+    comment: z.string().max(4000).optional(),
+    date: z.string().max(10).optional(),
+    done: z.boolean().optional(),
+}).strict();
 export async function transitionCashbook(user: User, id: number, revision: number, action: "submit" | "return" | "authorize" | "office" | "bookingDate" | "resolveFlag", options: {
     secondSignerId?: number;
     comment?: string;
     date?: string;
     done?: boolean;
 }) {
+    // Strikt geprüft: Die Begründung landet im unveränderlichen Verlauf (nur bei Rückgabe, höchstens 4.000 Zeichen).
+    const parsedOptions = transitionOptionsSchema.safeParse(options ?? {});
+    if (!parsedOptions.success) throw new Error("Ungültige Eingabe.");
+    const comment = action === "return" && parsedOptions.data.comment != null ? sanitizeMultiLine(parsedOptions.data.comment).trim() : "";
+    options = { ...parsedOptions.data, comment: comment || undefined };
     const { book, permission, entry:sourceEntry } = await requireCashbookEntry(user, id);
     if(action==="submit"||action==="authorize")await verifyCashbookFiles(sourceEntry.files);
     await db.transaction(async (tx) => {

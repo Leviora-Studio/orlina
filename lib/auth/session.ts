@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Leviora Studio
 
+import { createHash } from "node:crypto";
 import { getIronSession, type SessionOptions, type IronSession } from "iron-session";
 import { cookies, headers } from "next/headers";
 import { env } from "@/lib/env";
@@ -131,6 +132,27 @@ export async function readOidcState(): Promise<OidcLoginState | undefined> {
 
 export async function clearOidcState(): Promise<void> {
   (await oidcStateSession()).destroy();
+}
+
+/**
+ * Serverseitiger Verbrauch des Login-State: Das State-Cookie ist zustandslos und bliebe
+ * sonst bis zu seinem Ablauf wiederverwendbar (jeder Aufruf löste einen Token-Austausch am
+ * SSO aus). Nur Hashes, begrenzt und mit derselben Laufzeit wie das Cookie (In-Process wie
+ * das Rate-Limit: ein Container = eine Instanz).
+ */
+const consumedOidcStates = new Map<string, number>();
+const MAX_CONSUMED_OIDC_STATES = 10_000;
+export function consumeOidcState(state: string): boolean {
+  const now = Date.now();
+  const key = createHash("sha256").update(state).digest("hex");
+  const expiry = consumedOidcStates.get(key);
+  if (expiry != null && expiry > now) return false;
+  if (consumedOidcStates.size >= MAX_CONSUMED_OIDC_STATES) {
+    for (const [hash, until] of consumedOidcStates) if (until <= now) consumedOidcStates.delete(hash);
+    if (consumedOidcStates.size >= MAX_CONSUMED_OIDC_STATES) consumedOidcStates.delete(consumedOidcStates.keys().next().value!);
+  }
+  consumedOidcStates.set(key, now + OIDC_STATE_TTL_SECONDS * 1000);
+  return true;
 }
 
 /** Preserve the original login deadline when other actions update the cookie. */

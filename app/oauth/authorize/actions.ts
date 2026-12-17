@@ -5,6 +5,7 @@
 import { McpGrantError, oauthOrigin } from "@/lib/mcp-oauth";
 import { redirect } from "next/navigation";
 import { getCurrentUser } from "@/lib/auth";
+import { rateLimit } from "@/lib/rate-limit";
 import {
   authorizeMcp,
   validateAuthorization,
@@ -20,6 +21,9 @@ export async function consentAction(
   const user = await getCurrentUser();
   if (!user || user.id !== userId || Date.now() > expiresAt)
     return { error: "Anmeldung abgelaufen. Bitte erneut verbinden." };
+  // Freigaben erzeugen Datenbankzeilen: je Person begrenzen.
+  if (!rateLimit(`mcp-consent:${user.id}`, 20, 60_000))
+    return { error: "Zu viele Versuche. Bitte kurz warten." };
   const auth = await validateAuthorization(request);
   if (!auth)
     return { error: "Ungültige Verbindungsanfrage. Bitte erneut verbinden." };

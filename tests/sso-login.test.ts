@@ -27,7 +27,8 @@ test("OIDC callback accepts optional offline access and retains live SSO validat
   const context = globalThis as unknown as { __loginTest: Fixture };
   const mocks: Record<string, string> = {
     "@/lib/env": 'export const env={APP_BASE_URL:"https://orlina.example",OIDC_CLIENT_ID:"orlina"}',
-    "@/lib/auth/session": 'export async function getSession(){return globalThis.__loginTest.session} export async function saveSession(){globalThis.__loginTest.saved++} export async function readOidcState(){return globalThis.__loginTest.oauth} export async function clearOidcState(){globalThis.__loginTest.oauth=undefined}',
+    "@/lib/auth/session": 'export async function getSession(){return globalThis.__loginTest.session} export async function saveSession(){globalThis.__loginTest.saved++} export async function readOidcState(){return globalThis.__loginTest.oauth} export async function clearOidcState(){globalThis.__loginTest.oauth=undefined} export function consumeOidcState(){return true}',
+    "@/lib/rate-limit": 'export async function allowRequest(){return true}',
     "@/lib/auth/provision": 'export async function provisionUser(){return globalThis.__loginTest.provision}',
     "@/lib/oidc": `
       export async function exchangeCode(uri,code,verifier){

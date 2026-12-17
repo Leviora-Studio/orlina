@@ -30,7 +30,8 @@ async function access(cardId: number) {
   const [card] = await db.select().from(cards).where(trashAnd(activeRows.cards, eq(cards.id, cardId)));
   if (!card || card.lockedAt) notFound();
   const [board] = await db.select().from(boards).where(trashAnd(activeRows.boards, eq(boards.id, card.boardId)));
-  if (!board || !await canEditBoard(user, board)) notFound();
+  // Leih-Systemboards: Tracking-Karten werden über das Inventar verwaltet.
+  if (!board || board.inventoryBoardId != null || !await canEditBoard(user, board)) notFound();
   return { user, card, visible: await getVisibleFieldKeys(board.id) };
 }
 

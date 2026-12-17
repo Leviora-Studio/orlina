@@ -69,7 +69,7 @@ export async function uploadSignedContractAction(
   // Uploads überschreiten den Deckel nicht und treffen keinen inzwischen beendeten Vorgang.
   try {
     await addInventoryAttachment(loan.itemId, "loan_contract", file, null, loan.id, { publicContract: "Unterschriebener Leihvertrag über den Status-Link" }, async (tx) => {
-      const [locked] = await tx.select({ status: inventoryLoans.status }).from(inventoryLoans).where(eq(inventoryLoans.id, loan.id)).for("update");
+      const [locked] = await tx.select({ status: inventoryLoans.status }).from(inventoryLoans).where(and(activeRows.inventoryLoans, eq(inventoryLoans.id, loan.id))).for("update");
       if (!locked || (locked.status !== "requested" && locked.status !== "contract_provided")) throw new PublicUploadRejected("Für diesen Vorgang sind keine Uploads mehr möglich.");
       const [count] = await tx.select({ value: sql<number>`count(*)::int` }).from(inventoryAttachments)
         .where(and(activeRows.inventoryAttachments, eq(inventoryAttachments.loanId, loan.id), eq(inventoryAttachments.kind, "loan_contract"), isNull(inventoryAttachments.uploadedBy)));
@@ -112,8 +112,9 @@ export async function submitContractAction(
   if (uploaded.length === 0) {
     return { error: "Bitte lade zuerst deine unterschriebenen Dokumente hoch." };
   }
-  await submitLoanContract(loan.id);
+  const submitted = await submitLoanContract(loan.id);
   revalidatePath(`/inventar/status/${token}`);
+  if (!submitted) return { error: "Der Vertrag konnte nicht eingesendet werden. Bitte lade die Seite neu." };
   return { ok: true };
 }
 

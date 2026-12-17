@@ -52,6 +52,7 @@ const FAMILY_CAPS: Record<string, number> = {
   "inventory-request": 5_000,
   "inventory-contract": 5_000,
   "oidc-login": 5_000,
+  "oidc-callback": 5_000,
   // Live-Streams öffentlicher Statusseiten/Inventare (Verbindungsversuche je IP)
   "sse-public": 10_000,
   "status-attachment": 5_000,
@@ -60,6 +61,7 @@ const FAMILY_CAPS: Record<string, number> = {
   "api-v1-token": 5_000,
   // MCP/OAuth (anonyme Erstkontakte und Agenten von vielen IPs)
   "mcp-register": 5_000,
+  "mcp-register-day": 5_000,
   "mcp-token": 5_000,
   "mcp-revoke": 5_000,
   "mcp-requests": 5_000,

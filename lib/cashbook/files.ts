@@ -9,7 +9,7 @@ import { PDFDocument, StandardFonts, degrees } from "pdf-lib";
 import { db } from "@/lib/db";
 import { accounts, cashbooks, cashbookEntries, type User } from "@/lib/db/schema";
 import { absPath, deleteStoredFile, saveNamedBuffer } from "@/lib/attachments";
-import { decryptUserCert, inspectP12 } from "@/lib/cert";
+import { decryptUserCert, inspectP12Isolated } from "@/lib/cert";
 import { signPdf, signPdfIncremental, appendPdfSignatureDetails, type SignPlacement } from "@/lib/sign";
 import { formatDateTime } from "@/lib/dates";
 import { placeVisibleBox } from "@/lib/pdf-edit";
@@ -161,7 +161,7 @@ export async function signCashbookPdf(user: User, id: number, revision: number, 
     const cert = decryptUserCert(user);
     if (!cert)
         throw new Error("Bitte ein Signaturzertifikat im Konto hinterlegen.");
-    const info = inspectP12(cert.p12, cert.passphrase);
+    const info = await inspectP12Isolated(cert.p12, cert.passphrase, `user:${user.id}`);
     const now = new Date();
     if (now < info.notBefore || now > info.notAfter)
         throw new Error("Das Signaturzertifikat ist zeitlich nicht gültig.");
@@ -170,7 +170,7 @@ export async function signCashbookPdf(user: User, id: number, revision: number, 
     const bytes = await readFile(absPath(source.path));
     if (createHash("sha256").update(bytes).digest("hex") !== source.sha256)
         throw new Error("Die gespeicherte Datei stimmt nicht mit dem dokumentierten Stand überein.");
-    const opts = { ...cert, signerName: user.certSubject?.trim() || user.name || user.username, dateLabel: formatDateTime(now), placement };
+    const opts = { ...cert, signerName: user.certSubject?.trim() || user.name || user.username, dateLabel: formatDateTime(now), placement, slotKey: `user:${user.id}` };
     const signed = await (second ? signPdfIncremental : signPdf)(bytes, opts);
     const file = await storeCashbookFile(book.id, id, signed, `${entry.data.number}_Anweisung.pdf`, "signed");
     file.signatureDetails = source.signatureDetails;

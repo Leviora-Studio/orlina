@@ -15,8 +15,12 @@ const MCP_GRANT_RATE_LIMIT = 300;
 const MCP_SMALL_BODY_BYTES = 1024 * 1024;
 /** Base64-kodierte 25-MiB-Datei samt JSON-Hülle. */
 const MCP_UPLOAD_BODY_BYTES = Math.ceil(MAX_UPLOAD_BYTES / 3) * 4 + 65536;
-/** Große Nachrichten belegen mehrere Kopien im Speicher: höchstens zwei gleichzeitig, eine je Freigabe. */
+/** Große Nachrichten belegen mehrere Kopien im Speicher: höchstens zwei gleichzeitig, eine je Person. */
 const largeBodySlots = createSlotLimiter({ global: 2, perKey: 1 });
+/** Frist zum Lesen einer großen Nachricht; ein tröpfelnder Client gibt den Platz danach frei. */
+const MCP_UPLOAD_READ_TIMEOUT_MS = 120_000;
+/** Frist für kleine Nachrichten. */
+const MCP_SMALL_READ_TIMEOUT_MS = 30_000;
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 function unauthorized() {
@@ -58,13 +62,19 @@ export async function POST(req: Request) {
     return Response.json({ error: "Too many requests" }, { status: 429, headers: { "Retry-After": "60", "Cache-Control": "no-store" } });
   // Große Nachrichten (nur Schreibfreigaben, Datei-Upload) nur mit freiem Platz; eine fehlende
   // oder große Content-Length zählt als groß, die tatsächliche Größe begrenzt readLimitedBody.
-  const declared = Number(req.headers.get("content-length"));
-  const large = context.scope === "write" && !(Number.isFinite(declared) && declared >= 0 && declared <= MCP_SMALL_BODY_BYTES);
-  const release = large ? largeBodySlots.tryAcquire(`mcp-grant:${context.grantId ?? context.accessTokenHash}`) : () => {};
+  const rawLength = req.headers.get("content-length")?.trim();
+  const declared = rawLength && /^\d+$/.test(rawLength) ? Number(rawLength) : NaN;
+  const large = context.scope === "write" && !(Number.isSafeInteger(declared) && declared <= MCP_SMALL_BODY_BYTES);
+  // Je Person, nicht je Freigabe: Eine Person kann viele Freigaben haben.
+  const release = large ? largeBodySlots.tryAcquire(`user:${context.user.id}`) : () => {};
   if (!release)
     return Response.json({ error: "Server busy" }, { status: 503, headers: { "Retry-After": "30", "Cache-Control": "no-store" } });
   try {
-    const body = await readLimitedBody(req, large ? MCP_UPLOAD_BODY_BYTES : MCP_SMALL_BODY_BYTES);
+    const body = await readLimitedBody(
+      req,
+      large ? MCP_UPLOAD_BODY_BYTES : MCP_SMALL_BODY_BYTES,
+      large ? MCP_UPLOAD_READ_TIMEOUT_MS : MCP_SMALL_READ_TIMEOUT_MS,
+    );
     if (!body.ok)
       return Response.json(
         { error: "Request too large or unreadable" },

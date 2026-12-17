@@ -11,6 +11,12 @@ import { acquirePdfTextSlot, extractPdfText, PdfTextError } from "@/lib/pdf-text
 import { MAX_UPLOAD_BYTES } from "@/lib/constants";
 import { rateLimit } from "@/lib/rate-limit";
 
+/** 429-Antworten tragen wie die übrige API einen Retry-After-Header. */
+function withRetryAfter<T extends Response>(response: T, seconds: number): T {
+  response.headers.set("Retry-After", String(seconds));
+  return response;
+}
+
 export async function attachmentTextApi(
   req: Request,
   id: string,
@@ -32,16 +38,17 @@ export async function attachmentTextApi(
     .safeParse(Object.fromEntries(params));
   if (!query.success) return apiError(400, "Ungültige Seitenauswahl.");
   if (!rateLimit(`pdf-text:${resolved.ctx.user.id}`, 30, 60_000))
-    return apiError(429, "Zu viele PDF-Leseanfragen.");
+    return withRetryAfter(apiError(429, "Zu viele PDF-Leseanfragen."), 60);
   // Reserve the extraction slot before reading up to 25 MiB into memory, so
   // excess requests are rejected without buffering the file first.
   let release: () => void;
   try {
     release = acquirePdfTextSlot(resolved.ctx.user.id);
   } catch (error) {
-    return error instanceof PdfTextError
+    const response = error instanceof PdfTextError
       ? apiError(error.status, error.message)
       : apiError(429, "PDF-Verarbeitung ausgelastet. Bitte später erneut versuchen.");
+    return response.status === 429 ? withRetryAfter(response, 5) : response;
   }
   try {
     let bytes: Buffer;

@@ -188,7 +188,7 @@ export async function uploadCertificateAction(
 
   let info;
   try {
-    info = await inspectP12Isolated(buf, passphrase);
+    info = await inspectP12Isolated(buf, passphrase, `user:${user.id}`);
   } catch (e) {
     return {
       error:

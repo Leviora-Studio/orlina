@@ -58,7 +58,8 @@ export async function linkCardMeeting(user:User,cardId:number,meetingId:number|n
         const changesAgenda=!existing||existing.state==="withdrawn"||hidden;
         if(changesAgenda&&area.financeBoardId!=null&&area.financeBoardId!==liveBoard.id&&await meetingAccessLevel(actor,live)!=="write")throw new Error("Dieser Sitzungsbereich ist mit einem anderen Antragsboard verknüpft. Die Einplanung erfordert Schreibzugriff auf die Sitzung.");
         let [root]=await tx.select().from(meetingTopics).where(and(activeRows.meetingTopics,eq(meetingTopics.meetingId,live.id),eq(meetingTopics.isFinanceTopic,true),eq(meetingTopics.transferred,false)));
-        if(hidden||root?.confidential&&!manage)throw new Error("Der Finanzanträge-TOP ist für dich nicht zugänglich.");
+        // Dieselbe Meldung wie bei fehlendem Zugriff: kein Hinweis auf vertrauliche TOPs.
+        if(hidden||root?.confidential&&!manage)throw new Error("Kein Zugriff.");
         await touchMeeting(tx,live.id);
         const [max]=await tx.select({n:sql<number>`coalesce(max(${meetingTopics.position}),-1)+1`}).from(meetingTopics).where(and(activeRows.meetingTopics,eq(meetingTopics.meetingId,live.id)));
         if(!root)[root]=await tx.insert(meetingTopics).values({meetingId:live.id,title:"Finanzanträge",isFinanceTopic:true,kind:"decision",state:"scheduled",createdBy:actor.id,position:max.n}).returning();

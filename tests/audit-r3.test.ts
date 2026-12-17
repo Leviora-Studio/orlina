@@ -12,7 +12,7 @@ import { registrationSchema, validRedirect } from "../lib/mcp-oauth";
 import { reportErrorMessage } from "../lib/reports/errors";
 import { createSlotLimiter } from "../lib/concurrency";
 import { isLinkLocalAddress, smtpTargetError } from "../lib/url-guard";
-import { inspectP12 } from "../lib/cert";
+import { inspectP12Isolated } from "../lib/cert";
 import { wordTemplateFixture } from "./word-template-fixture";
 
 const W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
@@ -141,7 +141,7 @@ test("ORL-SEC-034: SMTP targets are checked against their resolved addresses", a
   assert.equal(await smtpTargetError("smtp.example.org", "starttls", resolver(["93.184.216.34"])), null);
 });
 
-test("ORL-SEC-011: certificate names are sanitized before storage", { timeout: 120_000 }, () => {
+test("ORL-SEC-011: certificate names are sanitized before storage", { timeout: 120_000 }, async () => {
   const keys = forge.pki.rsa.generateKeyPair(1024);
   const cert = forge.pki.createCertificate();
   cert.publicKey = keys.publicKey;
@@ -153,5 +153,5 @@ test("ORL-SEC-011: certificate names are sanitized before storage", { timeout: 1
   cert.setIssuer(attrs);
   cert.sign(keys.privateKey, forge.md.sha256.create());
   const p12 = Buffer.from(forge.asn1.toDer(forge.pkcs12.toPkcs12Asn1(keys.privateKey, [cert], "pass", { algorithm: "3des", count: 2048 })).getBytes(), "binary");
-  assert.equal(inspectP12(p12, "pass").subjectCN, "Seal Test");
+  assert.equal((await inspectP12Isolated(p12, "pass")).subjectCN, "Seal Test");
 });

@@ -17,6 +17,7 @@ import { canAccessBoard, canEditBoard, getBoardById } from "@/lib/authz";
 import { absPath, deleteStoredFile, saveAntragBuffer } from "@/lib/attachments";
 import { activeRows } from "@/lib/trash-visibility";
 import { getVisibleFieldKeys } from "@/lib/board-fields";
+import { visibleCardNumber } from "@/lib/card-field-projection";
 import { documentHasSignatures } from "@/lib/pdf-incremental";
 import { getReceiptBranding } from "@/lib/receipt-branding";
 import { renderDecisionPdf } from "@/lib/application-portal/pdf";
@@ -183,12 +184,15 @@ export async function generateDecision(user: User, cardId: number, decision: "ap
   const payload = versionPayload(version);
   const decidedAt = new Date();
   const titles = decision === "approved" ? await itemPlanTitles(cardId) : new Map<number, { code: string; label: string }>();
+  // Der Bescheid ist nach der Sperre über den Status-Link abrufbar: ausgeblendete Felder bleiben draußen.
+  const fieldKeys = await getVisibleFieldKeys(previewBoard.id);
+  const number = visibleCardNumber(preview.number, fieldKeys);
   const bytes = Buffer.from(await renderDecisionPdf({
-    decision, number: preview.number, title: preview.title, applicant: payload.applicant.name, decidedAt,
+    decision, number, title: preview.title, applicant: payload.applicant.name, decidedAt,
     items: items.map((item) => ({ position: item.position, annex: item.annex, label: item.label, productName: item.productName, requestedCents: item.requestedCents, approvedCents: item.approvedCents, productUrl: item.productUrl, offers: item.offers, offerReason: item.offerReason, budgetTitle: titles.get(item.id)?.label ?? null })),
-    applicantNote: preview.applicantNote, branding: await getReceiptBranding(payload.locationId != null ? { kind: "location", id: payload.locationId } : undefined),
+    applicantNote: fieldKeys.has("applicant_note") ? preview.applicantNote : null, branding: await getReceiptBranding(payload.locationId != null ? { kind: "location", id: payload.locationId } : undefined),
   }));
-  const saved = await saveAntragBuffer(cardId, decisionFileName(preview.number, decision), bytes, "application/pdf");
+  const saved = await saveAntragBuffer(cardId, decisionFileName(number, decision), bytes, "application/pdf");
   // Prüfsumme eines zu ersetzenden Bescheids außerhalb der Kartensperre ermitteln.
   const previous = await decisionAttachment(cardId);
   const hashes = previous ? await prehashStoredFiles([{ fileTable: "attachments", fileId: previous.id, path: previous.path }]) : undefined;

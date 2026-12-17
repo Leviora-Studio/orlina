@@ -7,7 +7,7 @@
 // Anweisungsvorlage), damit Korrekturen überall gleich greifen.
 
 import { applyPdfEdits, type FieldEdit, type TextEdit } from "@/lib/pdf-edit";
-import { decryptUserCert, inspectP12 } from "@/lib/cert";
+import { CertError, decryptUserCert, inspectP12Isolated } from "@/lib/cert";
 import { readSignature } from "@/lib/signature";
 import { signPdf, type SignPlacement } from "@/lib/sign";
 import type { User } from "@/lib/db/schema";
@@ -126,7 +126,7 @@ export async function applyEditsAndSign(
       };
     }
     try {
-      const info = inspectP12(cert.p12, cert.passphrase);
+      const info = await inspectP12Isolated(cert.p12, cert.passphrase, `user:${user.id}`);
       const now = new Date();
       if (info.notBefore > now) {
         return { ok: false, error: "Dein Signatur-Zertifikat ist noch nicht gültig." };
@@ -139,7 +139,9 @@ export async function applyEditsAndSign(
       return {
         ok: false,
         error:
-          "Signatur-Zertifikat oder Passwort ungültig — bitte in den Konto-Einstellungen prüfen.",
+          e instanceof CertError && e.busy
+            ? e.message
+            : "Signatur-Zertifikat oder Passwort ungültig — bitte in den Konto-Einstellungen prüfen.",
       };
     }
     const dateLabel =
@@ -167,13 +169,14 @@ export async function applyEditsAndSign(
             ? input.signature.location.slice(0, 120)
             : undefined,
         placement: sanitizePlacement(input.signature.placement),
+        slotKey: `user:${user.id}`,
       });
       signed = true;
     } catch (e) {
       console.error("[pdf-sign] signPdf failed:", pdfErrorSummary(e));
       return {
         ok: false,
-        error: "Signieren fehlgeschlagen — Zertifikat oder Passwort prüfen.",
+        error: e instanceof CertError && e.busy ? e.message : "Signieren fehlgeschlagen — Zertifikat oder Passwort prüfen.",
       };
     }
   }

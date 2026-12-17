@@ -10,6 +10,7 @@ import { canAccessBoard } from "@/lib/authz";
 import { visibleFieldKeysLoader } from "@/lib/board-fields";
 import { maskHiddenFinanceCardFields } from "@/lib/card-field-projection";
 import { cashbookPermission } from "./access";
+import { isAccountYearArchived, isFiscalYearArchived } from "@/lib/archive-access";
 import { effectiveCashbookEntries } from "./projection";
 import type { AntragRow } from "@/lib/finance-data";
 
@@ -19,6 +20,10 @@ export async function cashbookFinanceProjection(fb:FinanceBoard,sourceIds:number
     // System-owned overviews (fiscal years) read all sources; others need the owner's cashbook access.
     const owner=ownerRow?asResourceViewer(ownerRow):undefined;
     if(!book||!owner||!ownerRow?.isSystem&&!["manage","read","write"].includes(await cashbookPermission(owner,book)??"")) throw new Error("Der Eigentümer der Finanzübersicht benötigt weiterhin Lesezugriff auf das verknüpfte Kassenbuch.");
+    // Archivgrenze: Eine offene Übersicht liest weder archivierte Kassenbücher noch Karten archivierter
+    // Antragsboards, auch wenn ihr Eigentümer (Admin, System) das Archiv sehen darf.
+    const financeArchived=await isAccountYearArchived(fb.accountId,fb.year);
+    if(!financeArchived&&await isAccountYearArchived(book.accountId,book.year)) throw new Error("Das verknüpfte Kassenbuch gehört zu einem archivierten Haushaltsjahr.");
     const posted=effectiveCashbookEntries(await db.select().from(cashbookEntries).where(trashAnd(activeRows.cashbookEntries, eq(cashbookEntries.cashbookId,book.id)))).filter(entry=>entry.state==="posted");
     const actual=new Map<string,number>(),live=new Map<string,number>();
     const paidByCard=new Map<number,Map<string,number>>();
@@ -36,7 +41,7 @@ export async function cashbookFinanceProjection(fb:FinanceBoard,sourceIds:number
     const boardIds=[...new Set(allCards.map(card=>card.boardId))];
     const sourceBoards=boardIds.length?await db.select().from(boards).where(trashAnd(activeRows.boards, inArray(boards.id,boardIds))):[];
     const readableBoards=new Set<number>();
-    for(const board of sourceBoards)if(await canAccessBoard(owner,board))readableBoards.add(board.id);
+    for(const board of sourceBoards)if((financeArchived||!await isFiscalYearArchived(board.fiscalYearId))&&await canAccessBoard(owner,board))readableBoards.add(board.id);
     const cardRows:AntragRow[]=[];
     const fieldsOf=visibleFieldKeysLoader();
     for(const id of new Set([...cardIds,...linkedIds])){

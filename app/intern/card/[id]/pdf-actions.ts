@@ -4,6 +4,7 @@
 "use server";
 
 import { isPortalApplicationPdf, recordDecisionHash } from "@/lib/application-portal/review";
+import { verifyStoredApplicationPdf } from "@/lib/application-portal/verify";
 import { activeRows } from "@/lib/trash-visibility";
 import { and as trashAnd } from "drizzle-orm";
 import { readFile } from "node:fs/promises";
@@ -83,7 +84,8 @@ export async function savePdfEditsAction(
     .where(trashAnd(activeRows.cards, eq(cards.id, att.cardId)))
     .limit(1);
   const board = card ? await getBoardById(card.boardId) : null;
-  if (!card || !board || !(await canEditBoard(user, board))) return notFound;
+  // Leih-Systemboards: Tracking-Karten werden ausschließlich über das Inventar verwaltet.
+  if (!card || !board || board.inventoryBoardId != null || !(await canEditBoard(user, board))) return notFound;
   const visible = await getVisibleFieldKeys(board.id);
   if (!isCardAttachmentVisible(att, visible)) return notFound;
   if (att.mime !== "application/pdf") {
@@ -116,6 +118,10 @@ export async function savePdfEditsAction(
     pdf = await readFile(absPath(att.path));
   } catch {
     return { ok: false, error: "Originaldatei nicht lesbar." };
+  }
+  // Nur den dokumentierten Bescheid signieren: veränderte Bytes erhielten sonst eine neue, vertrauenswürdige Prüfsumme.
+  if (att.kind === "decision" && !(await verifyStoredApplicationPdf(att.id, pdf))) {
+    return { ok: false, error: "Der gespeicherte Antragsbescheid stimmt nicht mit der dokumentierten Prüfsumme überein. Bitte den Bescheid neu erzeugen." };
   }
 
   // Gemeinsamer Kern mit Inventar und Anweisungsvorlage (Bearbeiten + Signieren).

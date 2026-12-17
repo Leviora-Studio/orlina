@@ -11,7 +11,7 @@ import { db } from "@/lib/db";
 import { boards, inventoryBoards, smtpSettings, emailConfirmationSettings, emailOutbox } from "@/lib/db/schema";
 import { encryptSecret } from "@/lib/crypto";
 import { emailAddressSchema } from "@/lib/email-validation";
-import { mailTransport } from "@/lib/email";
+import { checkedMailTransport } from "@/lib/email";
 import { isCanonicalHost, isPublicHost, smtpTargetError } from "@/lib/url-guard";
 import { rateLimit } from "@/lib/rate-limit";
 import { sanitizeSingleLine } from "@/lib/text";
@@ -25,15 +25,16 @@ export async function saveSmtpAction(_previous: EmailState, form: FormData): Pro
   // Zahlen-Hosts wie 2130706433 oder 0x8.8.8.8 würden die TLS-Pflicht unterlaufen.
   if (!isCanonicalHost(data.host)) return { error: "Bitte den SMTP-Host als Namen oder als IP-Adresse in üblicher Schreibweise angeben." };
   if (data.security === "none" && isPublicHost(data.host)) return { error: "Für öffentliche SMTP-Server ist TLS oder STARTTLS erforderlich." };
-  // Aufgelöste Adressen prüfen: Link-Local/Metadata nie, unverschlüsselt nur intern.
-  const targetError = await smtpTargetError(data.host, data.security);
-  if (targetError) return { error: targetError };
   const [old] = await db.select().from(smtpSettings).where(eq(smtpSettings.id, 1));
   if (data.username && data.username !== old?.username && !data.password) return { error: "Bei neuem Benutzernamen bitte auch das Passwort eingeben." };
   // Das gespeicherte Passwort nie ungefragt an einen anderen Server oder über eine schwächere Verbindung senden.
   if (data.username && !data.password && old?.passwordEnc && (data.host.toLowerCase() !== old.host.toLowerCase() || data.port !== old.port || data.security !== old.security)) return { error: "Bei geändertem Server, Port oder Verschlüsselung bitte das SMTP-Passwort erneut eingeben." };
   const passwordEnc = !data.username ? null : data.password ? encryptSecret(data.password) : old?.passwordEnc ?? null;
   if (data.username && !passwordEnc) return { error: "Für SMTP-Anmeldung ist ein Passwort erforderlich. Für ein Relay ohne Anmeldung Benutzername leer lassen." };
+  // Aufgelöste Adressen prüfen: Link-Local/Metadata nie, unverschlüsselt nur intern.
+  // Versand und Verbindungstest prüfen das Ziel unmittelbar vor jeder Verbindung erneut.
+  const targetError = await smtpTargetError(data.host, data.security);
+  if (targetError) return { error: targetError };
   const values = { enabled: form.get("enabled") === "on", host: data.host, port: data.port, security: data.security, username: data.username || null, passwordEnc, fromEmail: data.fromEmail, fromName: sanitizeSingleLine(form.get("fromName")).slice(0, 100) || "Orlina", replyTo: data.replyTo || null };
   await db.insert(smtpSettings).values(values).onConflictDoUpdate({ target: smtpSettings.id, set: values });
   revalidatePath("/admin/email");
@@ -44,10 +45,9 @@ export async function verifySmtpAction(_previous: EmailState): Promise<EmailStat
   if (!rateLimit(`smtp-verify:${user.id}`, 5, 60_000)) return { error: "Zu viele Verbindungstests. Bitte kurz warten." };
   const [config] = await db.select().from(smtpSettings).where(eq(smtpSettings.id, 1));
   if (!config) return { error: "Bitte zuerst SMTP speichern." };
-  const security = config.security === "tls" || config.security === "starttls" ? config.security : "none";
-  const targetError = await smtpTargetError(config.host, security);
-  if (targetError) return { error: targetError };
-  const transport = mailTransport(config);
+  const checked = await checkedMailTransport(config);
+  if ("error" in checked) return { error: checked.error };
+  const transport = checked.transport;
   try { await transport.verify(); return { success: "Verbindung und Anmeldung erfolgreich geprüft. Es wurde keine E-Mail versendet." }; }
   catch { return { error: "SMTP-Verbindung oder Anmeldung fehlgeschlagen. Bitte Einstellungen prüfen." }; }
   finally { transport.close(); }

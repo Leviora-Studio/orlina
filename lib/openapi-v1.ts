@@ -218,6 +218,9 @@ const cardExample = {
   boardId: 1,
   statusId: 10,
   statusName: "Eingegangen",
+  lockedAt: null,
+  lockedBy: null,
+  publicStatusId: 10,
   position: 0,
   title: "Grillabend am FB5",
   locationId: 4,
@@ -380,7 +383,7 @@ Die **öffentliche** API für native Apps ist getrennt dokumentiert unter \`/api
             content: {
               "application/json": {
                 schema: { $ref: "#/components/schemas/CardList" },
-                example: { cards: [cardExample] },
+                example: { cards: [cardExample], pagination: { limit: 50, offset: 0, hasMore: false } },
               },
             },
           },
@@ -455,6 +458,7 @@ Die **öffentliche** API für native Apps ist getrennt dokumentiert unter \`/api
                 schema: { $ref: "#/components/schemas/CardList" },
                 example: {
                   cards: [{ ...cardExample, boardName: "Antragsboard" }],
+                  pagination: { limit: 50, offset: 0, hasMore: false },
                 },
               },
             },

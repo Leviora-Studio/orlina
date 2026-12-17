@@ -14,7 +14,7 @@ import { publicDraftFromVersion } from "../lib/application-portal/versions";
 import { isPublicStatusAttachment } from "../lib/public-status";
 import { swaggerHtml, SWAGGER_CSP, serveSwaggerAsset, SWAGGER_INIT_FILE } from "../lib/swagger-ui";
 import { inspectWordTemplate } from "../lib/meetings/word-template";
-import { CertError, inspectP12, MAX_P12_ITERATIONS } from "../lib/cert";
+import { CertError, inspectP12Isolated, MAX_P12_ITERATIONS } from "../lib/cert";
 import { unzipOffice, zip } from "../lib/zip";
 import { wordTemplateFixture } from "./word-template-fixture";
 import type { ApplicationItem, ApplicationVersion } from "../lib/db/schema";
@@ -57,13 +57,16 @@ test("ORL-R2-023: verification accepts only PDF headers and limits concurrency",
   assert.equal(looksLikePdf(Buffer.from("PK\u0003\u0004not a pdf")), false);
   let release!: () => void;
   const gate = new Promise<void>((resolve) => { release = resolve; });
-  // Öffentlich ein Platz, intern zwei (eine je Person) – getrennt voneinander (Runde 3, ORL-SEC-015).
-  const busy = [withVerifySlot("public", null, () => gate), withVerifySlot("internal", "user:1", () => gate), withVerifySlot("internal", "user:2", () => gate)];
-  await assert.rejects(withVerifySlot("public", null, async () => "second public"), VerifyBusyError);
+  // Öffentlich und intern je zwei Plätze, einer je Client bzw. Person – getrennt voneinander
+  // (Runde 3, ORL-SEC-015; Runde 4, ORL-025: ein Client blockiert die öffentliche Prüfung nicht allein).
+  const busy = [withVerifySlot("public", "ip:a", () => gate), withVerifySlot("internal", "user:1", () => gate), withVerifySlot("internal", "user:2", () => gate)];
+  await assert.rejects(withVerifySlot("public", "ip:a", async () => "same client"), VerifyBusyError);
+  busy.push(withVerifySlot("public", "ip:b", () => gate));
+  await assert.rejects(withVerifySlot("public", "ip:c", async () => "third public"), VerifyBusyError);
   await assert.rejects(withVerifySlot("internal", "user:3", async () => "third internal"), VerifyBusyError);
   release();
   await Promise.all(busy);
-  assert.equal(await withVerifySlot("public", null, async () => "free again"), "free again");
+  assert.equal(await withVerifySlot("public", "ip:a", async () => "free again"), "free again");
   const held = withVerifySlot("public", null, () => gate.then(() => new Promise<void>((resolve) => setTimeout(resolve, 20))));
   assert.equal(await withVerifySlot("internal", "user:1", async () => "internal unaffected"), "internal unaffected");
   await held;
@@ -128,7 +131,7 @@ test("ORL-R2-002: Word templates fail closed on quoted fields, deleted instructi
   assert.doesNotThrow(() => inspectWordTemplate(withBody(`<w:p><w:fldSimple w:instr=' NUMPAGES '/></w:p>`)));
 });
 
-test("ORL-R2-001: .p12 files with excessive key-derivation iterations are rejected before deriving", { timeout: 120_000 }, () => {
+test("ORL-R2-001: .p12 files with excessive key-derivation iterations are rejected before deriving", { timeout: 120_000 }, async () => {
   const keys = forge.pki.rsa.generateKeyPair(1024);
   const cert = forge.pki.createCertificate();
   cert.publicKey = keys.publicKey;
@@ -140,9 +143,9 @@ test("ORL-R2-001: .p12 files with excessive key-derivation iterations are reject
   cert.setIssuer(attrs);
   cert.sign(keys.privateKey, forge.md.sha256.create());
   const build = (count: number) => Buffer.from(forge.asn1.toDer(forge.pkcs12.toPkcs12Asn1(keys.privateKey, [cert], "pass", { algorithm: "3des", count })).getBytes(), "binary");
-  assert.equal(inspectP12(build(2048), "pass").subjectCN, "Synthetic Test");
+  assert.equal((await inspectP12Isolated(build(2048), "pass")).subjectCN, "Synthetic Test");
   const oversized = build(MAX_P12_ITERATIONS + 1);
   const started = Date.now();
-  assert.throws(() => inspectP12(oversized, "pass"), CertError);
+  await assert.rejects(inspectP12Isolated(oversized, "pass"), CertError);
   assert.ok(Date.now() - started < 5_000, "rejected before the expensive derivation");
 });

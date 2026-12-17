@@ -11,12 +11,13 @@ import { BUDGET_FIELDS } from "@/lib/card-budget";
 import { loadBudgetPositions } from "@/lib/card-budget-db";
 
 /** Caller must authorize board access first. Read revision, totals and rows from one snapshot. */
-export async function serializeApiCardDetail(cardId: number, visible: Set<string>, boardName?: string) {
+export async function serializeApiCardDetail(cardId: number, visible: Set<string>, boardName?: string, expectedBoardId?: number) {
   return db.transaction(async (tx) => {
     const [row] = await tx.select({ card: cards, statusName: boardStatuses.name })
       .from(cards).innerJoin(boardStatuses, trashAnd(activeRows.boardStatuses, eq(boardStatuses.id, cards.statusId)))
       .where(trashAnd(activeRows.cards, eq(cards.id, cardId)));
-    if (!row) return null;
+    // Boardbeschränkte Freigaben: nur Karten, die noch auf dem geprüften Board liegen.
+    if (!row || expectedBoardId != null && row.card.boardId !== expectedBoardId) return null;
     const assignees = await tx.select({ userId: cardAssignees.userId })
       .from(cardAssignees).where(eq(cardAssignees.cardId, cardId));
     const budgetPositions = (await loadBudgetPositions(cardId, tx)).map((position) => {

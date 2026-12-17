@@ -96,14 +96,31 @@ export type LimitedBody =
 export async function readLimitedBody(
   req: Request,
   maxBytes: number,
+  timeoutMs?: number,
 ): Promise<LimitedBody> {
   const reader = req.body?.getReader();
   if (!reader) return { ok: true, body: new ArrayBuffer(0) };
   const chunks: Uint8Array[] = [];
   let total = 0;
+  // Optionale Gesamtfrist: Ein langsam tröpfelnder Client hält sonst begrenzte
+  // Plätze (z. B. für große MCP-Uploads) beliebig lange.
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const expired =
+    timeoutMs != null
+      ? new Promise<"timeout">((resolve) => {
+          timer = setTimeout(() => resolve("timeout"), timeoutMs);
+        })
+      : null;
   try {
     for (;;) {
-      const { done, value } = await reader.read();
+      const next = reader.read();
+      const result = expired ? await Promise.race([next, expired]) : await next;
+      if (result === "timeout") {
+        next.catch(() => {});
+        await reader.cancel().catch(() => {});
+        return { ok: false, reason: "unreadable" };
+      }
+      const { done, value } = result;
       if (done) break;
       if (!value) continue;
       total += value.length;
@@ -115,6 +132,8 @@ export async function readLimitedBody(
     }
   } catch {
     return { ok: false, reason: "unreadable" };
+  } finally {
+    if (timer) clearTimeout(timer);
   }
   const out = new Uint8Array(total);
   let off = 0;

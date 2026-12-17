@@ -64,7 +64,7 @@ test("Karten-Token einer Leihkarte ist kein Antrags-Token", async (t) => {
     .returning();
   const [inv] = await db
     .insert(inventoryBoards)
-    .values({ name: `LoanTok ${suffix}`, ownerId: user.id })
+    .values({ name: `LoanTok ${suffix}`, ownerId: user.id, isPublic: true })
     .returning();
   await createLoanBoardForInventory(inv, `LoanTok ${suffix} – Vorgänge`);
 

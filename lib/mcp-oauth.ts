@@ -385,6 +385,13 @@ export async function pruneMcpCredentials() {
   await db
     .delete(mcpCodes)
     .where(lt(mcpCodes.expiresAt, new Date(Date.now() - 86400_000)));
+  // Widerrufene Freigaben nach 24 Stunden endgültig entfernen (samt Codes, Tokens und
+  // Boardauswahl). Ein danach wiederverwendeter Code oder Refresh-Token ist schlicht
+  // unbekannt; sonst hielten widerrufene Freigaben ihre Registrierung für immer fest und
+  // füllten den globalen Deckel von /oauth/register dauerhaft.
+  await db
+    .delete(mcpGrants)
+    .where(lt(mcpGrants.revokedAt, new Date(Date.now() - MCP_REVOKED_GRANT_TTL_MS)));
   // Unbenutzte dynamische Registrierungen (nie eine Freigabe) nach zwei Stunden
   // entfernen, sonst füllten anonyme Registrierungen den globalen Deckel
   // (/oauth/register) dauerhaft und sperrten neue MCP-Verbindungen aus.
@@ -400,14 +407,17 @@ export async function pruneMcpCredentials() {
 
 /** Aufbewahrung nie genutzter Registrierungen und globaler Deckel für /oauth/register. */
 export const MCP_UNUSED_CLIENT_TTL_MS = 2 * 3600_000;
+/** Aufbewahrung widerrufener Freigaben (Erkennung wiederverwendeter Codes/Tokens). */
+export const MCP_REVOKED_GRANT_TTL_MS = 86400_000;
 export const MCP_MAX_CLIENTS = 10_000;
 /** Laufende Anmeldungen (Code 5 min) behalten ihre frische Registrierung auch bei vollem Deckel. */
 const MCP_EVICTION_GRACE_MS = 15 * 60_000;
 
 /**
  * Legt eine dynamische Registrierung an. Ist der globale Deckel erreicht, wird die
- * älteste nie genutzte Registrierung verdrängt (statt alle neuen abzuweisen); nur wenn
- * es keine solche gibt, schlägt die Registrierung fehl.
+ * älteste Registrierung ohne aktive Freigabe verdrängt (statt alle neuen abzuweisen;
+ * widerrufene Freigaben werden mit entfernt); nur wenn es keine solche gibt, schlägt
+ * die Registrierung fehl.
  */
 export async function insertMcpClient(values: { id: string; name: string; redirectUris: string[] }, executor: typeof db = db): Promise<boolean> {
   return executor.transaction(async (tx: Tx) => {
@@ -418,7 +428,7 @@ export async function insertMcpClient(values: { id: string; name: string; redire
       const needed = count - MCP_MAX_CLIENTS + 1;
       const candidates = await tx.execute<{ id: string }>(sql`select c.id from ${mcpClients} c
         where c.created_at < ${new Date(Date.now() - MCP_EVICTION_GRACE_MS)}
-          and not exists (select 1 from ${mcpGrants} g where g.client_id = c.id)
+          and not exists (select 1 from ${mcpGrants} g where g.client_id = c.id and g.revoked_at is null)
         order by c.created_at asc limit ${needed}`);
       if (candidates.rows.length < needed) return false;
       await tx.delete(mcpClients).where(inArray(mcpClients.id, candidates.rows.map((row) => row.id)));

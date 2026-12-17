@@ -14,6 +14,7 @@ import { dbErrorWithoutParams } from "@/lib/db-errors";
 import { isFeedbackToken } from "@/lib/public-feedback-submission";
 import { isArchiveTriggerEnabled } from "@/lib/board-trigger-policy";
 import { publicGates } from "@/lib/public-workflow";
+import { isPublicFinalStatus } from "@/lib/application-board-roles";
 import { getVisibleFieldKeys } from "@/lib/board-fields";
 
 /**
@@ -188,7 +189,7 @@ export async function getApplicationStatusByToken(
       .select({
         id: cards.id,
         boardId: cards.boardId,
-        statusId: sql<number>`${cards.publicStatusId}`,
+        statusId: sql<number | null>`${cards.publicStatusId}`,
         lockedAt: cards.lockedAt,
         withdrawnAt: cards.withdrawnAt,
         number: cards.number,
@@ -217,12 +218,17 @@ export async function getApplicationStatusByToken(
   // Board-Gates: bestimmen, ob/welcher „Einreichen"-Knopf erscheint.
   const [board] = await db
     .select({
+      id: boards.id,
       resubmitStatusId: boards.resubmitStatusId,
       receiptToStatusId: boards.receiptToStatusId,
       inventoryBoardId: boards.inventoryBoardId,
       attachmentFields: boards.attachmentFields,
       isApplicationBoard: boards.isApplicationBoard,
       closedAt: boards.closedAt,
+      completedStatusId: boards.completedStatusId,
+      expiredStatusId: boards.expiredStatusId,
+      rejectedStatusId: boards.rejectedStatusId,
+      withdrawnStatusId: boards.withdrawnStatusId,
     })
     .from(boards)
     .where(trashAnd(activeRows.boards, eq(boards.id, row.boardId)))
@@ -298,15 +304,16 @@ export async function getApplicationStatusByToken(
     canReceipt,
     number: visible.has("number") ? row.number : null,
     title: row.title,
-    applicant: row.applicant,
+    applicant: visible.has("applicant") ? row.applicant : null,
     statusName: row.statusName,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
     resubmittedAt: row.resubmittedAt,
     applicantNote: visible.has("applicant_note") ? row.applicantNote : null,
     archived,
-    // Exakt die Bedingung der Webansicht: Uploads entfallen erst mit dem Archiv.
-    canUploadDocuments: !archived && !row.lockedAt && !row.withdrawnAt,
+    // Exakt die Bedingung der Webansicht (lib/public-workflow.ts): Archiv, Sperre, Rückzug und
+    // Abschlussspalten beenden allgemeine Nachträge.
+    canUploadDocuments: !archived && !row.lockedAt && !row.withdrawnAt && !(await isPublicFinalStatus(board, row.statusId)),
     submitMode: canResubmit ? "resubmission" : canReceipt ? "receipt" : null,
     documents,
   };

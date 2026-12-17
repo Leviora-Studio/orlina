@@ -61,12 +61,13 @@ export default async function InventoryLoanPage({
   const item = await getInventoryItemById(loan.itemId);
   if (!item) notFound();
   const { user, board } = await requireInventoryBoardAccess(item.boardId);
-  // Gruppe/Karte stehen fest → alle Folgedaten parallel laden.
-  const isGroupLoan = item.groupName != null;
-  const [canEdit, visible, allDocs, rawLoanItems, confirmedQty, rawAddableUnits, cardProgress] =
+  // Gruppenzugehörigkeit ist ein ausblendbares Feld: Ohne sichtbares Feld „Gruppe“ werden
+  // weder Gruppenmitglieder angeboten noch Stücke einer Gruppe ergänzt.
+  const visible = await getVisibleInventoryFieldKeys(board.id);
+  const isGroupLoan = item.groupName != null && visible.has("group");
+  const [canEdit, allDocs, rawLoanItems, confirmedQty, rawAddableUnits, cardProgress] =
     await Promise.all([
       canEditInventoryBoard(user, board),
-      getVisibleInventoryFieldKeys(board.id),
       listLoanAttachments(loan.id),
       getLoanItems(loan.id),
       getConfirmedQuantity(loan.id),

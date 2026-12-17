@@ -108,8 +108,9 @@ test("fork A audit fixes: portal documents, student IDs, uploads, archive restor
     assert.equal(await active(decision.id), undefined);
 
     // ORL-011: only the latest hash of a live decision verifies; fail closed without hash.
-    const draftBytes = Buffer.from(`%PDF-1.4 unsigned draft ${suffix}`);
-    const signedBytes = Buffer.concat([draftBytes, Buffer.from(` signed ${suffix}`)]);
+    // Gespeicherte PDFs enden mit %%EOF; nur an diesen Stellen wird nach Präfixen gesucht (Runde 4).
+    const draftBytes = Buffer.from(`%PDF-1.4 unsigned draft ${suffix}\n%%EOF\n`);
+    const signedBytes = Buffer.concat([draftBytes, Buffer.from(`signed ${suffix}\n%%EOF\n`)]);
     const live = await stored("decision", signedBytes);
     assert.equal(await verifyStoredApplicationPdf(live.id, signedBytes), false, "no recorded hash → not genuine");
     await db.insert(s.decisionHashes).values([{ cardId: card.id, attachmentId: live.id, sha256: sha(draftBytes), length: draftBytes.length }, { cardId: card.id, attachmentId: live.id, sha256: sha(signedBytes), length: signedBytes.length }]);

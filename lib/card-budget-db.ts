@@ -36,10 +36,16 @@ export async function budgetDisplayForCards(cardIds: number[]) {
   return result;
 }
 
+/** Die Karte liegt inzwischen auf einem anderen Board (z. B. Jahresübertrag). */
+export class BudgetCardMovedError extends Error {}
+
 /** Call inside the same transaction as the card update, never before it. */
-export async function guardBudgetCardUpdate(tx: Tx, cardId: number, update: Partial<typeof cards.$inferInsert>) {
+export async function guardBudgetCardUpdate(tx: Tx, cardId: number, update: Partial<typeof cards.$inferInsert>, expectedBoardId?: number) {
   const [fresh] = await tx.select().from(cards).where(trashAnd(activeRows.cards, eq(cards.id, cardId))).for("update");
   if (!fresh) throw new BudgetValidationError("Karte nicht gefunden.");
+  // Zuerst die Board-Identität: Zustandsmeldungen (Sperre, Modus) einer Karte auf einem
+  // fremden Board dürfen nicht nach außen gelangen.
+  if (expectedBoardId != null && fresh.boardId !== expectedBoardId) throw new BudgetCardMovedError();
   if (fresh.lockedAt && Object.keys(update).some(key=>!["statusId","position","updatedAt","doneSince"].includes(key))) throw new BudgetValidationError("Diese Karte ist dauerhaft gesperrt. Nur Spaltenwechsel bleiben möglich.");
   if (Object.keys(BUDGET_FIELDS).some((key) => key in update)) {
     if (fresh.budgetMode === "positions") throw new BudgetValidationError("Beträge, Haushaltstitel und Konten werden über die Haushaltspositionen bearbeitet; Gesamtsummen sind automatisch berechnet.");

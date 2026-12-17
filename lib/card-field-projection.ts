@@ -52,9 +52,24 @@ function projectLifecycleDetail(detail: string | null): string | null {
   return detail;
 }
 
+/**
+ * Externe API: Antragspositionen (Bezeichnungen) und davon-Positionen des Haushaltsplans gehören
+ * nicht zum Vertrag; Beträge, Konten und Haushaltstitel bleiben (wie unter /budget-plan).
+ */
+export function apiBudgetPlanDetail(detail: string | null): string | null {
+  if (detail == null) return null;
+  return detail
+    .split("\n")
+    .map((line) => /^\d+\. /.test(line)
+      ? line.replace(/( · HT )(.*)$/, (_match, prefix: string, rest: string) =>
+          prefix + rest.replace(/ · Position (?:\d+: .*|einer früheren Fassung)$/, "").replace(/ \(.*\)$/, ""))
+      : line)
+    .join("\n");
+}
+
 /** Historical free-form details can retain disabled values and private paths. */
-export function visibleActivityDetail(event: { type: string; detail: string | null }, visible: ReadonlySet<string>, applicationBoard = false): string | null {
-  if (event.type === "budget_plan" || event.type === "budget_plan_correction") return applicationBoard ? event.detail : event.type === "budget_plan" ? "Haushaltstitel-Einplanung aktualisiert" : "Korrektureintrag der Einplanung";
+export function visibleActivityDetail(event: { type: string; detail: string | null }, visible: ReadonlySet<string>, applicationBoard = false, forApi = false): string | null {
+  if (event.type === "budget_plan" || event.type === "budget_plan_correction") return applicationBoard ? (forApi ? apiBudgetPlanDetail(event.detail) : event.detail) : event.type === "budget_plan" ? "Haushaltstitel-Einplanung aktualisiert" : "Korrektureintrag der Einplanung";
   if (event.type === "status" || event.type === "created") return projectLifecycleDetail(event.detail);
   if (event.type === "assignee") return visible.has("assignee") ? event.detail : null;
   if (event.type === "deadline") return visible.has("deadline") ? event.detail : null;

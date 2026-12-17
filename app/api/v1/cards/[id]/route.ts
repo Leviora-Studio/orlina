@@ -56,7 +56,7 @@ export async function GET(
   if (r instanceof NextResponse) return r;
 
   const visible = await getVisibleFieldKeys(r.board.id);
-  const detail = await serializeApiCardDetail(r.card.id, visible, r.board.name);
+  const detail = await serializeApiCardDetail(r.card.id, visible, r.board.name, r.board.id);
   return detail ? NextResponse.json(detail) : apiError(404, "Karte nicht gefunden.");
 }
 
@@ -95,7 +95,7 @@ export async function PATCH(
   const result = await updateCardViaApi(r.ctx.user, r.board, r.card, parsed.data);
   if (!result.ok) return apiError(result.status, result.error);
   const visible = await getVisibleFieldKeys(r.board.id);
-  const detail = await serializeApiCardDetail(result.value.id, visible);
+  const detail = await serializeApiCardDetail(result.value.id, visible, undefined, r.board.id);
   return detail ? NextResponse.json(detail) : apiError(404, "Karte nicht gefunden.");
 }
 
@@ -119,7 +119,7 @@ export async function DELETE(
   const body=await readApiJson(req);
   if(!body.ok)return body.response;
   const parsed=deleteCardSchema.safeParse(body.body);if(!parsed.success)return apiError(400,"Bitte zum Bestätigen LÖSCHEN im Feld confirmation übergeben.");
-  try { await deleteCardViaApi(r.ctx.user,r.card.id,parsed.data.confirmation); }
+  try { await deleteCardViaApi(r.ctx.user,r.card.id,parsed.data.confirmation,r.board.id); }
   catch (error) {
     if (error instanceof CardFrozenError || error instanceof TrashError) return apiError(409, error.message);
     throw error;

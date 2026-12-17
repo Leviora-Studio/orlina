@@ -5,12 +5,14 @@
 // Grundlage sind die gespeicherten Prüfsummen; hochgeladene Dateien werden nur im
 // Arbeitsspeicher verarbeitet und nie gespeichert.
 import { createHash } from "node:crypto";
-import { and, desc, eq, lte, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, lte, sql } from "drizzle-orm";
 import { db } from "@/lib/db";
 import { applicationVersions, attachments, cards, decisionHashes, sealCertificates } from "@/lib/db/schema";
 import { activeRows } from "@/lib/trash-visibility";
 import { uploadContentError } from "@/lib/attachments";
 import { createSlotLimiter } from "@/lib/concurrency";
+import { getVisibleFieldKeys } from "@/lib/board-fields";
+import { visibleCardNumber } from "@/lib/card-field-projection";
 
 export const MAX_VERIFY_BYTES = 25 * 1024 * 1024;
 
@@ -21,7 +23,7 @@ export const MAX_VERIFY_BYTES = 25 * 1024 * 1024;
  * frei, wird sofort abgewiesen statt gewartet.
  */
 const verifySlots = {
-  public: createSlotLimiter({ global: 1 }),
+  public: createSlotLimiter({ global: 2, perKey: 1 }),
   internal: createSlotLimiter({ global: 2, perKey: 1 }),
 };
 export class VerifyBusyError extends Error {
@@ -65,6 +67,31 @@ const currentDecisionHash = and(
 const HASH_SLICE_BYTES = 1024 * 1024;
 const yieldToEventLoop = () => new Promise<void>((resolve) => setImmediate(resolve));
 
+/**
+ * Mögliche Längen eines enthaltenen bekannten Dokuments: Ein gespeichertes PDF endet mit
+ * `%%EOF` (optional gefolgt von höchstens zwei Zeilenendezeichen). Statt jede bekannte Länge
+ * zu prüfen, werden nur diese Stellen der Datei betrachtet (höchstens MAX_EOF_BOUNDARIES).
+ */
+const MAX_EOF_BOUNDARIES = 256;
+const EOF_MARKER = Buffer.from("%%EOF");
+export function eofBoundaries(bytes: Buffer): number[] {
+  const result = new Set<number>();
+  let found = 0;
+  for (let at = bytes.indexOf(EOF_MARKER); at >= 0 && found < MAX_EOF_BOUNDARIES; at = bytes.indexOf(EOF_MARKER, at + 1)) {
+    found++;
+    let end = at + EOF_MARKER.length;
+    result.add(end);
+    for (let i = 0; i < 2 && end < bytes.length && (bytes[end] === 0x0a || bytes[end] === 0x0d); i++) result.add(++end);
+  }
+  // Nur echte Präfixe: Die Datei muss nach dem bekannten Dokument noch etwas enthalten.
+  return [...result].filter((length) => length < bytes.length);
+}
+
+/** Antragsnummer nur, wenn das Kartenfeld am Board sichtbar ist (auch öffentlich bei der Prüfung). */
+async function shownNumber(boardId: number, number: string | null): Promise<string | null> {
+  return number == null ? null : visibleCardNumber(number, await getVisibleFieldKeys(boardId));
+}
+
 /** Download-Schutz: weicht eine gespeicherte Datei von ihrer Prüfsumme ab, wird sie nicht ausgeliefert. */
 export async function verifyStoredApplicationPdf(attachmentId: number, bytes: Buffer): Promise<boolean> {
   const [version] = await db.select({ sha: applicationVersions.pdfSha256 }).from(applicationVersions).where(eq(applicationVersions.pdfAttachmentId, attachmentId)).limit(1);
@@ -90,22 +117,26 @@ export type VerifyResult =
 export async function verifyDocument(bytes: Buffer, canSeeUnlockedDecision: (cardId: number) => Promise<boolean> = async () => false): Promise<VerifyResult> {
   if (!bytes.length || bytes.length > MAX_VERIFY_BYTES || !looksLikePdf(bytes)) return { status: "unknown" };
   const digest = sha(bytes);
-  const versions = await db.select({ id: applicationVersions.id, cardId: applicationVersions.cardId, version: applicationVersions.version, submittedAt: applicationVersions.submittedAt, supersededAt: applicationVersions.supersededAt, number: cards.number, withdrawnAt: cards.withdrawnAt, sealCompromisedAt: sealCertificates.compromisedAt })
+  const versions = await db.select({ id: applicationVersions.id, cardId: applicationVersions.cardId, version: applicationVersions.version, submittedAt: applicationVersions.submittedAt, supersededAt: applicationVersions.supersededAt, boardId: cards.boardId, number: cards.number, withdrawnAt: cards.withdrawnAt, sealCompromisedAt: sealCertificates.compromisedAt })
     .from(applicationVersions).innerJoin(cards, and(activeRows.cards, eq(cards.id, applicationVersions.cardId))).leftJoin(sealCertificates, eq(sealCertificates.id, applicationVersions.sealCertificateId)).where(eq(applicationVersions.pdfSha256, digest)).limit(1);
   if (versions[0]) {
     const row = versions[0];
-    return { status: "application", number: row.number, version: row.version, submittedAt: row.submittedAt, current: row.supersededAt == null, withdrawn: row.withdrawnAt != null, cardId: row.cardId, sealCompromisedAt: row.sealCompromisedAt ?? null };
+    return { status: "application", number: await shownNumber(row.boardId, row.number), version: row.version, submittedAt: row.submittedAt, current: row.supersededAt == null, withdrawn: row.withdrawnAt != null, cardId: row.cardId, sealCompromisedAt: row.sealCompromisedAt ?? null };
   }
-  const decisions = await db.select({ cardId: decisionHashes.cardId, attachmentId: decisionHashes.attachmentId, recordedAt: decisionHashes.recordedAt, number: cards.number, decision: cards.applicationDecision, lockedAt: cards.lockedAt })
+  const decisions = await db.select({ cardId: decisionHashes.cardId, attachmentId: decisionHashes.attachmentId, recordedAt: decisionHashes.recordedAt, boardId: cards.boardId, number: cards.number, decision: cards.applicationDecision, lockedAt: cards.lockedAt })
     .from(decisionHashes).innerJoin(cards, and(activeRows.cards, eq(cards.id, decisionHashes.cardId))).where(and(eq(decisionHashes.sha256, digest), currentDecisionHash)).orderBy(desc(decisionHashes.id));
   for (const row of decisions) {
-    if (row.lockedAt || await canSeeUnlockedDecision(row.cardId)) return { status: "decision", number: row.number, decision: row.decision, recordedAt: row.recordedAt, cardId: row.cardId };
+    if (row.lockedAt || await canSeeUnlockedDecision(row.cardId)) return { status: "decision", number: await shownNumber(row.boardId, row.number), decision: row.decision, recordedAt: row.recordedAt, cardId: row.cardId };
   }
   // Verändert: Die Datei beginnt mit einem bekannten Dokument, wurde danach aber ergänzt.
-  const candidates = await db.select({ cardId: applicationVersions.cardId, version: applicationVersions.version, length: applicationVersions.pdfLength, sha: applicationVersions.pdfSha256, number: cards.number })
-    .from(applicationVersions).innerJoin(cards, and(activeRows.cards, eq(cards.id, applicationVersions.cardId))).where(lte(applicationVersions.pdfLength, bytes.length - 1));
-  const decisionCandidates = await db.select({ cardId: decisionHashes.cardId, length: decisionHashes.length, sha: decisionHashes.sha256, number: cards.number, lockedAt: cards.lockedAt })
-    .from(decisionHashes).innerJoin(cards, and(activeRows.cards, eq(cards.id, decisionHashes.cardId))).where(and(lte(decisionHashes.length, bytes.length - 1), currentDecisionHash));
+  // Nur Dokumente, deren Länge auf ein `%%EOF` der Datei fällt: begrenzt Abfrage und Hash-Arbeit
+  // unabhängig von der Zahl gespeicherter Dokumente.
+  const boundaries = eofBoundaries(bytes);
+  if (!boundaries.length) return { status: "unknown" };
+  const candidates = await db.select({ cardId: applicationVersions.cardId, version: applicationVersions.version, length: applicationVersions.pdfLength, sha: applicationVersions.pdfSha256, boardId: cards.boardId, number: cards.number })
+    .from(applicationVersions).innerJoin(cards, and(activeRows.cards, eq(cards.id, applicationVersions.cardId))).where(and(lte(applicationVersions.pdfLength, bytes.length - 1), inArray(applicationVersions.pdfLength, boundaries)));
+  const decisionCandidates = await db.select({ cardId: decisionHashes.cardId, length: decisionHashes.length, sha: decisionHashes.sha256, boardId: cards.boardId, number: cards.number, lockedAt: cards.lockedAt })
+    .from(decisionHashes).innerJoin(cards, and(activeRows.cards, eq(cards.id, decisionHashes.cardId))).where(and(lte(decisionHashes.length, bytes.length - 1), inArray(decisionHashes.length, boundaries), currentDecisionHash));
   const lengths = [...new Set([...candidates.map((row) => row.length ?? 0), ...decisionCandidates.map((row) => row.length)])].filter((length) => length > 0).sort((a, b) => a - b);
   if (!lengths.length) return { status: "unknown" };
   // Ein durchlaufender Hash mit Kopien je Länge: linearer Aufwand über die Datei,
@@ -127,10 +158,10 @@ export async function verifyDocument(bytes: Buffer, canSeeUnlockedDecision: (car
     prefixes.set(length, hash.copy().digest("hex"));
   }
   const modified = candidates.find((row) => row.length != null && prefixes.get(row.length) === row.sha);
-  if (modified) return { status: "modified", kind: "application", number: modified.number, version: modified.version, cardId: modified.cardId };
+  if (modified) return { status: "modified", kind: "application", number: await shownNumber(modified.boardId, modified.number), version: modified.version, cardId: modified.cardId };
   for (const row of decisionCandidates) {
     if (prefixes.get(row.length) !== row.sha) continue;
-    if (row.lockedAt || await canSeeUnlockedDecision(row.cardId)) return { status: "modified", kind: "decision", number: row.number, version: null, cardId: row.cardId };
+    if (row.lockedAt || await canSeeUnlockedDecision(row.cardId)) return { status: "modified", kind: "decision", number: await shownNumber(row.boardId, row.number), version: null, cardId: row.cardId };
   }
   return { status: "unknown" };
 }

@@ -90,7 +90,7 @@ export default async function StatusPage({
           <div className="text-xs font-medium text-muted">
             Antragsteller
           </div>
-          <div>{antrag.applicant}</div>
+          <div>{antrag.applicant ?? "—"}</div>
         </div>
         <div>
           <div className="text-xs font-medium text-muted">
