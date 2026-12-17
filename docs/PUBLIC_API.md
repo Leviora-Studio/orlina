@@ -182,13 +182,14 @@ Basis konfiguriert, gilt rückwärtskompatibel `APP_BASE_URL`.
 |------|-----------|
 | 201  | Antrag neu angelegt |
 | 200  | Idempotenz-Replay (zusätzlich `Idempotency-Replayed: true`) |
-| 400  | Ungültige Eingabe, fehlende Pflichtdatei, unzulässiger Dateityp, fehlender/ungültiger `Idempotency-Key` |
+| 400  | Ungültige Eingabe, fehlende Pflichtdatei, deaktivierter optionaler Dateislot (`annex_a`/`annex_b`), unzulässiger Dateityp, fehlender/ungültiger `Idempotency-Key` |
 | 404  | Standort nicht verfügbar |
 | 409  | `Idempotency-Key` bereits für eine **andere** Einreichung oder von einem **anderen Client** verwendet |
 | 413  | Datei oder Request zu groß |
 | 415  | Content-Type ist nicht `multipart/form-data` |
 | 429  | Rate-Limit (mit `Retry-After`) |
 | 500  | Interner Fehler (generische Meldung) |
+| 503  | Upload-Slots vorübergehend erschöpft (mit `Retry-After`) |
 
 ### Fehlerformat
 
@@ -537,7 +538,7 @@ unbegrenzt mit.
 Verglichen wird ein kanonischer SHA-256-Fingerprint aus den **geprüften** Werten
 — also genau denen, die in der Karte landen (bereinigt und getrimmt):
 
-* `locationId`, `title`, `applicant`,
+* `locationId`, `title`, `applicant`, `email`,
 * Vorhandensein jedes der vier Datei-Slots,
 * serverseitig ermitteltem MIME-Typ und **Inhalts-Hash** jeder vorhandenen Datei.
 

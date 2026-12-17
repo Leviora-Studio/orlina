@@ -27,6 +27,7 @@ import { getAccounts } from "@/lib/accounts";
 import { Select } from "@/components/Select";
 import { SubmitButton } from "@/components/SubmitButton";
 import { Avatar } from "@/components/Avatar";
+import { viewableAvatarIds } from "@/lib/avatar-visibility";
 import { OwnerSettings } from "@/components/ownership/OwnerSettings";
 import { RenameFinanceForm } from "@/components/finance/RenameFinanceForm";
 import { accessibleCashbooks } from "@/lib/cashbook/access";
@@ -123,6 +124,10 @@ export default async function FinanceSettingsPage({
     .leftJoin(users, eq(users.id, financeBoardAccess.userId))
     .leftJoin(groups, trashAnd(activeRows.groups, eq(groups.id, financeBoardAccess.groupId)))
     .where(trashAnd(activeRows.financeBoardAccess, eq(financeBoardAccess.financeBoardId, fbId)));
+  const viewableAvatars = await viewableAvatarIds(
+    user,
+    access.filter((a) => a.userId != null && !!a.avatarPath).map((a) => a.userId!),
+  );
 
   const items = await db
     .select()
@@ -415,7 +420,7 @@ export default async function FinanceSettingsPage({
                   <>
                     <Avatar
                       username={a.username ?? "?"}
-                      src={a.avatarPath ? `/api/avatar/${a.userId}` : null}
+                      src={a.avatarPath && viewableAvatars.has(a.userId) ? `/api/avatar/${a.userId}` : null}
                       size={22}
                     />
                     {a.username}

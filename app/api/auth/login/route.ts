@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Leviora Studio
 
 import { NextResponse, type NextRequest } from "next/server";
-import { writeOidcState } from "@/lib/auth/session";
+import { sanitizeLoginNext, writeOidcState } from "@/lib/auth/session";
 import { buildAuthorizeUrl, pkceChallenge, randomToken } from "@/lib/oidc";
 import { env } from "@/lib/env";
 import { allowRequest } from "@/lib/rate-limit";
@@ -21,17 +21,9 @@ function appOrigin(): string {
 export async function GET(req: NextRequest) {
   // Login-Endpoint ratenbegrenzen (unauth. Session-Churn / Redirect-Amplification).
   if (!(await allowRequest("oidc-login", 30, 60_000))) {
-    return new NextResponse("Zu viele Anfragen.", { status: 429 });
+    return new NextResponse("Zu viele Anfragen.", { status: 429, headers: { "Retry-After": "60", "Cache-Control": "no-store" } });
   }
-  const nextParam = req.nextUrl.searchParams.get("next") || "/intern";
-  // Nur app-interne Pfade zulassen. "//host" und "/\host" sind protokoll-
-  // relative URLs → Open-Redirect-Gefahr, daher ablehnen.
-  const next =
-    nextParam.startsWith("/") &&
-    !nextParam.startsWith("//") &&
-    !nextParam.startsWith("/\\")
-      ? nextParam
-      : "/intern";
+  const next = sanitizeLoginNext(req.nextUrl.searchParams.get("next"));
 
   const redirectUri = `${appOrigin()}/api/auth/callback`;
   const state = randomToken();

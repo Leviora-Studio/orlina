@@ -70,7 +70,7 @@ export async function addWorkingFile(user: User, entryId: number, file: File) {
       await lockLiveBook(tx, book.id);
       // The entry must still belong to this book (year carry-over moves undated entries).
       await lockEntryInBook(tx, entry.id, book.id);
-      const live = await requireCashbookEntry(await liveCashbookActor(tx, user), entry.id);
+      const live = await requireCashbookEntry(await liveCashbookActor(tx, user), entry.id, tx);
       if (!canAddWorkingFiles(live.permission, !!live.book.closedAt)) throw new Error("Du darfst hier keine Bearbeitungshilfen hochladen.");
       const [{ total }] = await tx.select({ total: count() }).from(cashbookWorkingFiles).where(eq(cashbookWorkingFiles.entryId, entry.id));
       if (total >= MAX_WORKING_FILES) throw new Error(`Höchstens ${MAX_WORKING_FILES} Bearbeitungshilfen je Vorgang.`);
@@ -119,7 +119,7 @@ export async function addWorkingLink(user: User, entryId: number, rawUrl: unknow
   await db.transaction(async (tx) => {
     await lockLiveBook(tx, book.id);
     await lockEntryInBook(tx, entry.id, book.id);
-    const live = await requireCashbookEntry(await liveCashbookActor(tx, user), entry.id);
+    const live = await requireCashbookEntry(await liveCashbookActor(tx, user), entry.id, tx);
     if (!canAddWorkingFiles(live.permission, !!live.book.closedAt)) throw new Error("Du darfst hier keine Bearbeitungshilfen hinzufügen.");
     const [{ total }] = await tx.select({ total: count() }).from(cashbookWorkingFiles).where(eq(cashbookWorkingFiles.entryId, entry.id));
     if (total >= MAX_WORKING_FILES) throw new Error(`Höchstens ${MAX_WORKING_FILES} Bearbeitungshilfen je Vorgang.`);
@@ -140,7 +140,7 @@ export async function removeWorkingFile(user: User, entryId: number, fileId: num
     const [row] = await tx.select().from(cashbookWorkingFiles).where(and(eq(cashbookWorkingFiles.id, fileId), eq(cashbookWorkingFiles.entryId, entryId))).for("update");
     if (!row) throw new Error("Datei nicht mehr vorhanden.");
     // Live recheck under the row lock (rights may have changed meanwhile).
-    const { book, permission } = await requireCashbookEntry(await liveCashbookActor(tx, user), entryId);
+    const { book, permission } = await requireCashbookEntry(await liveCashbookActor(tx, user), entryId, tx);
     if (!canRemoveWorkingFile(permission, !!book.closedAt, user.id, row.uploadedBy)) throw new Error("Du darfst diese Bearbeitungshilfe nicht löschen.");
     await tx.delete(cashbookWorkingFiles).where(eq(cashbookWorkingFiles.id, row.id));
     if (row.url) await activity(tx, user, book.id, entryId, "working_link_removed", { label: row.filename, url: row.url });

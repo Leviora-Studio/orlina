@@ -44,8 +44,8 @@ export async function cashbookCardAllowed(user: User, book: Cashbook, card: Card
   if (book.accountId != null) {
     if (!(await accountApplicationCardIds(book.accountId, book.year, reader, [card.id])).has(card.id)) return false;
     // Only system-owned (fiscal-year) cashbooks bypass the person's own board rights.
-    return (await isSystemOwned(book, reader)) || canAccessBoard(user, board);
+    return (await isSystemOwned(book, reader)) || canAccessBoard(user, board, "read", reader);
   }
   // Boards archivierter Haushaltsjahre sind Archivinhalt und auch für Kassenbücher ohne Konto nie buchbar.
-  return book.config.sourceBoardIds.includes(board.id) && !(await isFiscalYearArchived(board.fiscalYearId, reader)) && await canAccessBoard(user, board);
+  return book.config.sourceBoardIds.includes(board.id) && !(await isFiscalYearArchived(board.fiscalYearId, reader)) && await canAccessBoard(user, board, "read", reader);
 }

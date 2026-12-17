@@ -382,7 +382,7 @@ export const extraPaths = {
       operationId: "listCardActivity",
       summary: "Unveränderlichen Aktivitätsverlauf lesen",
       description:
-        "Newest first. Hidden assignment/deadline details are null. File and archive events use generic labels; never expose historical filenames, archive paths or unknown raw details.",
+        "Newest first. Entries for hidden assignee/deadline fields (and internal portal/meeting-link events) are omitted from the list. File and archive events use generic labels; unknown raw details return detail: null.",
       parameters: [pathId(), ...pageParameters],
       responses: responses(list("activity", ref("Activity"))),
     },
@@ -445,7 +445,7 @@ export const extraPaths = {
           description:
             "Binary attachment with no-store, nosniff and Content-Disposition: attachment. Content-Type is the stored type only for PDF/PNG/JPEG, otherwise application/octet-stream.",
           content: Object.fromEntries(
-            ["application/pdf", "image/png", "image/jpeg"].map((mime) => [
+            ["application/pdf", "image/png", "image/jpeg", "application/octet-stream"].map((mime) => [
               mime,
               { schema: { type: "string", format: "binary" } },
             ]),

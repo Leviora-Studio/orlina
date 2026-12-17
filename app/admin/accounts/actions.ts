@@ -15,6 +15,8 @@ import { db } from "@/lib/db";
 import { accounts, financeBoards } from "@/lib/db/schema";
 import { isForeignKeyViolation } from "@/lib/db-errors";
 import { requireAdmin } from "@/lib/auth";
+import { isLiveAdmin } from "@/lib/authz";
+import { isAccountYearArchived } from "@/lib/archive-access";
 import { validIban } from "@/lib/cashbook/validation";
 
 export type State = { error?: string; success?: string };
@@ -116,16 +118,30 @@ export async function deleteAccountAction(accountId: number, confirmation?: unkn
 async function parseFinanceBoard(value: FormDataEntryValue | null): Promise<{id:number|null}|{error:string}> {
   if(value == null || value === "")return {id:null};
   const id=typeof value === "string" && /^\d+$/.test(value) ? Number(value) : NaN;
-  if(!Number.isSafeInteger(id)||id<1||id>2147483647||!(await db.select({id:financeBoards.id}).from(financeBoards).where(trashAnd(activeRows.financeBoards, eq(financeBoards.id,id)))).length)return {error:"Bitte ein vorhandenes Finanzboard auswählen."};
+  if(!Number.isSafeInteger(id)||id<1||id>2147483647)return {error:"Bitte ein vorhandenes Finanzboard auswählen."};
+  const [fb]=await db.select({id:financeBoards.id,accountId:financeBoards.accountId,year:financeBoards.year}).from(financeBoards).where(trashAnd(activeRows.financeBoards, eq(financeBoards.id,id)));
+  if(!fb)return {error:"Bitte ein vorhandenes Finanzboard auswählen."};
+  if(await isAccountYearArchived(fb.accountId, fb.year))return {error:"Finanzboards archivierter Haushaltsjahre können nicht zugeordnet werden."};
   return {id};
 }
 export async function assignAccountFinanceBoardAction(accountId:number,_prev:State,formData:FormData):Promise<State> {
-  await requireAdmin();
+  const user=await requireAdmin();
   const source=await parseFinanceBoard(formData.get("financeBoardId"));
   if("error" in source)return source;
   try {
-    const rows=await db.update(accounts).set({financeBoardId:source.id}).where(eq(accounts.id,accountId)).returning({id:accounts.id});
-    if(!rows.length)return {error:"Konto nicht gefunden."};
+    const res = await db.transaction(async (tx): Promise<State> => {
+      if (!(await isLiveAdmin(tx, user.id))) return { error: "Fehlende Berechtigung." };
+      if (source.id != null) {
+        const [fb] = await tx.select({ id: financeBoards.id, accountId: financeBoards.accountId, year: financeBoards.year })
+          .from(financeBoards).where(trashAnd(activeRows.financeBoards, eq(financeBoards.id, source.id))).for("share");
+        if (!fb) return { error: "Bitte ein vorhandenes Finanzboard auswählen." };
+        if (await isAccountYearArchived(fb.accountId, fb.year, tx)) return { error: "Finanzboards archivierter Haushaltsjahre können nicht zugeordnet werden." };
+      }
+      const rows = await tx.update(accounts).set({ financeBoardId: source.id }).where(trashAnd(activeRows.accounts, eq(accounts.id, accountId))).returning({ id: accounts.id });
+      if (!rows.length) return { error: "Konto nicht gefunden." };
+      return { success: "Finanzboard-Zuordnung gespeichert." };
+    });
+    if (res.error) return res;
   } catch(error) { if(isForeignKeyViolation(error))return {error:"Das Finanzboard wurde zwischenzeitlich gelöscht. Bitte erneut auswählen."}; throw error; }
   revalidatePath("/admin/accounts"); revalidatePath("/intern", "layout");
   return {success:"Finanzboard-Zuordnung gespeichert."};

@@ -108,7 +108,16 @@ const RELATIONSHIP_NS=new Set(["http://schemas.openxmlformats.org/officeDocument
 /** External hyperlinks are only followed on click from these content parts; elsewhere (settings, root, styles …) they can feed auto-loading references. */
 const HYPERLINK_SOURCES=/^word\/(?:glossary\/)?_rels\/(?:document|header\d+|footer\d+|footnotes|endnotes|comments)\.xml\.rels$/;
 const MC_NS="http://schemas.openxmlformats.org/markup-compatibility/2006";
+const SVG_NS="http://www.w3.org/2000/svg";
+const WPS_NS=new Set(["http://schemas.microsoft.com/office/word/2010/wordprocessingShape","http://purl.oclc.org/ooxml/drawingml/wordprocessingShape"]);
+const DRAWING_NS=new Set(["http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing","http://schemas.openxmlformats.org/drawingml/2006/main","http://purl.oclc.org/ooxml/drawingml/wordprocessingDrawing","http://purl.oclc.org/ooxml/drawingml/main"]);
 const FIELD_MARKUP=new Set(["fldChar","fldSimple","instrText","delInstrText"]);
+/** Top-level OOXML story containers (each owns an independent Word field stack). */
+const STORY_ROOTS=new Set(["body","hdr","ftr","footnote","endnote","comment","docPartBody"]);
+/** Transparent WordprocessingML flow containers permitted as ancestors of field markup. */
+const FLOW_CONTAINERS=new Set(["p","r","hyperlink","smartTag","sdt","sdtContent","tbl","tr","tc","fldSimple","customXml","ins","del","moveFrom","moveTo"]);
+/** Containers that open a nested story or non-linear rendering scope and must never appear inside an open complex field. */
+const NESTED_STORY_CONTAINERS=new Set(["txbxContent","pict","drawing","ruby"]);
 /** Any complex/simple field marker or instruction at or below this element. */
 const containsFieldMarkup=(node:Node):boolean=>FIELD_MARKUP.has(local(tag(node)))||children(node).some(containsFieldMarkup);
 /** Elements that load or run external/embedded content (templates, subdocuments, frames, ActiveX/OLE, HTML imports, mail-merge queries). */
@@ -123,6 +132,8 @@ const VML_NS=new Set(["urn:schemas-microsoft-com:vml","urn:schemas-microsoft-com
 const WORD_MAIN_NS=new Set([WORD_NS,"http://purl.oclc.org/ooxml/wordprocessingml/main"]);
 /** Word vocabulary: checked even inside parts that are otherwise treated as opaque custom XML data. */
 const WORD_VOCABULARY_NS=new Set([...WORD_MAIN_NS,...VML_NS,...RELATIONSHIP_NS]);
+/** Namespaces permitted on the ancestor chain of a Word textbox story (`w:txbxContent`). */
+const TEXTBOX_ANCESTOR_NS=new Set([...WORD_MAIN_NS,...VML_NS,...WPS_NS,...DRAWING_NS]);
 /** Elements that may reference an external hyperlink relationship (followed only on click). */
 const HYPERLINK_ELEMENTS=new Set(["hyperlink","hlinkClick","hlinkHover"]);
 const webLink=(target:string)=>{try{const url=new URL(target);return ["http:","https:"].includes(url.protocol)&&!url.username&&!url.password;}catch{return false;}};
@@ -135,13 +146,23 @@ function fieldTokens(instruction:string){
 }
 /** HYPERLINK fields: the target must be a plain web/mail/phone link (no file, UNC or credentials); local anchors need no target. */
 function safeHyperlinkField(instruction:string){
-  const tokens=fieldTokens(instruction).slice(1);
+  if(!/^HYPERLINK(?:\s|(?="))/i.test(instruction))return false;
+  const tokens=fieldTokens(instruction.slice("HYPERLINK".length));
+  let hasTarget=false,hasBookmark=false;
   for(let i=0;i<tokens.length;i++){
     const token=tokens[i];
-    if(!token.quoted&&token.value.startsWith("\\")){if(/^\\[lot]$/i.test(token.value))i++;else if(!/^\\[mn]$/i.test(token.value))return false;continue;}
-    if(!safeLinkTarget(token.value))return false;
+    if(!token.quoted&&token.value.startsWith("\\")){
+      if(/^\\[lot]$/i.test(token.value)){
+        if(i+1>=tokens.length)return false;
+        if(/^\\l$/i.test(token.value))hasBookmark=true;
+        i++;
+      }else if(!/^\\[mn]$/i.test(token.value))return false;
+      continue;
+    }
+    if(hasTarget||!safeLinkTarget(token.value))return false;
+    hasTarget=true;
   }
-  return true;
+  return hasTarget||hasBookmark;
 }
 /**
  * Exports must not make Word fetch remote templates/resources or execute active fields.
@@ -149,7 +170,7 @@ function safeHyperlinkField(instruction:string){
  * are not Word vocabulary, but Word, VML, Office and relationship namespaces are still checked.
  */
 function validatePassivePart(part:Part,key:string,externalIds:ReadonlySet<string>=new Set(),customData=false){
-  const unsafe=()=>{throw new Error("Bitte eine Wordvorlage ohne aktive Inhalte, eingebettete Objekte oder externe Ressourcen verwenden. Bilder müssen eingebettet sein; normale Weblinks sind erlaubt.");};
+  function unsafe(): never { throw new Error("Bitte eine Wordvorlage ohne aktive Inhalte, eingebettete Objekte oder externe Ressourcen verwenden. Bilder müssen eingebettet sein; normale Weblinks sind erlaubt."); }
   // text: instruction after accepting tracked changes; base: after rejecting them; all: with both
   // insertions and deletions (markup view). Every variant must be a passive field.
   // leadingNested: a nested field appeared before the keyword was complete, so Word would build the
@@ -168,29 +189,35 @@ function validatePassivePart(part:Part,key:string,externalIds:ReadonlySet<string
   // The literal keyword is complete only once whitespace follows it (or for a "=" formula).
   const keywordComplete=(literal:string)=>/^\s*(?:=|[^\s\\"]+\s)/.test(literal);
   // A field inside the instruction of an unseparated complex field builds part of that instruction.
-  const nestInParent=()=>{
+  const nestInParent=(fields:Field[])=>{
     const parent=fields.at(-1);
     if(!parent||parent.separated)return;
     parent.nested=true;
     if(![parent.text,parent.base,parent.all].every(keywordComplete))parent.leadingNested=true;
   };
-  const fields:Field[]=[];
   // mc:Ignorable namespaces: Word skips such elements (with their content) unless it understands them.
   const ignorable=new Set<string>();
-  function visit(node:Node,scope:Map<string,string>,inserted:boolean,deleted:boolean){
-    const name=local(tag(node)),qualified=tag(node),attributes=Object.entries((node[":@"]??{}) as Record<string,unknown>).map(([key,value])=>[key.replace(/^@_/,""),String(value)] as const);
+  function visit(node:Node,scope:Map<string,string>,inserted:boolean,deleted:boolean,fields:Field[],inFlow:boolean,inIgnorable:boolean,inUnknownNs:boolean,parentNs:string,parentName:string){
+    const qualified=tag(node);
+    if(!qualified)return;
+    const name=local(qualified),attributes=Object.entries((node[":@"]??{}) as Record<string,unknown>).map(([key,value])=>[key.replace(/^@_/,""),String(value)] as const);
     let namespaces=scope;
     for(const [key,value] of attributes)if(key==="xmlns"||key.startsWith("xmlns:")){if(namespaces===scope)namespaces=new Map(scope);namespaces.set(key==="xmlns"?"":key.slice(6),value);}
     const elementNs=namespaces.get(qualified.includes(":")?qualified.slice(0,qualified.indexOf(":")):"")??"";
     const content=!customData||WORD_VOCABULARY_NS.has(elementNs);
+    // Reject embedded SVG anywhere (scripts, foreignObject, xlink:href / CSS @import external fetches).
+    if(elementNs===SVG_NS||(!customData&&name.toLowerCase()==="svg"))unsafe();
     if(content&&ACTIVE_ELEMENTS.has(name))unsafe();
     // Smart tag recognizer downloads: only plain web links (no file, UNC or other schemes).
     if(content&&name==="smartTagType"&&attr(node,"url").trim()&&!webLink(attr(node,"url").trim()))unsafe();
     if(OPC_PART.test(key)&&OPC_ELEMENTS.has(name)&&attributes.some(([attribute])=>attribute.includes(":")&&!attribute.startsWith("xmlns:")))unsafe();
     for(const [key,value] of attributes)if(local(key)==="Ignorable"&&namespaces.get(key.includes(":")?key.slice(0,key.indexOf(":")):"")===MC_NS)for(const prefix of value.trim().split(/\s+/))if(namespaces.has(prefix))ignorable.add(namespaces.get(prefix)!);
-    // Field markup Word might skip (ignorable, foreign namespace or tracked change) would desynchronize the field stack below.
-    if(ignorable.has(elementNs)&&!WORD_VOCABULARY_NS.has(elementNs)&&containsFieldMarkup(node))unsafe();
-    if(content&&FIELD_MARKUP.has(name)&&(!WORD_MAIN_NS.has(elementNs)||inserted||deleted))unsafe();
+    const ignorableHere=inIgnorable||(ignorable.has(elementNs)&&!WORD_VOCABULARY_NS.has(elementNs));
+    const unknownNsHere=inUnknownNs||!TEXTBOX_ANCESTOR_NS.has(elementNs);
+    // Field markup Word might skip (ignorable, foreign namespace, non-flow container or tracked change) would desynchronize the field stack.
+    if(ignorableHere&&containsFieldMarkup(node))unsafe();
+    if(fields.length>0&&(!WORD_MAIN_NS.has(elementNs)||NESTED_STORY_CONTAINERS.has(name)))unsafe();
+    if(content&&FIELD_MARKUP.has(name)&&(!WORD_MAIN_NS.has(elementNs)||!inFlow||ignorableHere||inserted||deleted))unsafe();
     for(const [key,value] of attributes){
       const colon=key.indexOf(":"),prefix=colon>0?key.slice(0,colon):"",attribute=colon>0?key.slice(colon+1):key;
       if(prefix==="xmlns"||key==="xmlns")continue;
@@ -217,18 +244,18 @@ function validatePassivePart(part:Part,key:string,externalIds:ReadonlySet<string
       return found;
     };
     if(content&&WORD_MAIN_NS.has(elementNs)){
-      if(name==="fldSimple"){nestInParent();const instr=wordAttr("instr")??"";field({text:instr,base:instr,all:instr,nested:false,separated:true,leadingNested:false});}
+      if(name==="fldSimple"){nestInParent(fields);const instr=wordAttr("instr")??"";field({text:instr,base:instr,all:instr,nested:false,separated:true,leadingNested:false});}
       if(name==="fldChar"){
         const type=wordAttr("fldCharType");
-        if(type==="begin"){nestInParent();fields.push({text:"",base:"",all:"",nested:false,separated:false,leadingNested:false});}
-        else if(type==="separate"){const current=fields.at(-1);if(current){current.separated=true;field(current);}}
-        else if(type==="end"){if(fields.length)field(fields.pop()!);}
+        if(type==="begin"){nestInParent(fields);fields.push({text:"",base:"",all:"",nested:false,separated:false,leadingNested:false});}
+        else if(type==="separate"){const current=fields.at(-1);if(!current||current.separated)unsafe();current.separated=true;field(current);}
+        else if(type==="end"){if(!fields.length)unsafe();field(fields.pop()!);}
         else unsafe();
       }
       const value=()=>children(node).map(child=>String(child["#text"]??"")).join("");
-      if(name==="instrText"){if(!fields.length)unsafe();const current=fields[fields.length-1];if(!deleted)current.text+=value();if(!inserted)current.base+=value();current.all+=value();}
+      if(name==="instrText"){const current=fields.at(-1);if(!current||current.separated)unsafe();if(!deleted)current.text+=value();if(!inserted)current.base+=value();current.all+=value();}
       // Deleted instructions reappear when tracked changes are rejected.
-      if(name==="delInstrText"){if(!fields.length)unsafe();const current=fields[fields.length-1];current.base+=value();current.all+=value();}
+      if(name==="delInstrText"){const current=fields.at(-1);if(!current||current.separated)unsafe();current.base+=value();current.all+=value();}
     }
     if(!customData&&name==="Relationship"){
       const type=attr(node,"Type").trim(),target=attr(node,"Target").trim();
@@ -261,19 +288,37 @@ function validatePassivePart(part:Part,key:string,externalIds:ReadonlySet<string
       const before=JSON.stringify(fields);
       let after:string|undefined=hasFallback?undefined:before;
       for(const branch of branches){
-        fields.splice(0,fields.length,...(JSON.parse(before) as Field[]));
-        visit(branch,namespaces,insertedChildren,deletedChildren);
-        const state=JSON.stringify(fields);
+        const branchFields=JSON.parse(before) as Field[];
+        visit(branch,namespaces,insertedChildren,deletedChildren,branchFields,false,ignorableHere,true,elementNs,name);
+        const state=JSON.stringify(branchFields);
         if(after!==undefined&&state!==after)unsafe();
         after=state;
       }
       if(!hasFallback)fields.splice(0,fields.length,...(JSON.parse(before) as Field[]));
       return;
     }
-    for(const child of children(node))visit(child,namespaces,insertedChildren,deletedChildren);
+    // Isolate Word field stacks per OOXML story root (document body, headers, footers, notes, comments, textboxes).
+    if(WORD_MAIN_NS.has(elementNs)&&STORY_ROOTS.has(name)){
+      if(fields.length>0||ignorableHere||inUnknownNs||(parentNs!==""&&!WORD_MAIN_NS.has(parentNs)))unsafe();
+      const storyFields:Field[]=[];
+      for(const child of children(node))visit(child,namespaces,insertedChildren,deletedChildren,storyFields,true,false,false,elementNs,name);
+      if(storyFields.length)unsafe();
+      return;
+    }
+    if(WORD_MAIN_NS.has(elementNs)&&name==="txbxContent"){
+      const validTextboxParent=(VML_NS.has(parentNs)&&parentName==="textbox")||(WPS_NS.has(parentNs)&&parentName==="txbx");
+      if(!validTextboxParent||fields.length>0||ignorableHere||inUnknownNs)unsafe();
+      const storyFields:Field[]=[];
+      for(const child of children(node))visit(child,namespaces,insertedChildren,deletedChildren,storyFields,true,false,false,elementNs,name);
+      if(storyFields.length)unsafe();
+      return;
+    }
+    const childInFlow=inFlow&&WORD_MAIN_NS.has(elementNs)&&FLOW_CONTAINERS.has(name);
+    for(const child of children(node))visit(child,namespaces,insertedChildren,deletedChildren,fields,childInFlow,ignorableHere,unknownNsHere,elementNs,name);
   }
-  for(const node of part.nodes)visit(node,new Map(),false,false);
-  for(const entry of fields)field(entry);
+  const rootFields:Field[]=[];
+  for(const node of part.nodes)visit(node,new Map(),false,false,rootFields,false,false,false,"","");
+  if(rootFields.length)unsafe();
 }
 /** External relationship IDs per source part (`dir/_rels/name.rels` belongs to `dir/name`). */
 function externalRelationshipIds(files:{name:string;data:Buffer}[]){
@@ -330,6 +375,8 @@ function load(buffer:Buffer){
   for(const file of files){
     const key=partKey(file.name),type=override(key)[0]??contentTypes.find(node=>local(tag(node))==="Default"&&attr(node,"Extension").trim().toLowerCase()===key.split(".").at(-1));
     const mediaType=plainType(attr(type,"ContentType"));
+    // Embedded SVG parts can carry scripts, foreignObject or external URLs and are rejected outright.
+    if(mediaType==="image/svg+xml"||/\.svgz?$/i.test(key))throw new Error("Bitte eine Wordvorlage ohne aktive Inhalte, eingebettete Objekte oder externe Ressourcen verwenden. Bilder müssen eingebettet sein; normale Weblinks sind erlaubt.");
     // Fail closed: only allowlisted binary media skip the XML check; anything else must be passive XML.
     if(BINARY_TYPES.has(mediaType)&&!looksXml(file.data))continue;
     // Custom XML data items: plain XML under customXml/, reached only through customXml relationships.

@@ -5,11 +5,14 @@
 import { deleteConfirmationError } from "@/lib/confirmation";
 
 import { revalidatePath } from "next/cache";
+import { and, eq } from "drizzle-orm";
 import { z } from "zod";
 import { requireUser } from "@/lib/auth";
+import { activeRows } from "@/lib/trash-visibility";
 import {
   canEditInventoryBoard,
   getInventoryBoardById,
+  lockLiveInventoryWriter,
 } from "@/lib/inventory";
 import { getVisibleInventoryFieldKeys } from "@/lib/inventory-fields";
 import {
@@ -28,7 +31,7 @@ import { AUSWEIS_MIME } from "@/lib/constants";
 import { validateUploadContent } from "@/lib/attachments";
 import { parseEuroToCents as parseEuro } from "@/lib/money";
 import { isDbId } from "@/lib/db-id";
-import type { User } from "@/lib/db/schema";
+import { inventoryItems, type User } from "@/lib/db/schema";
 
 export type ItemActionState = { error?: string; ok?: boolean };
 
@@ -153,7 +156,16 @@ export async function createInventoryItemAction(
   for (const file of receipts) {
     if (await validateUploadContent(file, AUSWEIS_MIME)) continue; // ungültige überspringen
     try {
-      await addInventoryAttachment(itemId, "receipt", file, user.id);
+      await addInventoryAttachment(itemId, "receipt", file, user.id, null, {}, async (tx) => {
+        const [current] = await tx
+          .select({ boardId: inventoryItems.boardId })
+          .from(inventoryItems)
+          .where(and(activeRows.inventoryItems, eq(inventoryItems.id, itemId)))
+          .for("share");
+        if (!current || current.boardId !== boardId || !(await lockLiveInventoryWriter(tx, user.id, boardId))) {
+          throw new Error("no-access");
+        }
+      });
     } catch {
       /* einzelnen fehlgeschlagenen Beleg ignorieren */
     }

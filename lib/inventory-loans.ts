@@ -1116,8 +1116,9 @@ export async function withdrawLoan(loanId: number): Promise<boolean> {
 /** Auto: Vertrag bereitgestellt (intern hochgeladen). */
 export async function advanceLoanToContractProvided(
   loanId: number,
+  executor: Pick<typeof db, "update"> = db,
 ): Promise<void> {
-  await db
+  await executor
     .update(inventoryLoans)
     .set({ status: "contract_provided" })
     .where(
@@ -1129,59 +1130,103 @@ export async function advanceLoanToContractProvided(
 }
 
 /**
- * Entleiher sendet den Vertrag ein (öffentlich, token-gesichert): Vorgang auf
- * „Vertrag unterschrieben" setzen UND — falls kartengeführt — die verknüpfte
- * Karte in die „Vertrag unterschrieben"-Spalte des Leihboards bewegen, damit der
- * kartenbasierte öffentliche Status-Stepper mitzieht. No-op, wenn der Vorgang
- * nicht (mehr) in der Vertragsphase ist. Gibt zurück, ob etwas passiert ist.
+ * Sperrt einen Leihvorgang (und seine Tracking-Karte in derselben Reihenfolge wie
+ * `withdrawLoan` / `syncLoanFromCard`) für öffentliche Vertragsaktionen (Upload/Einsenden).
+ * Gibt null zurück, wenn der Vorgang nicht mehr in der Vertragsphase liegt oder die
+ * Tracking-Karte bereits in Ausleihe/Rückgabe steht.
  */
-export async function submitLoanContract(loanId: number): Promise<boolean> {
-  const [pre] = await db
+export async function lockLoanForPublicContractTx(
+  tx: Parameters<Parameters<typeof db.transaction>[0]>[0],
+  loanId: number,
+): Promise<{ id: number; cardId: number | null; status: string } | null> {
+  const [pre] = await tx
     .select({ cardId: inventoryLoans.cardId })
     .from(inventoryLoans)
     .where(trashAnd(activeRows.inventoryLoans, eq(inventoryLoans.id, loanId)))
     .limit(1);
-  if (!pre) return false;
-
-  // Alles in EINER Transaktion, serialisiert über denselben Advisory-Lock wie
-  // `syncLoanFromCard` (Namespace + cardId). Vorher liefen Statuswechsel und
-  // Kartenzug als getrennte Anweisungen: Ein gleichzeitiger Kartenzug des
-  // Gremiums konnte die Karte zwischen Lesen und Schreiben verschieben, der
-  // Vorgang stand danach auf „contract_signed", die Karte aber irgendwo anders
-  // — genau die zwei auseinanderlaufenden Statusquellen, die das kartengeführte
-  // Modell vermeiden soll. Bricht etwas ab, wird auch der Statuswechsel
-  // zurückgerollt.
-  //
-  // Vorgänge ohne Karte haben keine sinnvolle Lock-Kennung; sie brauchen auch
-  // keine, weil dort nur die eine bedingte UPDATE-Anweisung läuft.
-  return await db.transaction(async (tx) => {
-    if (pre.cardId != null) {
-      await tx.execute(
-        sql`SELECT pg_advisory_xact_lock(${LOAN_SYNC_LOCK_NS}, ${pre.cardId})`,
-      );
+  if (!pre) return null;
+  if (pre.cardId != null) {
+    await tx.execute(
+      sql`SELECT pg_advisory_xact_lock(${LOAN_SYNC_LOCK_NS}, ${pre.cardId})`,
+    );
+    const [card] = await tx
+      .select({ statusId: cards.statusId })
+      .from(cards)
+      .where(eq(cards.id, pre.cardId))
+      .for("update");
+    const [cfg] = await tx
+      .select({
+        activeId: inventoryBoards.loanActiveStatusId,
+        returnedId: inventoryBoards.loanReturnedStatusId,
+      })
+      .from(inventoryLoans)
+      .innerJoin(inventoryItems, eq(inventoryItems.id, inventoryLoans.itemId))
+      .innerJoin(inventoryBoards, eq(inventoryBoards.id, inventoryItems.boardId))
+      .where(eq(inventoryLoans.id, loanId));
+    if (card && cfg && (card.statusId === cfg.activeId || card.statusId === cfg.returnedId)) {
+      return null;
     }
+  }
+  const [locked] = await tx
+    .select({
+      id: inventoryLoans.id,
+      cardId: inventoryLoans.cardId,
+      status: inventoryLoans.status,
+    })
+    .from(inventoryLoans)
+    .where(
+      and(
+        eq(inventoryLoans.id, loanId),
+        pre.cardId == null ? isNull(inventoryLoans.cardId) : eq(inventoryLoans.cardId, pre.cardId),
+        activeRows.inventoryLoans,
+        inArray(inventoryLoans.status, ["requested", "contract_provided"]),
+      ),
+    )
+    .for("update")
+    .limit(1);
+  return locked ?? null;
+}
 
-    // 1) Vorgangsstatus weiterstellen — nur fortfahren, wenn wirklich advanced
-    //    (sonst hat ein paralleler Schritt den Vorgang schon weitergebracht).
-    //    Innerhalb der Sperre frisch gelesen; `cardId` kann sich nicht ändern.
-    const advanced = await tx
-      .update(inventoryLoans)
-      .set({ status: "contract_signed" })
+/**
+ * Entleiher sendet den Vertrag ein (öffentlich, token-gesichert): Vorgang auf
+ * „Vertrag unterschrieben" setzen UND — falls kartengeführt — die verknüpfte
+ * Karte in die „Vertrag unterschrieben"-Spalte des Leihboards bewegen, damit der
+ * kartenbasierte öffentliche Status-Stepper mitzieht. No-op, wenn der Vorgang
+ * nicht (mehr) in der Vertragsphase ist oder keine vom Entleiher hochgeladene
+ * Vertragsdatei mehr vorliegt. Gibt zurück, ob etwas passiert ist.
+ */
+export async function submitLoanContract(loanId: number): Promise<boolean> {
+  return await db.transaction(async (tx) => {
+    const locked = await lockLoanForPublicContractTx(tx, loanId);
+    if (!locked) return false;
+
+    // Unter Sperre erneut prüfen: Wurde der hochgeladene Vertrag inzwischen intern gelöscht,
+    // darf der Vorgang nicht ohne unterschriebene Datei nach „contract_signed" springen.
+    const [signedFile] = await tx
+      .select({ id: inventoryAttachments.id })
+      .from(inventoryAttachments)
       .where(
         and(
-          eq(inventoryLoans.id, loanId),
-          activeRows.inventoryLoans,
-          inArray(inventoryLoans.status, ["requested", "contract_provided"]),
+          activeRows.inventoryAttachments,
+          eq(inventoryAttachments.loanId, loanId),
+          eq(inventoryAttachments.kind, "loan_contract"),
+          isNull(inventoryAttachments.uploadedBy),
         ),
       )
-      .returning({ cardId: inventoryLoans.cardId });
-    if (!advanced.length) return false;
+      .limit(1);
+    if (!signedFile) return false;
+
+    // 1) Vorgangsstatus weiterstellen.
+    await tx
+      .update(inventoryLoans)
+      .set({ status: "contract_signed" })
+      .where(eq(inventoryLoans.id, loanId));
 
     // 2) Kartengeführt: Karte NUR aus der Quell-Spalte („Vertrag bereitgestellt")
     //    in die Ziel-Spalte („Vertrag unterschrieben") bewegen — Quell-Gate wie
     //    beim Quittungs-Von→Nach-Zug. Steht die Karte woanders (früher/später),
     //    wird nichts bewegt (nie rückwärts, kein Überspringen).
-    const cardId = advanced[0].cardId;
+    const cardId = locked.cardId;
     if (cardId == null) return true;
     const [card] = await tx
       .select({ id: cards.id, boardId: cards.boardId })

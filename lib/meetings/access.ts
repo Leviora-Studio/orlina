@@ -6,15 +6,16 @@ import { and, asc, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { db } from "@/lib/db";
 import { meetings, meetingAreas, meetingAreaAccess, meetingAreaManagers, meetingTopics, userGroups, users, type User } from "@/lib/db/schema";
 import { projectFinanceTopics } from "./finance-projection";
+type Reader = Pick<typeof db, "select">;
 export class MeetingError extends Error {}
 export function canManageMeeting(user: User, meeting: typeof meetings.$inferSelect): boolean {
   return user.isActive && !meeting.deletedAt && (user.role === "admin" || user.id === meeting.ownerId);
 }
-export async function areaAccessLevel(user: User, area: typeof meetingAreas.$inferSelect): Promise<"read" | "write" | null> {
+export async function areaAccessLevel(user: User, area: typeof meetingAreas.$inferSelect, reader: Reader = db): Promise<"read" | "write" | null> {
   if (!user.isActive || area.deletedAt) return null;
   if (user.role === "admin" || area.ownerId === user.id) return "write";
-  const groups = await db.select({id:userGroups.groupId}).from(userGroups).where(trashAnd(activeRows.userGroups, eq(userGroups.userId,user.id)));
-  const grants = await db.select({level:meetingAreaAccess.accessLevel}).from(meetingAreaAccess).where(and(eq(meetingAreaAccess.areaId,area.id),or(eq(meetingAreaAccess.userId,user.id),groups.length?inArray(meetingAreaAccess.groupId,groups.map(g=>g.id)):undefined)));
+  const groups = await reader.select({id:userGroups.groupId}).from(userGroups).where(trashAnd(activeRows.userGroups, eq(userGroups.userId,user.id)));
+  const grants = await reader.select({level:meetingAreaAccess.accessLevel}).from(meetingAreaAccess).where(and(eq(meetingAreaAccess.areaId,area.id),or(eq(meetingAreaAccess.userId,user.id),groups.length?inArray(meetingAreaAccess.groupId,groups.map(g=>g.id)):undefined)));
   return grants.some(g=>g.level==="write")?"write":grants.length?"read":null;
 }
 export function canManageArea(user: User, area: typeof meetingAreas.$inferSelect): boolean {
@@ -30,31 +31,31 @@ export async function liveMeetingUser(user: User): Promise<User> {
   if (!current?.isActive || current.isSystem || current.sessionVersion !== user.sessionVersion) throw new MeetingError("Kein Zugriff.");
   return current;
 }
-export async function canConfigureAreaSettings(user: User, area: typeof meetingAreas.$inferSelect): Promise<boolean> {
+export async function canConfigureAreaSettings(user: User, area: typeof meetingAreas.$inferSelect, reader: Reader = db): Promise<boolean> {
   if (!user.isActive || area.deletedAt) return false;
   if (canManageArea(user, area)) return true;
-  const [delegate] = await db.select({ userId: meetingAreaManagers.userId }).from(meetingAreaManagers)
+  const [delegate] = await reader.select({ userId: meetingAreaManagers.userId }).from(meetingAreaManagers)
     .where(and(eq(meetingAreaManagers.areaId, area.id), eq(meetingAreaManagers.userId, user.id)));
-  return !!delegate && await areaAccessLevel(user, area) === "write";
+  return !!delegate && await areaAccessLevel(user, area, reader) === "write";
 }
-export async function requireArea(user: User, id: number, mode: "read" | "write" | "manage" | "settings" = "read") {
+export async function requireArea(user: User, id: number, mode: "read" | "write" | "manage" | "settings" = "read", reader: Reader = db) {
   if(!Number.isSafeInteger(id)||id<1||id>2147483647)throw new MeetingError("Kein Zugriff.");
-  const [area]=await db.select().from(meetingAreas).where(and(activeRows.meetingAreas,eq(meetingAreas.id,id)));
+  const [area]=await reader.select().from(meetingAreas).where(and(activeRows.meetingAreas,eq(meetingAreas.id,id)));
   if(!area)throw new MeetingError("Kein Zugriff.");
-  const level=await areaAccessLevel(user,area);
-  if(!level || mode==="write"&&level!=="write" || mode==="manage"&&!canManageArea(user,area) || mode==="settings"&&!await canConfigureAreaSettings(user,area))throw new MeetingError("Kein Zugriff.");
+  const level=await areaAccessLevel(user,area,reader);
+  if(!level || mode==="write"&&level!=="write" || mode==="manage"&&!canManageArea(user,area) || mode==="settings"&&!await canConfigureAreaSettings(user,area,reader))throw new MeetingError("Kein Zugriff.");
   return area;
 }
-export async function meetingAccessLevel(user: User, meeting: typeof meetings.$inferSelect): Promise<"read" | "write" | null> {
+export async function meetingAccessLevel(user: User, meeting: typeof meetings.$inferSelect, reader: Reader = db): Promise<"read" | "write" | null> {
   if(meeting.deletedAt)return null;
-  const [area]=await db.select().from(meetingAreas).where(and(activeRows.meetingAreas,eq(meetingAreas.id,meeting.areaId)));
-  return area?areaAccessLevel(user,area):null;
+  const [area]=await reader.select().from(meetingAreas).where(and(activeRows.meetingAreas,eq(meetingAreas.id,meeting.areaId)));
+  return area?areaAccessLevel(user,area,reader):null;
 }
-export async function requireMeeting(user: User, id: number, mode: "read" | "write" | "manage" | "settings" = "read") {
+export async function requireMeeting(user: User, id: number, mode: "read" | "write" | "manage" | "settings" = "read", reader: Reader = db) {
   if(!Number.isSafeInteger(id)||id<1||id>2147483647)throw new MeetingError("Kein Zugriff.");
-  const [meeting]=await db.select().from(meetings).where(trashAnd(activeRows.meetings, eq(meetings.id,id)));
+  const [meeting]=await reader.select().from(meetings).where(trashAnd(activeRows.meetings, eq(meetings.id,id)));
   if(!meeting)throw new MeetingError("Kein Zugriff.");
-  const area=await requireArea(user,meeting.areaId,mode);
+  const area=await requireArea(user,meeting.areaId,mode,reader);
   return {...meeting,ownerId:area.ownerId,committee:area.name,publicNumbering:area.publicNumbering,nonPublicNumbering:area.nonPublicNumbering,firstSection:area.firstSection};
 }
 
@@ -62,7 +63,7 @@ export async function requireMeeting(user: User, id: number, mode: "read" | "wri
 export async function lockAreaSettings(tx: Parameters<Parameters<typeof db.transaction>[0]>[0], user: User, areaId: number) {
   const [area] = await tx.select().from(meetingAreas).where(and(activeRows.meetingAreas, eq(meetingAreas.id, areaId))).for("update");
   const [actor] = await tx.select().from(users).where(eq(users.id, user.id)).for("share");
-  if (!area || !actor || !await canConfigureAreaSettings(actor, area)) throw new MeetingError("Kein Zugriff auf die Bereichseinstellungen.");
+  if (!area || !actor?.isActive || actor.isSystem || !await canConfigureAreaSettings(actor, area, tx)) throw new MeetingError("Kein Zugriff auf die Bereichseinstellungen.");
   return area;
 }
 export async function accessibleAreas(user: User) {
@@ -75,16 +76,16 @@ export async function accessibleMeetings(user: User) {
   const rows=await db.select().from(meetings).where(trashAnd(activeRows.meetings, inArray(meetings.areaId,areas.map(a=>a.id)))).orderBy(desc(meetings.startsAt),desc(meetings.id));
   return rows.map(meeting=>{const area=areas.find(a=>a.id===meeting.areaId)!;return {...meeting,ownerId:area.ownerId,committee:area.name,publicNumbering:area.publicNumbering,nonPublicNumbering:area.nonPublicNumbering,firstSection:area.firstSection};});
 }
-export async function requireTopic(user: User, id: number, edit = false) {
+export async function requireTopic(user: User, id: number, edit = false, reader: Reader = db) {
   if (!Number.isSafeInteger(id) || id < 1 || id > 2147483647) throw new MeetingError("Kein Zugriff.");
-  const [topic] = await db.select().from(meetingTopics).where(trashAnd(activeRows.meetingTopics, eq(meetingTopics.id, id)));
+  const [topic] = await reader.select().from(meetingTopics).where(trashAnd(activeRows.meetingTopics, eq(meetingTopics.id, id)));
   if (!topic) throw new MeetingError("Kein Zugriff.");
   if (topic.meetingId == null) {
     if (!user.isActive || (user.role !== "admin" && topic.createdBy !== user.id)) throw new MeetingError("Kein Zugriff.");
     return { topic, meeting: null };
   }
-  const meeting = await requireMeeting(user, topic.meetingId, edit ? "write" : "read");
-  if (topic.parentId != null) await requireTopic(user,topic.parentId);
+  const meeting = await requireMeeting(user, topic.meetingId, edit ? "write" : "read", reader);
+  if (topic.parentId != null) await requireTopic(user,topic.parentId,false,reader);
   if (topic.confidential && !canManageMeeting(user, meeting)) throw new MeetingError("Kein Zugriff.");
   if(edit&&topic.transferred)throw new MeetingError("Dieser TOP wurde bereits weitergegeben. Bitte den TOP in der neuen Sitzung bearbeiten.");
   if (edit && meeting.state === "closed") throw new MeetingError("Die Sitzung ist abgeschlossen. Die Verwaltung kann sie wieder öffnen.");

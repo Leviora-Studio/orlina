@@ -7,7 +7,7 @@ import {
   createHash,
   timingSafeEqual,
 } from "node:crypto";
-import { and, eq, inArray, lt, sql } from "drizzle-orm";
+import { and, eq, inArray, isNull, lt, sql } from "drizzle-orm";
 import { z } from "zod";
 import { limitArrayLength } from "@/lib/zod-limits";
 import { db } from "@/lib/db";
@@ -77,10 +77,14 @@ export const registrationSchema = z
       10,
     ),
     token_endpoint_auth_method: z.literal("none").default("none"),
-    grant_types: z
-      .array(z.enum(["authorization_code", "refresh_token"]))
-      .default(["authorization_code", "refresh_token"]),
-    response_types: z.array(z.literal("code")).default(["code"]),
+    grant_types: limitArrayLength(
+      z.array(z.enum(["authorization_code", "refresh_token"])).max(10),
+      10,
+    ).default(["authorization_code", "refresh_token"]),
+    response_types: limitArrayLength(
+      z.array(z.literal("code")).max(10),
+      10,
+    ).default(["code"]),
     scope: acceptedScope.optional(),
   })
   .strip();
@@ -107,6 +111,47 @@ export async function validateAuthorization(input: unknown) {
   if (!client || !client.redirectUris.includes(parsed.data.redirect_uri))
     return null;
   return { request: parsed.data, client };
+}
+
+/**
+ * Kurze serverseitige Ablage für besonders lange gültige /oauth/authorize-Anfragen,
+ * deren Query-String das 4096-Byte-Limit des OIDC-Cookies sprengen würde.
+ * Begrenzt und kurzlebig (10 Minuten, In-Process wie consumeOidcState).
+ */
+const PENDING_AUTH_TTL_MS = 10 * 60_000;
+const MAX_PENDING_AUTH = 1000;
+const gPending = globalThis as unknown as {
+  __mcpPendingAuth?: Map<string, { request: AuthorizationRequest; expiresAt: number }>;
+};
+const pendingAuthStore = (gPending.__mcpPendingAuth ??= new Map());
+
+export function storePendingAuthorization(request: AuthorizationRequest): string {
+  const now = Date.now();
+  if (pendingAuthStore.size >= MAX_PENDING_AUTH) {
+    for (const [key, entry] of pendingAuthStore) if (entry.expiresAt <= now) pendingAuthStore.delete(key);
+    if (pendingAuthStore.size >= MAX_PENDING_AUTH) {
+      const oldest = pendingAuthStore.keys().next().value;
+      if (oldest) pendingAuthStore.delete(oldest);
+    }
+  }
+  const id = secret();
+  pendingAuthStore.set(id, { request, expiresAt: now + PENDING_AUTH_TTL_MS });
+  return id;
+}
+
+export function readPendingAuthorization(id: string): AuthorizationRequest | null {
+  if (!/^[A-Za-z0-9_-]{32,64}$/.test(id)) return null;
+  const entry = pendingAuthStore.get(id);
+  if (!entry) return null;
+  if (entry.expiresAt <= Date.now()) {
+    pendingAuthStore.delete(id);
+    return null;
+  }
+  return entry.request;
+}
+
+export function consumePendingAuthorization(id: string): void {
+  pendingAuthStore.delete(id);
 }
 export const grantSelectionSchema = z
   .object({
@@ -415,7 +460,7 @@ export async function revokeMcpGrant(userId: number, id: string) {
   await db
     .update(mcpGrants)
     .set({ revokedAt: new Date() })
-    .where(and(eq(mcpGrants.id, id), eq(mcpGrants.userId, userId)));
+    .where(and(eq(mcpGrants.id, id), eq(mcpGrants.userId, userId), isNull(mcpGrants.revokedAt)));
 }
 export async function pruneMcpCredentials() {
   // Keep consumed refresh tokens until their original expiry for replay detection.

@@ -10,16 +10,17 @@ import {isDbId} from "@/lib/db-id";
 export type OwnershipKind="board"|"finance"|"inventory";
 const resources={board:boards,finance:financeBoards,inventory:inventoryBoards};
 const memberships={board:boardOwners,finance:financeBoardOwners,inventory:inventoryBoardOwners};
+type Reader = Pick<typeof db, "select">;
 export class OwnershipError extends Error {}
-export async function isResourceOwner(kind:OwnershipKind,resource:{id:number;ownerId:number},userId:number):Promise<boolean>{
+export async function isResourceOwner(kind:OwnershipKind,resource:{id:number;ownerId:number},userId:number,reader:Reader=db):Promise<boolean>{
   if(resource.ownerId===userId)return true;
-  const t=memberships[kind];const [row]=await db.select({id:t.userId}).from(t).where(and(eq(t.boardId,resource.id),eq(t.userId,userId))).limit(1);return !!row;
+  const t=memberships[kind];const [row]=await reader.select({id:t.userId}).from(t).where(and(eq(t.boardId,resource.id),eq(t.userId,userId))).limit(1);return !!row;
 }
-export async function additionalOwnedIds(kind:OwnershipKind,userId:number){const t=memberships[kind];return db.select({id:t.boardId}).from(t).where(eq(t.userId,userId));}
-export async function resourceOwners(kind:OwnershipKind,id:number){
-  const t=resources[kind],m=memberships[kind];const [r]=await db.select({ownerId:t.ownerId}).from(t).where(and(eq(t.id,id),isNull(t.deletedAt)));if(!r)return [];
-  const extra=await db.select({id:m.userId}).from(m).where(eq(m.boardId,id));
-  return db.select({id:users.id,username:users.username,name:users.name,isActive:users.isActive}).from(users).where(inArray(users.id,[r.ownerId,...extra.map(x=>x.id)])).orderBy(users.username);
+export async function additionalOwnedIds(kind:OwnershipKind,userId:number,reader:Reader=db){const t=memberships[kind];return reader.select({id:t.boardId}).from(t).where(eq(t.userId,userId));}
+export async function resourceOwners(kind:OwnershipKind,id:number,reader:Reader=db){
+  const t=resources[kind],m=memberships[kind];const [r]=await reader.select({ownerId:t.ownerId}).from(t).where(and(eq(t.id,id),isNull(t.deletedAt)));if(!r)return [];
+  const extra=await reader.select({id:m.userId}).from(m).where(eq(m.boardId,id));
+  return reader.select({id:users.id,username:users.username,name:users.name,isActive:users.isActive}).from(users).where(inArray(users.id,[r.ownerId,...extra.map(x=>x.id)])).orderBy(users.username);
 }
 /** Lock the resource to serialize appointments, departures and last-owner checks. */
 export async function changeOwnership(actor:User,kind:OwnershipKind,id:number,targetId:number,operation:"add"|"remove",confirmation:string){

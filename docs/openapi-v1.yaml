@@ -722,8 +722,9 @@ paths:
         - Karten
       operationId: listCardActivity
       summary: Unveränderlichen Aktivitätsverlauf lesen
-      description: Newest first. Hidden assignment/deadline details are null. File and archive events use
-        generic labels; never expose historical filenames, archive paths or unknown raw details.
+      description: "Newest first. Entries for hidden assignee/deadline fields (and internal
+        portal/meeting-link events) are omitted from the list. File and archive events use generic
+        labels; unknown raw details return detail: null."
       parameters:
         - name: id
           in: path
@@ -883,6 +884,10 @@ paths:
                 type: string
                 format: binary
             image/jpeg:
+              schema:
+                type: string
+                format: binary
+            application/octet-stream:
               schema:
                 type: string
                 format: binary
@@ -1938,8 +1943,10 @@ components:
             $ref: "#/components/schemas/BoardStatus"
         visibleFields:
           type: array
-          description: Am Board aktivierte Kartenfelder (bei eingerichtetem Quittungsbereich auch `receipts`).
-            Nicht enthaltene Felder werden weder gelesen noch geschrieben.
+          description: "Am Board aktivierte Kartenfelder (bei eingerichtetem Quittungsbereich auch
+            `receipts`). Nicht enthaltene Felder werden weder gelesen noch geschrieben. Ausnahme:
+            `event_date` ist ein reines UI-Feld und wird über REST/MCP weder ausgegeben noch
+            geschrieben."
           items:
             type: string
             enum:
@@ -2097,6 +2104,8 @@ components:
             - string
             - "null"
           format: date
+          description: Auf Antragsboards aus verknüpften Sitzungen abgeleitet und dort über REST/MCP nicht
+            direkt schreibbar.
         decisionRef:
           type:
             - string
@@ -2356,6 +2365,8 @@ components:
             - string
             - "null"
           format: date
+          description: Auf Antragsboards (`isApplicationBoard=true`) nicht direkt schreibbar (`400`); das
+            Sitzungsdatum wird dort ausschließlich über Sitzungsverknüpfungen gepflegt.
         decisionRef:
           type:
             - string

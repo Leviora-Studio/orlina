@@ -219,11 +219,12 @@ paths:
                     error: "Header 'Idempotency-Key' fehlt oder ist ungültig (druckbares ASCII ohne Leerzeichen, 16–128
                       Zeichen; empfohlen: UUID v4)."
         "404":
-          description: Der gewählte Standort existiert nicht, ist deaktiviert oder nicht vollständig geroutet.
+          description: Der gewählte Standort existiert nicht, ist deaktiviert oder nicht vollständig geroutet
+            (enthält optional `issues`).
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/ErrorResponse"
+                $ref: "#/components/schemas/ValidationError"
         "409":
           description: "Der `Idempotency-Key` wurde bereits für eine andere Einreichung verwendet — entweder
             mit abweichenden Daten oder von einem anderen Client. Ein Replay gibt den geheimen
@@ -240,11 +241,12 @@ paths:
                     error: Der Idempotency-Key wurde bereits für eine andere Einreichung oder von einem anderen Client
                       verwendet.
         "413":
-          description: Eine Datei überschreitet 25 MB oder der Gesamt-Request ist zu groß.
+          description: Eine Datei überschreitet 25 MB (mit `issues`) oder der Gesamt-Request ist zu groß (ohne
+            `issues`).
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/ErrorResponse"
+                $ref: "#/components/schemas/ValidationError"
         "415":
           description: Falscher Content-Type — erforderlich ist `multipart/form-data`.
           content:
@@ -254,6 +256,18 @@ paths:
         "429": *a1
         "500":
           description: Unerwarteter interner Fehler. Die Meldung ist bewusst generisch.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+        "503":
+          description: Gerade werden zu viele Anträge gleichzeitig übertragen (Upload-Slots erschöpft). Client
+            sollte nach `Retry-After` Sekunden mit demselben `Idempotency-Key` erneut senden.
+          headers:
+            Retry-After:
+              description: Empfohlene Wartezeit in Sekunden.
+              schema:
+                type: integer
           content:
             application/json:
               schema:
@@ -1090,11 +1104,11 @@ components:
         annex_a:
           type: string
           format: binary
-          description: Anlage A. Optional. Nur PDF, max. 25 MB.
+          description: Anlage A. Optional, sofern am Ziel-Board aktiviert (sonst `400`). Nur PDF, max. 25 MB.
         annex_b:
           type: string
           format: binary
-          description: Anlage B. Optional. Nur PDF, max. 25 MB.
+          description: Anlage B. Optional, sofern am Ziel-Board aktiviert (sonst `400`). Nur PDF, max. 25 MB.
     PublicApplicationResponse:
       type: object
       required:

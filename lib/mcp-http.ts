@@ -6,14 +6,18 @@ import { clientIpFromHeaders } from "@/lib/client-ip";
 import { rateLimit } from "@/lib/rate-limit";
 import { deriveKey } from "@/lib/crypto";
 import { PUBLIC_JSON_READ_TIMEOUT_MS, readLimitedBody } from "@/lib/public-api";
-export function oauthJson(data: unknown, status = 200) {
+export function oauthJson(data: unknown, status = 200, extraHeaders?: Record<string, string>) {
   return Response.json(data, {
     status,
-    headers: { "Cache-Control": "no-store", Pragma: "no-cache" },
+    headers: { "Cache-Control": "no-store", Pragma: "no-cache", ...extraHeaders },
   });
 }
 export function oauthError(error: string, description: string, status = 400) {
-  return oauthJson({ error, error_description: description }, status);
+  return oauthJson(
+    { error, error_description: description },
+    status,
+    status === 429 ? { "Retry-After": "60" } : undefined,
+  );
 }
 // Dieselbe Herleitung der echten Client-IP wie überall (lib/client-ip.ts):
 // X-Real-IP bzw. der LETZTE X-Forwarded-For-Eintrag, nie der fälschbare erste.

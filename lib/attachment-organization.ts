@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Leviora Studio
 
-import { sanitizeSingleLine } from "@/lib/text";
+import { BIDI_CONTROLS, sanitizeSingleLine } from "@/lib/text";
 
 export type AttachmentFolder = { id: number; name: string };
 
@@ -19,7 +19,7 @@ export function organizationName(raw: unknown): string | null {
 const WEBDAV_SENTINELS = /__PATH_SEPARATOR_(?:POSIX|WINDOWS)__/gi;
 
 function cleanSegmentText(s: string): string {
-  let cleaned = s.replace(/[\\/:*?"<>|\x00-\x1f\x7f]+/g, "_")
+  let cleaned = s.replace(BIDI_CONTROLS, "").replace(/[\\/:*?"<>|\x00-\x1f\x7f]+/g, "_")
     .replace(/\.{2,}/g, "_").replace(/^\.+/, "")
     .replace(/\s+/g, " ").trim();
   // Last, and until stable: the replacements above or a removed placeholder can join a new one.

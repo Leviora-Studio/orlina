@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Leviora Studio
 import { and, desc, eq, inArray, sql } from "drizzle-orm";
-import { db, pool } from "@/lib/db";
+import { drizzle } from "drizzle-orm/node-postgres";
+import { db, pool, schema } from "@/lib/db";
 import { cards, trashEntries, users, type User } from "@/lib/db/schema";
 import type { PoolClient } from "pg";
 import { canAccessBoard, getBoardById } from "@/lib/authz";
@@ -31,10 +32,11 @@ export async function authorizeCardTrash(client: PoolClient, user: User, rawCont
   if(locked.inventory_board_id!=null)throw new TrashError("Leihvorgang-Karten bitte über das Inventar verwalten.");
   if(locked.closed_at!=null)throw new TrashError("Gesperrte oder archivierte Inhalte eines Haushaltsjahres können nicht gelöscht werden.");
   // Gemeinsame Schreibprüfung (Eigentümer, Freigaben, gesperrte Boards, archivierte Haushaltsjahre)
-  // mit der unter Sperre gelesenen Rolle/Aktivierung, wie bei Dateien im Papierkorb.
+  // mit der unter Sperre gelesenen Rolle/Aktivierung auf derselben Transaktionsverbindung.
+  const txDb = drizzle(client, { schema });
   const live = { ...user, role: person.role, isActive: person.is_active } as User;
-  const board = await getBoardById(context.boardId);
-  if(!board||!await canAccessBoard(live,board,"write"))throw new TrashError("Kein Schreibzugriff auf dieses Board.");
+  const board = await getBoardById(context.boardId, txDb);
+  if(!board||!await canAccessBoard(live,board,"write",txDb))throw new TrashError("Kein Schreibzugriff auf dieses Board.");
   return context;
 }
 export async function boardCardTrash(user: User, boardId: number) {

@@ -75,20 +75,23 @@ export async function getFinanceBoardById(
   return row;
 }
 
+type Reader = Pick<typeof db, "select">;
+
 /** Sehen: admin ODER Eigentümer ODER Freigabe (Nutzer/Gruppe). */
 export async function canAccessFinanceBoard(
   user: User,
   fb: FinanceBoard,
   access: "read" | "write" = "read",
+  reader: Reader = db,
 ): Promise<boolean> {
   if (!user.isActive || fb.deletedAt) return false;
   // Archivierte Haushaltsjahre: nur lesend über die Archiv-Freigabe; gesperrt = nur lesend.
-  if (await isAccountYearArchived(fb.accountId, fb.year)) return access === "read" && await isArchiveReader(user);
+  if (await isAccountYearArchived(fb.accountId, fb.year, reader)) return access === "read" && await isArchiveReader(user, reader);
   if (access === "write" && fb.closedAt) return false;
   if (user.role === "admin") return true;
-  if (await isResourceOwner("finance",fb,user.id)) return true;
-  const groupIds = await getUserGroupIds(user.id);
-  const rows = await db
+  if (await isResourceOwner("finance",fb,user.id,reader)) return true;
+  const groupIds = await getUserGroupIds(user.id, reader);
+  const rows = await reader
     .select({ id: financeBoardAccess.id })
     .from(financeBoardAccess)
     .where(
@@ -108,9 +111,9 @@ export async function canAccessFinanceBoard(
 }
 
 /** Verwalten (Name, Konto, Quellen, Freigaben, Plan, löschen): admin ODER Eigentümer. */
-export async function canManageFinanceBoard(user: User, fb: FinanceBoard): Promise<boolean> {
+export async function canManageFinanceBoard(user: User, fb: FinanceBoard, reader: Reader = db): Promise<boolean> {
   if (!user.isActive || fb.deletedAt || fb.closedAt) return false;
-  return user.role === "admin" || await isResourceOwner("finance",fb,user.id);
+  return user.role === "admin" || await isResourceOwner("finance",fb,user.id,reader);
 }
 
 /** Zugängliche Finanzübersichten ohne archivierte Haushaltsjahre (diese stehen im Archiv). */
@@ -174,8 +177,8 @@ export async function requireFinanceManage(
 }
 
 /** Effective write access: owner/admin or any matching write grant. */
-export async function canEditFinanceBoard(user: User, fb: FinanceBoard): Promise<boolean> {
-  return canAccessFinanceBoard(user, fb, "write");
+export async function canEditFinanceBoard(user: User, fb: FinanceBoard, reader: Reader = db): Promise<boolean> {
+  return canAccessFinanceBoard(user, fb, "write", reader);
 }
 
 export async function requireFinanceWrite(id: number): Promise<{ user: User; fb: FinanceBoard }> {

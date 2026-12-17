@@ -708,7 +708,7 @@ export async function deleteCommentAction(
   await db.transaction(async (tx) => {
     const live = await lockWritableCard(tx, user.id, board.id, card.id);
     // Fremde Kommentare nur mit live geprüftem Verwaltungsrecht (Person und Board sind FOR SHARE gesperrt).
-    if (c.userId !== user.id && !(await canManageBoard(live.user, live.board))) throw new CardWriteRejected(WRITE_REVOKED);
+    if (c.userId !== user.id && !(await canManageBoard(live.user, live.board, tx))) throw new CardWriteRejected(WRITE_REVOKED);
     await tx.delete(cardComments).where(and(eq(cardComments.id, c.id), eq(cardComments.cardId, card.id)));
   }).catch((error) => { if (!(error instanceof CardWriteRejected)) throw error; });
   revalidatePath(`/intern/card/${card.id}`);

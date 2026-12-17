@@ -33,7 +33,6 @@ import {
 import {
   assigneeActivityDetail,
   deadlineActivityDetail,
-  logActivity,
 } from "@/lib/activity";
 import { setCardAssignees } from "@/lib/assignees";
 import { maybeArchive } from "@/lib/archive";
@@ -159,6 +158,10 @@ async function recheckFieldsAndAccount(tx: Tx, board: Board, input: CardWriteInp
   const visible = await getVisibleFieldKeys(board.id, tx);
   const hidden = hiddenInputField(input, visible);
   if (hidden) throw new CardWriteRejected(400, `Feld '${hidden}' ist auf diesem Board nicht aktiviert.`);
+  // Auf Antragsboards wird das Sitzungsdatum ausschließlich über Sitzungsverknüpfungen gepflegt (wie Web-UI).
+  if ("meeting" in input && board.isApplicationBoard) {
+    throw new CardWriteRejected(400, "Das Sitzungsdatum auf Antragsboards wird über die Sitzungsverknüpfung verwaltet.");
+  }
   if (accountId != null && accountId !== currentAccountId) {
     const [a] = await tx.select({ id: accounts.id }).from(accounts).where(trashAnd(activeRows.accounts, eq(accounts.id, accountId))).limit(1);
     const allowed = await boardAllowedAccountIds(board, tx);
@@ -183,6 +186,9 @@ async function buildCardValues(
   const visible = await getVisibleFieldKeys(board.id);
   const hidden = hiddenInputField(input, visible);
   if (hidden) return fail(400, `Feld '${hidden}' ist auf diesem Board nicht aktiviert.`);
+  if ("meeting" in input && board.isApplicationBoard) {
+    return fail(400, "Das Sitzungsdatum auf Antragsboards wird über die Sitzungsverknüpfung verwaltet.");
+  }
 
   const v: CardColumns = {};
 
@@ -368,19 +374,6 @@ export async function createCardViaApi(
   if (!built.ok) return built;
   const { value: v, assigneeUserIds } = built.value;
 
-  // Zielspalte: explizit oder erste Spalte des Boards.
-  let statusId = v.statusId;
-  if (statusId == null) {
-    const [first] = await db
-      .select({ id: boardStatuses.id })
-      .from(boardStatuses)
-      .where(trashAnd(activeRows.boardStatuses, eq(boardStatuses.boardId, board.id)))
-      .orderBy(asc(boardStatuses.position))
-      .limit(1);
-    if (!first) return fail(400, "Board hat keine Spalten.");
-    statusId = first.id;
-  }
-
   let newId: number | undefined;
   for (let attempt = 0; ; attempt++) {
     try {
@@ -390,6 +383,28 @@ export async function createCardViaApi(
         const live = await lockLiveBoardWriter(tx, user.id, board.id);
         if (!live) throw new CardWriteRejected(403, "Nur lesender Board-Zugriff.");
         const visible = await recheckFieldsAndAccount(tx, live.board, input, v.accountId, null);
+        // Zielspalte unter FOR SHARE sperren: eine parallele Spaltenlöschung ergibt sauber 400 statt FK-500.
+        let targetStatusId: number;
+        if (v.statusId != null) {
+          const [lockedStatus] = await tx
+            .select({ id: boardStatuses.id })
+            .from(boardStatuses)
+            .where(trashAnd(activeRows.boardStatuses, and(eq(boardStatuses.id, v.statusId), eq(boardStatuses.boardId, live.board.id))))
+            .for("share")
+            .limit(1);
+          if (!lockedStatus) throw new CardWriteRejected(400, `statusId ${v.statusId} gehört nicht zu diesem Board.`);
+          targetStatusId = lockedStatus.id;
+        } else {
+          const [firstStatus] = await tx
+            .select({ id: boardStatuses.id })
+            .from(boardStatuses)
+            .where(trashAnd(activeRows.boardStatuses, eq(boardStatuses.boardId, live.board.id)))
+            .orderBy(asc(boardStatuses.position))
+            .for("share")
+            .limit(1);
+          if (!firstStatus) throw new CardWriteRejected(400, "Board hat keine Spalten.");
+          targetStatusId = firstStatus.id;
+        }
         // Standardkonto nur, wenn das Board es (noch) zulässt, und nie neben Haushaltspositionen:
         // Dort gälte ein so gesetztes Kartenkonto sonst als bereits gespeichertes Konto.
         const allowedAccounts = await boardAllowedAccountIds(live.board, tx);
@@ -399,21 +414,21 @@ export async function createCardViaApi(
         const [maxRow] = await tx
           .select({ m: sql<number>`coalesce(max(${cards.position}), -1)` })
           .from(cards)
-          .where(trashAnd(activeRows.cards, and(eq(cards.boardId, board.id), eq(cards.statusId, statusId))));
+          .where(trashAnd(activeRows.cards, and(eq(cards.boardId, board.id), eq(cards.statusId, targetStatusId))));
         const position = (maxRow?.m ?? -1) + 1;
         const [c] = await tx
           .insert(cards)
           .values({
             ...v,
             boardId: board.id,
-            statusId,
+            statusId: targetStatusId,
             title: v.title ?? input.title!.trim().slice(0, 200),
             applicant: v.applicant ?? "",
             token: generateToken(),
-            creatorUserId: v.creatorUserId ?? user.id,
+            creatorUserId: "creatorUserId" in v ? v.creatorUserId : user.id,
             accountId: input.budgetPositions ? null : "accountId" in v ? v.accountId : defaultAccountId,
             position,
-            doneSince: doneSinceForStatus(effectiveDoneStatusId(live.board), statusId, null),
+            doneSince: doneSinceForStatus(effectiveDoneStatusId(live.board), targetStatusId, null),
           })
           .returning();
         if (input.budgetPositions) {
@@ -430,7 +445,7 @@ export async function createCardViaApi(
         // Feld beim Anlegen stillschweigend ignoriert und die Karte landete
         // trotz 201 immer am Spaltenende.
         if (input.position != null) {
-          await repositionCard(tx, board.id, statusId, c.id, input.position);
+          await repositionCard(tx, board.id, targetStatusId, c.id, input.position);
         }
         if (assigneeUserIds?.length) await setCardAssignees(c.id, assigneeUserIds, tx);
         // Antragsnummer vergeben (falls Board-Nummerierung aktiv).
@@ -482,46 +497,26 @@ export async function updateCardViaApi(
   const { value: builtCols, assigneeUserIds } = built.value;
   const update: CardColumns = { ...builtCols };
 
-  // Statuswechsel erkennen (für Aktivität/Trigger).
-  let moveTo: { id: number; name: string } | null = null;
-  let oldStatusName = "?";
+  // Statuswechsel erkennen (für Vorprüfung; verbindlich unter Sperre in der Transaktion).
+  let requestedStatusId: number | null = null;
   if (update.statusId != null && update.statusId !== card.statusId) {
     const finalError = await bookedFinalStatusError(card.id, board, update.statusId);
     if (finalError) return fail(409, finalError);
-    const newStatusId = update.statusId; // bereits gegen das Board validiert
-    const [target] = await db
-      .select({ id: boardStatuses.id, name: boardStatuses.name })
-      .from(boardStatuses)
-      .where(trashAnd(activeRows.boardStatuses, eq(boardStatuses.id, newStatusId)))
-      .limit(1);
-    moveTo = target ?? null;
-    const [old] = await db
-      .select({ name: boardStatuses.name })
-      .from(boardStatuses)
-      .where(trashAnd(activeRows.boardStatuses, eq(boardStatuses.id, card.statusId)))
-      .limit(1);
-    oldStatusName = old?.name ?? "?";
-    // „Nachgereicht" is cleared inside the transaction once the lock state is known (see below).
-    // newStatusId statt target.id: target kann (TOCTOU – Spalte zwischenzeitlich
-    // gelöscht) undefined sein; newStatusId ist garantiert gesetzt.
-    update.doneSince = doneSinceForStatus(
-      effectiveDoneStatusId(board),
-      newStatusId,
-      card.doneSince,
-    );
+    requestedStatusId = update.statusId;
   } else {
     // Gleicher Status: statusId nicht erneut schreiben.
     delete update.statusId;
   }
 
-  const wantsReposition = moveTo != null || "position" in input;
+  const wantsReposition = requestedStatusId != null || "position" in input;
 
   if (Object.keys(update).length === 0 && !wantsReposition && !input.budgetPositions && assigneeUserIds === undefined) {
     return { ok: true, value: card }; // nichts zu tun
   }
 
+  let committedMove: { id: number; name: string } | null = null;
   update.updatedAt = new Date();
-  try { await db.transaction(async (tx) => {
+  try { committedMove = await db.transaction(async (tx): Promise<{ id: number; name: string } | null> => {
     // Rechte, Token-Board und Felder wurden für das bisherige Board geprüft: eine zwischenzeitlich
     // (Jahresübertrag) verschobene Karte wird nicht auf ihrem neuen Board geändert. Die
     // Board-Prüfung läuft unter der Kartensperre VOR jeder Zustandsprüfung (keine Hinweise auf
@@ -535,22 +530,37 @@ export async function updateCardViaApi(
     const [liveUser] = await tx.select().from(users).where(eq(users.id, user.id)).for("share");
     const [liveBoard] = await tx.select().from(boards).where(trashAnd(activeRows.boards, eq(boards.id, locked.boardId))).for("share");
     if (!liveUser?.isActive || !liveBoard) throw new CardWriteRejected(403, "Nur lesender Board-Zugriff.");
-    if (!(await canEditBoard(liveUser, liveBoard))) {
+    if (!(await canEditBoard(liveUser, liveBoard, tx))) {
       if (fullWrite) throw new CardWriteRejected(403, "Nur lesender Board-Zugriff.");
       if (!statusOnly || !(await canMoveBoardCard(liveUser, liveBoard, locked, input.statusId!, tx)) || locked.statusId !== card.statusId) throw new OfficeMoveDenied();
     }
     if (locked.lockedAt && Object.keys(input).some(key => !["statusId", "position"].includes(key))) throw new CardFrozenError();
     const fresh = await guardBudgetCardUpdate(tx, card.id, update, board.id);
-    // Done-Spalte und Abschlussspalten aus dem aktuellen Board (nicht aus dem Stand vor dem Body).
-    if (moveTo) update.doneSince = doneSinceForStatus(effectiveDoneStatusId(liveBoard), moveTo.id, fresh.doneSince);
     const visible = await recheckFieldsAndAccount(tx, liveBoard, input, update.accountId, fresh.accountId);
-    // Re-evaluate the move under the card lock: a concurrent move, booking or lock must not
-    // produce duplicate activities/triggers, a trigger error (500) or a wrongly cleared flag.
-    if (moveTo) {
+    // Zielspalte unter FOR SHARE prüfen und sperren: eine parallele Spaltenlöschung darf die
+    // Schutzprüfungen nicht umgehen und keinen FK-500 erzeugen.
+    let oldStatusName = "?";
+    let move: { id: number; name: string } | null = null;
+    if (requestedStatusId != null) {
+      const [targetStatus] = await tx
+        .select({ id: boardStatuses.id, name: boardStatuses.name })
+        .from(boardStatuses)
+        .where(trashAnd(activeRows.boardStatuses, and(eq(boardStatuses.id, requestedStatusId), eq(boardStatuses.boardId, liveBoard.id))))
+        .for("share")
+        .limit(1);
+      if (!targetStatus) throw new CardWriteRejected(400, `statusId ${requestedStatusId} gehört nicht zu diesem Board.`);
       if (fresh.statusId !== card.statusId) throw new CardMovedConcurrently();
-      const finalError = await bookedFinalStatusError(card.id, liveBoard, moveTo.id, tx);
+      const finalError = await bookedFinalStatusError(card.id, liveBoard, targetStatus.id, tx);
       if (finalError) throw new CardMoveRejected(finalError);
+      const [oldStatus] = await tx
+        .select({ name: boardStatuses.name })
+        .from(boardStatuses)
+        .where(trashAnd(activeRows.boardStatuses, eq(boardStatuses.id, fresh.statusId)))
+        .limit(1);
+      oldStatusName = oldStatus?.name ?? "?";
+      update.doneSince = doneSinceForStatus(effectiveDoneStatusId(liveBoard), targetStatus.id, fresh.doneSince);
       if (!fresh.lockedAt) update.resubmittedAt = null; // Statuswechsel hebt „Nachgereicht" auf
+      move = targetStatus;
     }
     if (input.budgetPositions) await writeBudgetPositions(tx, fresh, input.budgetPositions, input.budgetRevision!, visible);
     if (Object.keys(update).length > 0) {
@@ -559,14 +569,32 @@ export async function updateCardViaApi(
     // Zielspalte aus dem frischen Stand: Ein paralleler Spaltenwechsel darf keine veraltete
     // Spalte neu nummerieren; archivierte Karten werden nicht in aktive Positionen einsortiert.
     if (wantsReposition && fresh.archivedAt == null) {
-      await repositionCard(tx, board.id, moveTo?.id ?? fresh.statusId, card.id, input.position);
+      await repositionCard(tx, board.id, move?.id ?? fresh.statusId, card.id, input.position);
     }
     if (assigneeUserIds !== undefined) {
       const { added, removed } = await setCardAssignees(card.id, assigneeUserIds, tx);
       const nameOf = (id: number) => members.find(m => m.id === id)?.username ?? "?";
       const detail = assigneeActivityDetail(added.map(nameOf), removed.map(nameOf));
-      if (detail) await tx.insert(cardActivity).values({ cardId: card.id, userId: user.id, type: "assignee", detail });
+      if (detail) await tx.insert(cardActivity).values({ cardId: card.id, userId: liveUser.id, type: "assignee", detail });
     }
+    // Status- und Deadline-Aktivität atomar in derselben Transaktion mit den gesperrten Werten.
+    if (move) {
+      await tx.insert(cardActivity).values({
+        cardId: card.id,
+        userId: liveUser.id,
+        type: "status",
+        detail: `${oldStatusName} → ${move.name}`,
+      });
+    }
+    if ("deadline" in update && (update.deadline ?? null) !== (fresh.deadline ?? null)) {
+      await tx.insert(cardActivity).values({
+        cardId: card.id,
+        userId: liveUser.id,
+        type: "deadline",
+        detail: deadlineActivityDetail(fresh.deadline, update.deadline ?? null),
+      });
+    }
+    return move;
   }); } catch (e) {
     if (e instanceof CardFrozenError) return fail(409, e.message);
     if (e instanceof OfficeMoveDenied) return fail(403, "Dieser Statuswechsel ist nicht mehr erlaubt. Bitte neu laden.");
@@ -577,28 +605,14 @@ export async function updateCardViaApi(
     throw e;
   }
 
-  if (moveTo) {
-    await logActivity(
-      card.id,
-      user.id,
-      "status",
-      `${oldStatusName} → ${moveTo.name}`,
-    );
+  if (committedMove) {
     // Explicit assignments are committed with the move and take precedence.
-    if (assigneeUserIds === undefined) await applyStatusTriggerAssignments(card.id, moveTo.id);
+    if (assigneeUserIds === undefined) await applyStatusTriggerAssignments(card.id, committedMove.id);
     // Nur auf System-/Leihboards den verknüpften Vorgang ableiten.
     if (board.inventoryBoardId != null) {
-      await syncLoanFromCard(card.id, moveTo.id);
+      await syncLoanFromCard(card.id, committedMove.id);
     }
     await maybeArchive(card.id);
-  }
-  if ("deadline" in update && (update.deadline ?? null) !== (card.deadline ?? null)) {
-    await logActivity(
-      card.id,
-      user.id,
-      "deadline",
-      deadlineActivityDetail(card.deadline, update.deadline ?? null),
-    );
   }
 
   return { ok: true, value: await freshCard(card.id) };

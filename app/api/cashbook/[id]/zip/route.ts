@@ -3,7 +3,7 @@
 import { entryWithDocuments } from "@/lib/cashbook/documents";
 import { readFile, stat } from "node:fs/promises";
 import { createHash } from "node:crypto";
-import { getCurrentUser } from "@/lib/auth";
+import { getCurrentUser, reloadLiveUser } from "@/lib/auth";
 import { requireCashbookEntry } from "@/lib/cashbook/access";
 import { absPath, contentDisposition } from "@/lib/attachments";
 import { ZIP_MAX_TOTAL_BYTES } from "@/lib/constants";
@@ -47,7 +47,16 @@ export async function GET(_request: Request, { params }: { params: Promise<{ id:
       files.push({ name: uniqueName(`${file.sourceAttachmentId ? `source-${file.sourceAttachmentId}` : file.id.slice(0, 8)}_${file.filename.replace(/[\\/]/g, "_")}`, used), data });
     }
     const filename = `${(entry.bookingNumber ?? `Vorgang-${entry.id}`).replace(/[\\/\r\n]/g, "_")}.zip`;
-    return new Response(new Uint8Array(await zipAsync(files)), { headers: { ...headers, "Content-Type": "application/zip", "Content-Disposition": contentDisposition(filename) } });
+    const archive = await zipAsync(files);
+    // Live-Prüfung nach dem langsamen Packen: entzogener Zugriff/Deaktivierung erhält das ZIP nicht.
+    const liveUser = await reloadLiveUser(user);
+    if (!liveUser) return new Response("Download nicht verfügbar oder kein Zugriff.", { status: 403, headers });
+    try {
+      await requireCashbookEntry(liveUser, originalEntry.id);
+    } catch {
+      return new Response("Download nicht verfügbar oder kein Zugriff.", { status: 403, headers });
+    }
+    return new Response(new Uint8Array(archive), { headers: { ...headers, "Content-Type": "application/zip", "Content-Disposition": contentDisposition(filename) } });
   } catch {
     return new Response("Download nicht verfügbar.", { status: 404, headers });
   } finally {

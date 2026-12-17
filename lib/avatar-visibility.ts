@@ -50,8 +50,11 @@ export async function canViewAvatar(viewer: User, targetId: number): Promise<boo
     select (
       exists (select 1 from vg where group_id in (select group_id from tg))
       or exists (select 1 from vb b where (
-        -- Haushaltsjahres-Boards (Systemeigentum, nur durch Admins freigebbar): Mitglieder und sichtbare Kartenbeteiligung.
-        (b.owner_id = ${sysId} and b.inventory_board_id is null and (
+        -- Haushaltsjahres-Boards (Systemeigentum; delegierte Verwalter/Eigentümer können selbst freigeben und bleiben ausgeschlossen):
+        (b.owner_id = ${sysId} and b.inventory_board_id is null
+          and not exists (select 1 from board_managers bm where bm.board_id = b.id and bm.user_id = ${v})
+          and not exists (select 1 from board_owners bo where bo.board_id = b.id and bo.user_id = ${v})
+          and (
           exists (select 1 from board_owners o where o.board_id = b.id and o.user_id = ${t})
           or exists (select 1 from board_access a where a.board_id = b.id and (a.user_id = ${t} or a.group_id in (select group_id from tg)))
           or (exists (select 1 from board_card_fields f where f.board_id = b.id and f.field_key = 'creator' and f.visible)
@@ -109,4 +112,16 @@ export async function canViewAvatar(viewer: User, targetId: number): Promise<boo
           and exists (select 1 from resolution_register_access rt where rt.register_id = rr.id and (rt.user_id = ${t} or rt.group_id in (select group_id from tg))))
     ) as allowed`);
   return result.rows[0]?.allowed === true;
+}
+
+/** Teilmenge der Ziel-IDs, deren Profilbild `viewer` abrufen darf (verhindert hasAvatar-Existenzorakel). */
+export async function viewableAvatarIds(viewer: User, targetIds: Iterable<number>): Promise<Set<number>> {
+  const unique = [...new Set(targetIds)];
+  if (!unique.length) return new Set();
+  if (viewer.role === "admin") return new Set(unique);
+  const allowed = new Set<number>();
+  await Promise.all(unique.map(async (id) => {
+    if (await canViewAvatar(viewer, id)) allowed.add(id);
+  }));
+  return allowed;
 }

@@ -45,18 +45,20 @@ export async function portalPublicView(statusToken: string) {
   const amendReason = !amendment.allowed ? amendment.reason : amendPortalActive ? null : "Änderungen über das Antragsportal sind derzeit nicht möglich.";
   // Eingeplanter Haushaltstitel je Position (Nummer und Bezeichnung, kein Konto): nicht vertraulich,
   // damit Antragstellende Käufe verschiedener Titel auf getrennten Quittungen abrechnen. Abgelehnte
-  // (gesperrte) und zurückgezogene Anträge rechnen nichts ab: Die interne Planung bleibt dann verborgen,
-  // wie im Ablehnungsbescheid.
-  const showTitles = !(locked && card.applicationDecision === "rejected") && card.withdrawnAt == null;
+  // (gesperrte oder bestätigte Ablehnungsspalte) und zurückgezogene Anträge rechnen nichts ab:
+  // Die interne Planung bleibt dann verborgen, wie im Ablehnungsbescheid.
+  const rejected = (locked && card.applicationDecision === "rejected") || (board?.rejectedStatusId != null && card.publicStatusId === board.rejectedStatusId);
+  const showTitles = !rejected && card.withdrawnAt == null;
   const titles = showTitles ? await itemPlanTitles(card.id) : new Map<number, ItemPlanTitle>();
-  // Genehmigte Beträge nur nach der Sperre und nur bei einer Annahme: Bei einer Ablehnung bleiben
-  // intern vorläufig eingetragene Beträge auch in den übertragenen Seitendaten verborgen.
-  const showApproved = locked && card.applicationDecision === "approved";
+  // Genehmigte Beträge nur nach der Sperre, bei Annahme, nicht abgelehnt, sichtbarem Betragsfeld
+  // und sichtbarem Antrags-/Bescheidbereich (ansonsten auch nicht im RSC-Payload).
+  const showApproved = locked && card.applicationDecision === "approved" && !rejected && visible.has("approved_amount") && pdfVisible;
   // Ausgeblendete Felder bleiben auch über den Status-Link verborgen (Anlage A: Produkt; Anlage B: Zahlungsempfänger).
   const annexAVisible = visible.has("annex_a");
   const publicItems = items.map((item) => ({ id: item.id, annex: item.annex, label: item.label, productName: item.annex === "A" && !annexAVisible ? null : item.productName, requestedCents: item.requestedCents, approvedCents: showApproved ? item.approvedCents : null, budgetTitle: titles.get(item.id)?.label ?? null }));
   return {
     locked,
+    showApproved,
     version: version.version,
     submittedAt: version.submittedAt,
     pdfPending: version.pdfState !== "ready",

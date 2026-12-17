@@ -171,6 +171,7 @@ async function submit(req: Request, contentType: string, keyHash: string, client
           keyHash,
           computeRequestFingerprint(validated, prepared),
           clientHash,
+          { deleteExpired: false },
         ));
         if (!hit) return null;
         return hit.conflict ? { kind: "conflict" } : { kind: "replay", cardId: hit.cardId };

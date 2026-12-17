@@ -295,7 +295,11 @@ mit 400 abgelehnt, da es im Web ebenfalls keine manuelle Archivierung gibt).
 `number`, `instructionDate` und `transferDate` dürfen — wie im Web — von jedem
 Nutzer mit Board-Schreibrecht geändert werden. Wiederherstellen (`archived: false`)
 erfordert ebenfalls Board-Schreibrecht.
-Deaktivierte Board-Felder werden mit 400 abgelehnt.
+Deaktivierte Board-Felder werden mit 400 abgelehnt. Auf Antragsboards
+(`isApplicationBoard: true`) wird auch das direkte Schreiben von `meeting` mit
+400 abgelehnt, da das Sitzungsdatum dort ausschließlich über Sitzungsverknüpfungen
+gepflegt wird. Das Board-Feld `event_date` ist ein reines UI-Feld und wird über
+REST/MCP weder gelesen noch geschrieben.
 
 Referenzen werden geprüft: `statusId` muss zum Board gehören; `priorityId`/
 `accountId` müssen existieren, ein neues `accountId` muss außerdem zur Kontenauswahl
@@ -365,10 +369,11 @@ Der neue `/cards`-Endpunkt und die neuen Kommentar-/Datei-/Verlaufs-/Nutzerliste
 sind standardmäßig paginiert. Sortierungen haben einen stabilen ID-Tiebreaker;
 Offset-Seiten bilden keinen gemeinsamen Snapshot über parallele Änderungen.
 
-**Verlauf:** Änderungsdaten werden nicht umgeschrieben oder gelöscht. Details zu
-inzwischen ausgeblendeten Zuständigen/Deadlines sind `null`. Datei- und
+**Verlauf:** Änderungsdaten werden nicht umgeschrieben oder gelöscht. Einträge
+zu inzwischen ausgeblendeten Zuständigen/Deadlines (sowie interne Portal- und
+Sitzungsverknüpfungs-Ereignisse) werden in der Liste ausgelassen. Datei- und
 Archiv-Ereignisse erhalten allgemeine Texte statt alter Dateinamen oder interner
-Pfade; unbekannte Ereignisdetails werden vorsichtshalber nicht ausgegeben.
+Pfade; unbekannte Ereignisdetails werden vorsichtshalber als `null` ausgegeben.
 Einplanungsereignisse auf Antragsboards nennen Beträge, Konten und Haushaltstitel,
 aber keine Bezeichnungen von Antragspositionen oder davon-Positionen.
 

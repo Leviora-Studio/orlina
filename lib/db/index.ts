@@ -11,7 +11,12 @@ const globalForDb = globalThis as unknown as {
 };
 
 function createPool(): Pool {
-  const p = new Pool({ connectionString: env.DATABASE_URL });
+  const p = new Pool({
+    connectionString: env.DATABASE_URL,
+    max: 20,
+    connectionTimeoutMillis: 10_000,
+    idleTimeoutMillis: 30_000,
+  });
   // WICHTIG: Ohne 'error'-Handler beendet ein Fehler auf einem idle Client
   // (DB-Neustart, Netzabbruch, Server-Idle-Timeout) den GESAMTEN Node-Prozess.
   // Hier nur loggen — der Pool ersetzt defekte Verbindungen selbst.

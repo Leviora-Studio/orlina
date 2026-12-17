@@ -10,11 +10,11 @@ import { archiveAccess, fiscalYearAccounts, fiscalYears, groups, userGroups, typ
 type Reader = Pick<typeof db, "select">;
 
 /** Admins and holders of an archive grant (directly or via an active group). */
-export async function isArchiveReader(user: User): Promise<boolean> {
+export async function isArchiveReader(user: User, reader: Reader = db): Promise<boolean> {
   if (!user.isActive) return false;
   if (user.role === "admin") return true;
-  const groupIds = (await db.select({ id: userGroups.groupId }).from(userGroups).where(eq(userGroups.userId, user.id))).map(row => row.id);
-  const rows = await db.select({ id: archiveAccess.id }).from(archiveAccess)
+  const groupIds = (await reader.select({ id: userGroups.groupId }).from(userGroups).where(eq(userGroups.userId, user.id))).map(row => row.id);
+  const rows = await reader.select({ id: archiveAccess.id }).from(archiveAccess)
     .leftJoin(groups, eq(groups.id, archiveAccess.groupId))
     .where(or(eq(archiveAccess.userId, user.id), groupIds.length ? and(inArray(archiveAccess.groupId, groupIds), isNull(groups.deletedAt)) : undefined))
     .limit(1);

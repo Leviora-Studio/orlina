@@ -103,6 +103,16 @@ const errorResponse = (description: string) =>
     },
   }) as const;
 
+const validationErrorResponse = (description: string) =>
+  ({
+    description,
+    content: {
+      "application/json": {
+        schema: { $ref: "#/components/schemas/ValidationError" },
+      },
+    },
+  }) as const;
+
 export const openApiPublicSpec = {
   openapi: "3.1.0",
   info: {
@@ -292,8 +302,8 @@ Sie ist für **direkte native Clients** (Android/iOS) gedacht — es gibt keinen
               },
             },
           },
-          "404": errorResponse(
-            "Der gewählte Standort existiert nicht, ist deaktiviert oder nicht vollständig geroutet.",
+          "404": validationErrorResponse(
+            "Der gewählte Standort existiert nicht, ist deaktiviert oder nicht vollständig geroutet (enthält optional `issues`).",
           ),
           "409": {
             description:
@@ -312,8 +322,8 @@ Sie ist für **direkte native Clients** (Android/iOS) gedacht — es gibt keinen
               },
             },
           },
-          "413": errorResponse(
-            `Eine Datei überschreitet ${MAX_UPLOAD_MB} MB oder der Gesamt-Request ist zu groß.`,
+          "413": validationErrorResponse(
+            `Eine Datei überschreitet ${MAX_UPLOAD_MB} MB (mit \`issues\`) oder der Gesamt-Request ist zu groß (ohne \`issues\`).`,
           ),
           "415": errorResponse(
             "Falscher Content-Type — erforderlich ist `multipart/form-data`.",
@@ -322,6 +332,21 @@ Sie ist für **direkte native Clients** (Android/iOS) gedacht — es gibt keinen
           "500": errorResponse(
             "Unerwarteter interner Fehler. Die Meldung ist bewusst generisch.",
           ),
+          "503": {
+            description:
+              "Gerade werden zu viele Anträge gleichzeitig übertragen (Upload-Slots erschöpft). Client sollte nach `Retry-After` Sekunden mit demselben `Idempotency-Key` erneut senden.",
+            headers: {
+              "Retry-After": {
+                description: "Empfohlene Wartezeit in Sekunden.",
+                schema: { type: "integer" },
+              },
+            },
+            content: {
+              "application/json": {
+                schema: { $ref: "#/components/schemas/ErrorResponse" },
+              },
+            },
+          },
         },
       },
     },
@@ -1013,12 +1038,12 @@ Bereits ausgegebene Links unter dem bisherigen \`APP_BASE_URL\`-Origin bleiben g
           annex_a: {
             type: "string",
             format: "binary",
-            description: `Anlage A. Optional. Nur PDF, max. ${MAX_UPLOAD_MB} MB.`,
+            description: `Anlage A. Optional, sofern am Ziel-Board aktiviert (sonst \`400\`). Nur PDF, max. ${MAX_UPLOAD_MB} MB.`,
           },
           annex_b: {
             type: "string",
             format: "binary",
-            description: `Anlage B. Optional. Nur PDF, max. ${MAX_UPLOAD_MB} MB.`,
+            description: `Anlage B. Optional, sofern am Ziel-Board aktiviert (sonst \`400\`). Nur PDF, max. ${MAX_UPLOAD_MB} MB.`,
           },
         },
       },

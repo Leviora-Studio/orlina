@@ -27,18 +27,22 @@
 
 /** Zero-Width-Zeichen, die optisch leer sind, aber `trim()` überleben. */
 const ZERO_WIDTH = /[\u200B-\u200D\u2060\uFEFF]/g;
+/** Unicode-Bidirektionalitäts-Steuerzeichen (RLO/LRO, Embeddings, Isolates, LRM/RLM, ALM). */
+export const BIDI_CONTROLS = /[\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/g;
 
 /**
  * Einzeiliger Text (Titel, Namen): Alle Whitespace-Folgen — auch Umbrüche und
  * Tabulatoren — werden zu einem einfachen Leerzeichen zusammengezogen, danach
- * getrimmt. Zero-Width-Zeichen fallen weg, damit ein Name, der nur aus ihnen
- * besteht, als leer gilt.
+ * getrimmt. Zero-Width- und Bidi-Steuerzeichen fallen weg, damit ein Name, der
+ * nur aus ihnen besteht, als leer gilt und Dateinamen/Texte nicht visuell
+ * umgekehrt werden können.
  */
 export function sanitizeSingleLine(raw: unknown): string {
   if (typeof raw !== "string") return "";
   return (
     raw
       .replace(ZERO_WIDTH, "")
+      .replace(BIDI_CONTROLS, "")
       // C0 ohne TAB/LF/CR — die drei erledigt die \s-Zusammenfassung darunter.
       .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, "")
       .replace(/\s+/g, " ")
@@ -52,7 +56,7 @@ export function sanitizeSingleLine(raw: unknown): string {
  * sind Inhalt (Listen, Absätze), und ein geänderter Absatz muss zu einem
  * anderen Idempotenz-Fingerprint führen.
  *
- * Tabulatoren werden zu einem Leerzeichen, übrige Steuerzeichen entfallen.
+ * Tabulatoren werden zu einem Leerzeichen, übrige Steuer- und Bidi-Zeichen entfallen.
  */
 export function sanitizeMultiLine(raw: unknown): string {
   if (typeof raw !== "string") return "";
@@ -61,6 +65,7 @@ export function sanitizeMultiLine(raw: unknown): string {
       .replace(/\r\n?/g, "\n")
       .replace(/\t/g, " ")
       .replace(ZERO_WIDTH, "")
+      .replace(BIDI_CONTROLS, "")
       // C0 ohne LF — TAB und CR sind oben bereits ersetzt.
       .replace(/[\u0000-\u0009\u000B-\u001F\u007F]/g, "")
       .trim()
@@ -68,10 +73,11 @@ export function sanitizeMultiLine(raw: unknown): string {
 }
 
 /**
- * Automatisch gespeicherte Eingabefelder: nur Steuerzeichen (NUL, Tabulator, Umbrüche)
- * entfernen. Leerzeichen bleiben beim Tippen erhalten (kein Trimmen, kein Zusammenziehen).
+ * Automatisch gespeicherte Eingabefelder: nur Steuer- und Bidi-Zeichen (NUL, Tabulator,
+ * Umbrüche, RLO/Isolates) entfernen. Leerzeichen bleiben beim Tippen erhalten
+ * (kein Trimmen, kein Zusammenziehen).
  */
 export function stripControlChars(raw: unknown): string {
   if (typeof raw !== "string") return "";
-  return raw.replace(ZERO_WIDTH, "").replace(/[\u0000-\u001F\u007F]/g, "");
+  return raw.replace(ZERO_WIDTH, "").replace(BIDI_CONTROLS, "").replace(/[\u0000-\u001F\u007F]/g, "");
 }

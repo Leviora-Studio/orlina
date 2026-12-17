@@ -212,8 +212,10 @@ export function isIdempotencyConflict(
 }
 
 /**
- * Sucht einen vorhandenen Datensatz. Muss innerhalb der per
- * `lockIdempotencyKeyTx` gesperrten Transaktion laufen.
+ * Sucht einen vorhandenen, noch nicht abgelaufenen Datensatz. Muss innerhalb der per
+ * `lockIdempotencyKeyTx` gesperrten Transaktion laufen (oder im ungesperrten Vorabcheck
+ * mit `deleteExpired: false`). Abgelaufene Zeilen (> IDEMPOTENCY_TTL_DAYS) gelten sofort
+ * als nicht vorhanden und werden unter der Sperre direkt entfernt.
  */
 export async function findIdempotencyRecordTx(
   tx: Tx,
@@ -221,12 +223,15 @@ export async function findIdempotencyRecordTx(
   keyHash: string,
   requestHash: string,
   clientHash: string,
+  options: { deleteExpired?: boolean } = {},
 ): Promise<IdempotencyHit | null> {
   const [row] = await tx
     .select({
+      id: apiIdempotencyKeys.id,
       cardId: apiIdempotencyKeys.cardId,
       requestHash: apiIdempotencyKeys.requestHash,
       clientHash: apiIdempotencyKeys.clientHash,
+      expired: sql<boolean>`${apiIdempotencyKeys.createdAt} < now() - ${sql.raw(`interval '${IDEMPOTENCY_TTL_DAYS} days'`)}`,
     })
     .from(apiIdempotencyKeys)
     .where(
@@ -237,6 +242,19 @@ export async function findIdempotencyRecordTx(
     )
     .limit(1);
   if (!row) return null;
+  if (row.expired) {
+    if (options.deleteExpired !== false) {
+      await tx
+        .delete(apiIdempotencyKeys)
+        .where(
+          and(
+            eq(apiIdempotencyKeys.id, row.id),
+            sql`${apiIdempotencyKeys.createdAt} < now() - ${sql.raw(`interval '${IDEMPOTENCY_TTL_DAYS} days'`)}`,
+          ),
+        );
+    }
+    return null;
+  }
   return {
     cardId: row.cardId,
     conflict: isIdempotencyConflict(row, requestHash, clientHash),

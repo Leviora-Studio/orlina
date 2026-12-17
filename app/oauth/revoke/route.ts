@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Leviora Studio
 
-import { and, eq } from "drizzle-orm";
+import { and, eq, isNull } from "drizzle-orm";
 import { db } from "@/lib/db";
 import { mcpTokens, mcpGrants } from "@/lib/db/schema";
 import { tokenHash } from "@/lib/mcp-oauth";
@@ -27,6 +27,6 @@ export async function POST(req: Request) {
     await db
       .update(mcpGrants)
       .set({ revokedAt: new Date() })
-      .where(eq(mcpGrants.id, row.id));
+      .where(and(eq(mcpGrants.id, row.id), isNull(mcpGrants.revokedAt)));
   return oauthJson({});
 }

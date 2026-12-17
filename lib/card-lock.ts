@@ -42,6 +42,9 @@ export async function lockApplicationCard(user: User, cardId: number, expectedSt
     if (!preview.lockedAt && preview.withdrawnAt) throw new LockGateError("Der Antrag wurde zurückgezogen und kann nicht mehr gesperrt werden.");
     const gate = !preview.lockedAt ? await portalLockGate(preview, db, { checkSignature: false }) : null;
     if (gate?.blocking.length) throw new LockGateError(gate.blocking.join(" "));
+    if (!preview.lockedAt && previewBoard.rejectedStatusId != null && preview.statusId === previewBoard.rejectedStatusId && (gate != null || preview.applicationDecision != null) && preview.applicationDecision !== "rejected") {
+        throw new LockGateError("In der Spalte „Abgelehnt“ kann nur ein Antrag mit Ablehnungsbescheid gesperrt werden.");
+    }
     // Bescheid, Prüfsumme und Signaturstand vor der Transaktion lesen (keine Datei-IO und
     // kein PDF-Parsen unter Sperren). Unter der Sperre wird nur die Identität erneut geprüft.
     const [decision] = gate ? await db.select().from(attachments).where(and(eq(attachments.cardId, cardId), eq(attachments.kind, "decision"))) : [];
@@ -74,6 +77,9 @@ export async function lockApplicationCard(user: User, cardId: number, expectedSt
         const [status] = await tx.select().from(boardStatuses).where(trashAnd(activeRows.boardStatuses, and(eq(boardStatuses.id, card.statusId), eq(boardStatuses.isLockColumn, true)))).for("share");
         if (!status || card.statusId !== expectedStatusId)
             throw new LockGateError("Die Spalte wurde geändert. Bitte neu laden.");
+        if (board.rejectedStatusId != null && card.statusId === board.rejectedStatusId && (gate != null || card.applicationDecision != null) && card.applicationDecision !== "rejected") {
+            throw new LockGateError("In der Spalte „Abgelehnt“ kann nur ein Antrag mit Ablehnungsbescheid gesperrt werden.");
+        }
         if (gate) {
             // Ohne Datei-IO unter den Sperren: Signaturstand und Bytes stammen von außerhalb;
             // die Identitätsprüfung unten stellt sicher, dass es derselbe Bescheid ist.

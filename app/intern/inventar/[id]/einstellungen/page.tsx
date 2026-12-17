@@ -29,6 +29,7 @@ import {
 } from "@/lib/inventory-fields";
 import { getInventoryNumbering } from "@/lib/inventory-items";
 import { Avatar } from "@/components/Avatar";
+import { viewableAvatarIds } from "@/lib/avatar-visibility";
 import { Select } from "@/components/Select";
 import { SubmitButton } from "@/components/SubmitButton";
 import { DeleteConfirm } from "@/components/DeleteConfirm";
@@ -93,6 +94,10 @@ export default async function InventoryBoardSettingsPage({
     ]);
   const visible = new Set(
     fields.filter((f) => f.visible).map((f) => f.fieldKey),
+  );
+  const viewableAvatars = await viewableAvatarIds(
+    user,
+    access.filter((a) => a.userId != null && !!a.avatarPath).map((a) => a.userId!),
   );
   const loanBoard = loanBoardRow[0] ?? null;
 
@@ -215,7 +220,7 @@ export default async function InventoryBoardSettingsPage({
                   <>
                     <Avatar
                       username={a.userName ?? "?"}
-                      src={a.avatarPath ? `/api/avatar/${a.userId}` : null}
+                      src={a.avatarPath && viewableAvatars.has(a.userId) ? `/api/avatar/${a.userId}` : null}
                       size={22}
                     />
                     {a.userName}

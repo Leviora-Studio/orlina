@@ -38,13 +38,14 @@ export async function linkCardMeeting(user:User,cardId:number,meetingId:number|n
     for(const id of ids)await tx.select().from(meetings).where(eq(meetings.id,id)).for("update");
     const [actor]=await tx.select().from(users).where(eq(users.id,user.id)).for("share");
     const [liveBoard]=await tx.select().from(boards).where(and(activeRows.boards,eq(boards.id,source.board.id))).for("share");
-    if(!actor?.isActive||!liveBoard||!await canAccessBoard(actor,liveBoard,"write"))throw new Error("Kein Schreibzugriff.");
+    if(!actor?.isActive||actor.isSystem||!liveBoard||!liveBoard.isApplicationBoard||liveBoard.inventoryBoardId!=null||!await canAccessBoard(actor,liveBoard,"write",tx))throw new Error("Kein Schreibzugriff.");
+    if(!(await getVisibleFieldKeys(liveBoard.id,tx)).has("meeting"))throw new Error("Kein Schreibzugriff auf das Sitzungsfeld.");
     const [card]=await tx.select().from(cards).where(and(activeRows.cards,eq(cards.id,cardId))).for("update");
-    if(!card)throw new Error("Antrag nicht mehr verfügbar.");
+    if(!card||card.boardId!==liveBoard.id)throw new Error("Antrag nicht mehr verfügbar.");
     const [current]=await tx.select().from(cardMeetingLinks).where(eq(cardMeetingLinks.cardId,cardId)).for("update");
     if((current?.revision??-1)!==revision)throw new Error("Die Sitzungsverknüpfung wurde geändert. Bitte neu laden.");
     if(target){
-      const live=await requireMeeting(actor,target.id),manage=canManageMeeting(actor,live);
+      const live=await requireMeeting(actor,target.id,"read",tx),manage=canManageMeeting(actor,live);
       const [existing]=await tx.select().from(meetingTopics).where(and(activeRows.meetingTopics,eq(meetingTopics.meetingId,live.id),eq(meetingTopics.financeCardId,cardId),eq(meetingTopics.transferred,false)));
       const [existingParent]=existing?.parentId==null?[]:await tx.select().from(meetingTopics).where(eq(meetingTopics.id,existing.parentId));
       // A confidential finance TOP (own or inherited) is treated like a missing one for non-managers: never changed, never revealed.
@@ -56,7 +57,7 @@ export async function linkCardMeeting(user:User,cardId:number,meetingId:number|n
         // Another board's committee agenda changes only with write access to the meeting.
         // A hidden TOP counts like a missing one, so the outcome does not reveal it.
         const changesAgenda=!existing||existing.state==="withdrawn"||hidden;
-        if(changesAgenda&&area.financeBoardId!=null&&area.financeBoardId!==liveBoard.id&&await meetingAccessLevel(actor,live)!=="write")throw new Error("Dieser Sitzungsbereich ist mit einem anderen Antragsboard verknüpft. Die Einplanung erfordert Schreibzugriff auf die Sitzung.");
+        if(changesAgenda&&area.financeBoardId!=null&&area.financeBoardId!==liveBoard.id&&await meetingAccessLevel(actor,live,tx)!=="write")throw new Error("Dieser Sitzungsbereich ist mit einem anderen Antragsboard verknüpft. Die Einplanung erfordert Schreibzugriff auf die Sitzung.");
         let [root]=await tx.select().from(meetingTopics).where(and(activeRows.meetingTopics,eq(meetingTopics.meetingId,live.id),eq(meetingTopics.isFinanceTopic,true),eq(meetingTopics.transferred,false)));
         // Dieselbe Meldung wie bei fehlendem Zugriff: kein Hinweis auf vertrauliche TOPs.
         if(hidden||root?.confidential&&!manage)throw new Error("Kein Zugriff.");
@@ -77,7 +78,7 @@ export async function linkCardMeeting(user:User,cardId:number,meetingId:number|n
       const pending=old&&old.state!=="closed"?await tx.select().from(meetingTopics).where(open):[];
       if(pending.length){
         // Withdrawing changes another meeting's agenda: it needs current access to that meeting.
-        const oldLive=await requireMeeting(actor,oldMeetingId).catch(()=>null);
+        const oldLive=await requireMeeting(actor,oldMeetingId,"read",tx).catch(()=>null);
         if(!oldLive)throw new Error("Die bisher verknüpfte Sitzung ist für dich nicht zugänglich. Bitte deren Verwaltung, den Antrag dort zu entfernen.");
         // Confidential TOPs (own or inherited) stay untouched and unrevealed for non-managers; their managers handle them.
         const parentIds=[...new Set(pending.flatMap(t=>t.parentId==null?[]:[t.parentId]))];
@@ -87,7 +88,7 @@ export async function linkCardMeeting(user:User,cardId:number,meetingId:number|n
         if(visible.length){
           // Like scheduling: another board's committee agenda only changes with write access to that meeting.
           const [oldArea]=await tx.select().from(meetingAreas).where(eq(meetingAreas.id,oldLive.areaId));
-          if(oldArea?.financeBoardId!=null&&oldArea.financeBoardId!==liveBoard.id&&await meetingAccessLevel(actor,oldLive)!=="write")throw new Error("Die bisher verknüpfte Sitzung gehört zu einem Sitzungsbereich eines anderen Antragsboards. Das Entfernen erfordert Schreibzugriff auf die Sitzung.");
+          if(oldArea?.financeBoardId!=null&&oldArea.financeBoardId!==liveBoard.id&&await meetingAccessLevel(actor,oldLive,tx)!=="write")throw new Error("Die bisher verknüpfte Sitzung gehört zu einem Sitzungsbereich eines anderen Antragsboards. Das Entfernen erfordert Schreibzugriff auf die Sitzung.");
           await tx.update(meetingTopics).set({state:"withdrawn"}).where(and(open,inArray(meetingTopics.id,visible.map(t=>t.id))));await touchMeeting(tx,oldMeetingId);
         }
       }

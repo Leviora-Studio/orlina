@@ -173,8 +173,19 @@ export default async function BoardPage({
     };
   });
 
-  // Nur Namen für Filter/Anzeige: keine Speicherpfade in Client-Props.
-  const members = (await getBoardMemberUsers(board)).map(({ id, username, name }) => ({ id, username, name }));
+  // Mitgliederverzeichnis nur wie GET /api/board/[id]/users laden; für Nur-Lesende beim
+  // Zuständigen-Filter nur bereits auf sichtbaren Karten zugewiesene Personen (keine Aufzählung).
+  const canListMembers = manage || (canEdit && (visibleSet.has("assignee") || visibleSet.has("creator")));
+  const allMembers = canListMembers
+    ? (await getBoardMemberUsers(board)).map(({ id, username, name }) => ({ id, username, name }))
+    : null;
+  const members = !visibleSet.has("assignee")
+    ? []
+    : allMembers ?? Array.from(
+        new Map(
+          kanbanCards.flatMap((c) => c.assignees.map((a) => [a.id, { id: a.id, username: a.name, name: a.name }] as const)),
+        ).values(),
+      ).sort((a, b) => a.username.localeCompare(b.username));
 
   const headerLink = "btn-secondary px-3 lg:px-4";
   const boardArchived = await isFiscalYearArchived(board.fiscalYearId);
@@ -192,7 +203,7 @@ export default async function BoardPage({
         meta={<>
           {board.description && <span className="max-w-prose truncate" title={board.description}>{board.description}</span>}
           <span>{kanbanCards.length} {kanbanCards.length === 1 ? "Karte" : "Karten"}</span>
-          <span>{members.length} {members.length === 1 ? "Mitglied" : "Mitglieder"}</span>
+          {allMembers && <span>{allMembers.length} {allMembers.length === 1 ? "Mitglied" : "Mitglieder"}</span>}
         </>}
         actions={<>
           {showArchive && (

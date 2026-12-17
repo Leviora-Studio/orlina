@@ -12,38 +12,57 @@ import { getInventoryBoardById, canManageInventoryBoard } from "@/lib/inventory"
 import { getVisibleFieldKeys } from "@/lib/board-fields";
 import { isCardAttachmentVisible } from "@/lib/card-attachment-visibility";
 import { absPath, deleteStoredFile, saveNamedBuffer, saveNamedFile, validateUploadContent } from "@/lib/attachments";
-import { areaAccessLevel, canConfigureAreaSettings, lockAreaSettings, canManageMeeting, meetingAccessLevel, MeetingError, requireArea, requireMeeting, requireTopic, visibleTopics } from "./access";
+import { areaAccessLevel, canConfigureAreaSettings, canManageArea, lockAreaSettings, canManageMeeting, meetingAccessLevel, MeetingError, requireArea, requireMeeting, requireTopic, visibleTopics } from "./access";
 import {scheduleFinancialCard,finishFinancialMove,type FinancialMove} from "./finance-status";
 import { defaultTopicsInput, type DefaultTopic } from "./presets";
 import { agendaTopics } from "./agenda";
 import { agendaSettingsInput, meetingInput, parseBerlinDate, topicInput, topicStates } from "./validation";
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
-export type LiveMeetingActor = { user: User; mode: "read" | "write" | "settings" };
-export async function touchMeeting(tx: Tx, id: number, revision?: number, openOnly = true, actor?: LiveMeetingActor) {
+type Reader = Pick<typeof db, "select">;
+export type LiveMeetingActor = { user: User; mode: "read" | "write" | "settings" | "manage" };
+export async function touchMeeting(tx: Tx, id: number, revision?: number, openOnly = true, actor?: LiveMeetingActor): Promise<{ live?: User; area?: typeof meetingAreas.$inferSelect }> {
   // Area settings lock the area before updating its meetings. Use the same order
   // here, including financial planning, which also reads the area under a lock.
   const [meeting] = await tx.select({ areaId: meetings.areaId }).from(meetings).where(trashAnd(activeRows.meetings, eq(meetings.id, id)));
   const [area] = meeting ? await tx.select().from(meetingAreas).where(eq(meetingAreas.id, meeting.areaId)).for("share") : [];
+  let live: User | undefined;
   if (actor) {
     // Live identity and rights after the area lock (grants change under the area's update lock):
     // a revoked grant or deactivation must not win a change that was checked before.
-    const [live] = await tx.select().from(users).where(eq(users.id, actor.user.id)).for("share");
-    const level = live && area ? await areaAccessLevel(live, area) : null;
-    if (!level || actor.mode === "write" && level !== "write" || actor.mode === "settings" && !await canConfigureAreaSettings(live, area)) throw new MeetingError("Kein Zugriff.");
+    const [current] = await tx.select().from(users).where(eq(users.id, actor.user.id)).for("share");
+    const level = current && !current.isSystem && area ? await areaAccessLevel(current, area, tx) : null;
+    if (
+      !current?.isActive ||
+      current.isSystem ||
+      !area ||
+      !level ||
+      (actor.mode === "write" && level !== "write") ||
+      (actor.mode === "settings" && !(await canConfigureAreaSettings(current, area, tx))) ||
+      (actor.mode === "manage" && !canManageArea(current, area))
+    ) throw new MeetingError("Kein Zugriff.");
+    live = current;
   }
   const rows = await tx.update(meetings).set({ revision: sql`${meetings.revision} + 1` }).where(and(eq(meetings.id, id), revision == null ? undefined : eq(meetings.revision, revision), openOnly ? ne(meetings.state, "closed") : undefined)).returning({ id: meetings.id });
   if (!rows.length) throw new MeetingError("Die Sitzung wurde zwischenzeitlich geändert. Bitte neu laden.");
+  return { live, area };
 }
 /** Serialize document/link changes with closure, transfer, TOP edits and deletion. */
-async function editTopic<T>(user: User, id: number, change: (tx: Tx, topic: typeof meetingTopics.$inferSelect) => Promise<T>): Promise<T> {
+async function editTopic<T>(user: User, id: number, change: (tx: Tx, topic: typeof meetingTopics.$inferSelect, live: User) => Promise<T>): Promise<T> {
   const { topic, meeting } = await requireTopic(user, id, true);
   return db.transaction(async tx => {
-    if (meeting) await touchMeeting(tx, meeting.id, undefined, true, { user, mode: "write" });
+    let live: User;
+    if (meeting) {
+      live = (await touchMeeting(tx, meeting.id, undefined, true, { user, mode: "write" })).live!;
+    } else {
+      const [current] = await tx.select().from(users).where(eq(users.id, user.id)).for("share");
+      if (!current?.isActive || current.isSystem) throw new MeetingError("Kein Zugriff.");
+      live = current;
+    }
     const [current] = await tx.select().from(meetingTopics).where(trashAnd(activeRows.meetingTopics, eq(meetingTopics.id, id))).for("update");
     if (!current || current.meetingId !== topic.meetingId) throw new MeetingError("Der TOP wurde zwischenzeitlich geändert. Bitte neu laden.");
-    await requireTopic(user, id, true);
-    return change(tx, current);
+    await requireTopic(live, id, true, tx);
+    return change(tx, current, live);
   });
 }
 export async function manageSourceBoard(user: User, board: typeof boards.$inferSelect) {
@@ -67,7 +86,9 @@ export async function applyAreaDefaultsToMeeting(user:User,id:number,revision:nu
   const meeting=await requireMeeting(user,id,"write");
   await db.transaction(async tx=>{
     const [area]=await tx.select().from(meetingAreas).where(eq(meetingAreas.id,meeting.areaId)).for("update");
-    await requireMeeting(user,id,"write");await touchMeeting(tx,id,revision);
+    const [live]=await tx.select().from(users).where(eq(users.id,user.id)).for("share");
+    if(!live?.isActive||live.isSystem)throw new MeetingError("Kein Zugriff.");
+    await requireMeeting(live,id,"write",tx);await touchMeeting(tx,id,revision);
     const [current]=await tx.select().from(meetings).where(trashAnd(activeRows.meetings, eq(meetings.id,id)));
     if(current.defaultsApplied)throw new MeetingError("Die Standard-TOPs wurden für diese Sitzung bereits übernommen.");
     const defaults=defaultTopicsInput.parse(area?.defaultTopics??[]);if(!defaults.length&&!area?.includeMiscellaneous)throw new MeetingError("Für diesen Bereich sind keine Standard-TOPs hinterlegt.");
@@ -90,7 +111,9 @@ export async function saveMeeting(user: User, id: number | null, raw: unknown, r
     return db.transaction(async tx=>{
       const [currentArea]=await tx.select().from(meetingAreas).where(eq(meetingAreas.id,area.id)).for("update");
       if(!currentArea)throw new MeetingError("Der Sitzungsbereich existiert nicht mehr.");
-      await requireArea(user,area.id,"write");
+      const [live]=await tx.select().from(users).where(eq(users.id,user.id)).for("share");
+      if(!live?.isActive||live.isSystem)throw new MeetingError("Kein Zugriff.");
+      await requireArea(live,area.id,"write",tx);
       const defaults=defaultTopicsInput.parse(currentArea.defaultTopics);
       const [meeting]=await tx.insert(meetings).values({...values,defaultsApplied:defaults.length>0||currentArea.includeMiscellaneous}).returning();
       await insertMeetingDefaults(tx,meeting.id,user.id,defaults,0,currentArea.includeMiscellaneous);
@@ -104,9 +127,9 @@ export async function saveMeeting(user: User, id: number | null, raw: unknown, r
     const [current] = await tx.select().from(meetings).where(trashAnd(activeRows.meetings, eq(meetings.id, id))).for("update");
     // Live identity and rights after the locks: a revoked grant or deactivation must not win a queued save.
     const [actor] = await tx.select().from(users).where(eq(users.id, user.id)).for("share");
-    if (!currentArea || !current || !actor || await areaAccessLevel(actor, currentArea) !== "write") throw new MeetingError("Kein Zugriff.");
+    if (!currentArea || !current || !actor?.isActive || actor.isSystem || await areaAccessLevel(actor, currentArea, tx) !== "write") throw new MeetingError("Kein Zugriff.");
     // A closed meeting is a historical record: only the meeting management may change or reopen it.
-    if (current.state === "closed" && !await canConfigureAreaSettings(actor, currentArea)) {
+    if (current.state === "closed" && !await canConfigureAreaSettings(actor, currentArea, tx)) {
       throw new MeetingError("Eine abgeschlossene Sitzung kann nur die Sitzungsverwaltung ändern oder wieder öffnen.");
     }
     await touchMeeting(tx, id, revision, false);
@@ -134,7 +157,9 @@ export async function bindMeetingBoard(user: User, meetingId: number, boardId: n
   if (!board || !(await manageSourceBoard(user, board))) throw new MeetingError("Die Anbindung erfordert Verwaltungsrechte für Sitzung und Board.");
   await db.transaction(async tx=>{
   await lockAreaSettings(tx,user,meeting.areaId);
-  await requireMeeting(user,meetingId,"settings");
+  const [live]=await tx.select().from(users).where(eq(users.id,user.id)).for("share");
+  if(!live?.isActive||live.isSystem)throw new MeetingError("Kein Zugriff.");
+  await requireMeeting(live,meetingId,"settings",tx);
   if (remove) await tx.delete(meetingBoards).where(and(eq(meetingBoards.meetingId, meetingId), eq(meetingBoards.boardId, boardId)));
   else await tx.insert(meetingBoards).values({ meetingId, boardId }).onConflictDoNothing();
   });
@@ -183,7 +208,24 @@ export async function createTopic(user: User, meetingId: number | null, raw: unk
   if(values.parentId!=null&&values.state==="proposed")values={...values,state:"scheduled"};
   if (cardId != null) await readableCard(user, cardId);
   const [topic] = await db.transaction(async tx => {
-    if (meetingId != null) await touchMeeting(tx, meetingId, undefined, true, { user, mode: liveMode });
+    let live: User;
+    if (meetingId != null) {
+      const touched = await touchMeeting(tx, meetingId, undefined, true, { user, mode: values.confidential ? "manage" : liveMode });
+      live = touched.live!;
+      if (values.parentId != null) {
+        const [liveParent] = await tx.select({ confidential: meetingTopics.confidential, meetingId: meetingTopics.meetingId }).from(meetingTopics).where(trashAnd(activeRows.meetingTopics, eq(meetingTopics.id, values.parentId)));
+        if (!liveParent || liveParent.meetingId !== meetingId) throw new MeetingError("Der Haupt-TOP wurde geändert. Bitte neu laden.");
+        if (liveParent.confidential) {
+          if (!canManageArea(live, touched.area!)) throw new MeetingError("Vertrauliche TOPs verwaltet nur die Sitzungsverwaltung.");
+          values = { ...values, confidential: true };
+        }
+      }
+    } else {
+      const [current] = await tx.select().from(users).where(eq(users.id, user.id)).for("share");
+      if (!current?.isActive || current.isSystem) throw new MeetingError("Kein Zugriff.");
+      live = current;
+    }
+    if (cardId != null) await readableCard(live, cardId, false, tx);
     const [max] = await tx.select({ n: sql<number>`coalesce(max(${meetingTopics.position}), -1) + 1` }).from(meetingTopics).where(trashAnd(activeRows.meetingTopics, meetingId == null ? eq(meetingTopics.createdBy, user.id) : eq(meetingTopics.meetingId, meetingId)));
     const result = await tx.insert(meetingTopics).values({ ...values, meetingId, createdBy: user.id, position: max.n }).returning();
     if (cardId != null) await tx.insert(meetingTopicCards).values({ topicId: result[0].id, cardId });
@@ -195,7 +237,7 @@ export async function saveTopic(user: User, id: number, raw: unknown, revision: 
   const { topic, meeting } = await requireTopic(user, id, true);
   const parsed = topicInput.safeParse(raw);
   if (!parsed.success) throw new MeetingError("Bitte Titel, Art und Dauer prüfen.");
-  if(topic.isMiscellaneous&&(parsed.data.parentId!=null||parsed.data.section!=="public"))throw new MeetingError("Sonstiges bleibt ein eigenständiger letzter TOP im öffentlichen Teil.");
+  if(topic.isMiscellaneous&&(parsed.data.parentId!=null||parsed.data.section!=="public"||parsed.data.confidential))throw new MeetingError("Sonstiges bleibt ein eigenständiger letzter TOP im öffentlichen Teil.");
   if(topic.isFinanceTopic&&parsed.data.parentId!=null)throw new MeetingError("Der Finanzanträge-TOP muss ein Haupt-TOP bleiben.");
   if(topic.isFinanceItem&&parsed.data.parentId!==topic.parentId)throw new MeetingError("Eingeplante Finanzanträge bleiben ihrem Finanzanträge-TOP zugeordnet. Zum Neuplanen bitte den Unter-TOP entfernen und erneut einplanen.");
   if (meeting && parsed.data.confidential && !canManageMeeting(user, meeting)) throw new MeetingError("Vertrauliche TOPs verwaltet nur die Sitzungsverwaltung.");
@@ -207,7 +249,47 @@ export async function saveTopic(user: User, id: number, raw: unknown, revision: 
   // Personal topics carry no agenda section: only the target meeting's writers place them (see transferTopic).
   if(!meeting)parsed.data.section="public";
   let move:FinancialMove|undefined;
-  await db.transaction(async tx => { if (meeting) await touchMeeting(tx, meeting.id, revision, true, { user, mode: "write" }); if(meeting&&topic.isFinanceItem&&parsed.data.state==="scheduled"&&topic.state!=="scheduled"){if(topic.financeCardId==null)throw new MeetingError("Die Finanzantragskarte wurde gelöscht.");move=await scheduleFinancialCard(tx,user,topic.financeCardId,meeting,topic.parentId);} await tx.update(meetingTopics).set(parsed.data).where(eq(meetingTopics.id, id)); if(parsed.data.confidential)await tx.update(meetingTopics).set({confidential:true}).where(trashAnd(activeRows.meetingTopics, eq(meetingTopics.parentId, id))); await syncPersonalCompletion(tx,topic.originTopicId); });
+  await db.transaction(async tx => {
+    let live: User;
+    let liveArea: typeof meetingAreas.$inferSelect | undefined;
+    if (meeting) {
+      const touched = await touchMeeting(tx, meeting.id, revision, true, { user, mode: "write" });
+      live = touched.live!;
+      liveArea = touched.area!;
+    } else {
+      const [current] = await tx.select().from(users).where(eq(users.id, user.id)).for("share");
+      if (!current?.isActive || current.isSystem) throw new MeetingError("Kein Zugriff.");
+      live = current;
+    }
+    const [fresh] = await tx.select().from(meetingTopics).where(trashAnd(activeRows.meetingTopics, eq(meetingTopics.id, id))).for("update");
+    if (!fresh || fresh.meetingId !== topic.meetingId || fresh.transferred) throw new MeetingError("Der TOP wurde zwischenzeitlich geändert. Bitte neu laden.");
+    if (!meeting && live.role !== "admin" && fresh.createdBy !== live.id) throw new MeetingError("Kein Zugriff.");
+    if (fresh.isMiscellaneous && (parsed.data.parentId != null || parsed.data.section !== "public" || parsed.data.confidential)) {
+      throw new MeetingError("Sonstiges bleibt ein eigenständiger letzter TOP im öffentlichen Teil.");
+    }
+    const nextData = { ...parsed.data };
+    if (meeting) {
+      const [liveOldParent] = fresh.parentId == null ? [] : await tx.select({ confidential: meetingTopics.confidential }).from(meetingTopics).where(trashAnd(activeRows.meetingTopics, eq(meetingTopics.id, fresh.parentId)));
+      const [liveNewParent] = nextData.parentId == null ? [] : await tx.select({ confidential: meetingTopics.confidential, meetingId: meetingTopics.meetingId }).from(meetingTopics).where(trashAnd(activeRows.meetingTopics, eq(meetingTopics.id, nextData.parentId)));
+      if (nextData.parentId != null && (!liveNewParent || liveNewParent.meetingId !== meeting.id)) throw new MeetingError("Der Haupt-TOP wurde geändert. Bitte neu laden.");
+      const wasConfidential = fresh.confidential || !!liveOldParent?.confidential;
+      if (liveNewParent?.confidential) nextData.confidential = true;
+      const isConfidential = nextData.confidential;
+      if ((wasConfidential || isConfidential) && !canManageArea(live, liveArea!)) {
+        throw new MeetingError("Vertrauliche TOPs verwaltet nur die Sitzungsverwaltung.");
+      }
+      if (wasConfidential && !isConfidential && !disclose) {
+        throw new MeetingError("Bitte die Freigabe der Inhalte und Unterlagen bestätigen.");
+      }
+      if (fresh.isFinanceItem && nextData.state === "scheduled" && fresh.state !== "scheduled") {
+        if (fresh.financeCardId == null) throw new MeetingError("Die Finanzantragskarte wurde gelöscht.");
+        move = await scheduleFinancialCard(tx, live, fresh.financeCardId, meeting, fresh.parentId);
+      }
+    }
+    await tx.update(meetingTopics).set(nextData).where(eq(meetingTopics.id, id));
+    if (nextData.confidential) await tx.update(meetingTopics).set({ confidential: true }).where(trashAnd(activeRows.meetingTopics, eq(meetingTopics.parentId, id)));
+    await syncPersonalCompletion(tx, fresh.originTopicId);
+  });
   await finishFinancialMove(move);
 }
 /** Preserve content, parent, confidentiality and documents when accepting a proposal. */
@@ -250,7 +332,20 @@ export async function transferTopic(user: User, id: number, targetMeetingId: num
     if(!meeting&&!liveTargetWriter&&latestTarget.submissionDeadline&&latestTarget.submissionDeadline<new Date())throw new MeetingError("Die Einreichungsfrist ist abgelaufen.");
     return await db.transaction(async tx=>{
       // Quelle: nur bei bereits geprüftem Verwaltungsrecht auch abgeschlossen; eine inzwischen geschlossene Quelle wird abgewiesen.
-      for(const mid of [meeting?.id,target.id].filter((v):v is number=>v!=null).sort((a,b)=>a-b))await touchMeeting(tx,mid,mid===target.id?target.revision:meeting!.revision,mid===target.id||sourceMode!=="settings",{user,mode:mid===target.id?(meeting||liveTargetWriter?"write":"read"):sourceMode});
+      const anyConfidential = sources.some(row => row.confidential);
+      let live!: User;
+      let sourceArea: typeof meetingAreas.$inferSelect | undefined;
+      let targetArea!: typeof meetingAreas.$inferSelect;
+      for(const mid of [meeting?.id,target.id].filter((v):v is number=>v!=null).sort((a,b)=>a-b)){
+        const isTarget=mid===target.id;
+        const mode=isTarget?(anyConfidential?"manage":meeting||liveTargetWriter?"write":"read"):sourceMode;
+        const touched=await touchMeeting(tx,mid,isTarget?target.revision:meeting!.revision,isTarget||sourceMode!=="settings",{user,mode});
+        live=touched.live!;
+        if(isTarget)targetArea=touched.area!;else sourceArea=touched.area!;
+      }
+      const targetManage=canManageArea(live,targetArea);
+      const sourceManage=!meeting||canManageArea(live,sourceArea!);
+      const liveTargetWrite=liveTargetWriter&&await areaAccessLevel(live,targetArea,tx)==="write";
       // Serialize repeated proposals even when they target different meetings.
       const origin=topic.originTopicId??(meeting==null?topic.id:null);
       let predecessor=topic.id;
@@ -262,28 +357,32 @@ export async function transferTopic(user: User, id: number, targetMeetingId: num
         if(active.some(row=>row.id!==topic.id))throw new MeetingError("Das Thema ist bereits für eine Sitzung vorgeschlagen oder eingeplant. Bitte zuerst dort vertagen oder zurückziehen.");
       }
       const [fresh]=await tx.select().from(meetingTopics).where(trashAnd(activeRows.meetingTopics, eq(meetingTopics.id,id))).for("update");
-      if(!fresh||fresh.transferred)throw new MeetingError("Das Thema wurde bereits weitergegeben. Bitte neu laden.");
+      if(!fresh||fresh.transferred||fresh.meetingId!==topic.meetingId)throw new MeetingError("Das Thema wurde bereits weitergegeben. Bitte neu laden.");
+      const [freshParent]=fresh.parentId==null?[]:await tx.select({confidential:meetingTopics.confidential}).from(meetingTopics).where(trashAnd(activeRows.meetingTopics, eq(meetingTopics.id,fresh.parentId)));
+      const freshRootConfidential=fresh.confidential||!!freshParent?.confidential;
+      if(freshRootConfidential&&!sourceManage)throw new MeetingError("Kein Zugriff.");
+      if((freshRootConfidential||anyConfidential)&&!targetManage)throw new MeetingError("Vertrauliche TOPs darf nur die Ziel-Sitzungsverwaltung übernehmen.");
       const targetTopics=await tx.select().from(meetingTopics).where(trashAnd(activeRows.meetingTopics, eq(meetingTopics.meetingId,target.id)));
       const targetById=new Map(targetTopics.map(t=>[t.id,t]));
       const effectivelyConfidential=(t:typeof targetTopics[number])=>t.confidential||(t.parentId!=null&&!!targetById.get(t.parentId)?.confidential);
       // Konflikte mit vertraulichen TOPs (auch geerbt vom Haupt-TOP) melden Personen ohne Verwaltungsrecht wie fehlenden Zugriff.
-      const conflict=(rows:typeof targetTopics,message:string)=>{if(rows.length)throw new MeetingError(!canManageMeeting(user,latestTarget)&&rows.every(effectivelyConfidential)?"Kein Zugriff.":message);};
+      const conflict=(rows:typeof targetTopics,message:string)=>{if(rows.length)throw new MeetingError(!targetManage&&rows.every(effectivelyConfidential)?"Kein Zugriff.":message);};
       if(topic.isFinanceTopic)conflict(targetTopics.filter(t=>t.isFinanceTopic&&!t.transferred),"Die Zielsitzung hat bereits einen Finanzanträge-TOP. Bitte die Anträge dort einzeln einplanen.");
       const financeParent=topic.isFinanceItem?targetTopics.find(t=>t.isFinanceTopic&&!t.transferred):null;
       if(topic.isFinanceItem&&!financeParent)throw new MeetingError("Bitte in der Zielsitzung zuerst einen Finanzanträge-TOP festlegen.");
-      if(financeParent)await requireTopic(user,financeParent.id);
+      if(financeParent)await requireTopic(live,financeParent.id,false,tx);
       conflict(targetTopics.filter(t=>!t.transferred&&t.financeCardId!=null&&sources.some(source=>source.financeCardId===t.financeCardId)),"Ein Finanzantrag ist in der Zielsitzung bereits vorhanden.");
       const [max]=await tx.select({n:sql<number>`coalesce(max(${meetingTopics.position}),-1)+1`}).from(meetingTopics).where(trashAnd(activeRows.meetingTopics, eq(meetingTopics.meetingId,target.id)));
       let newRoot=0;
       for(const [index,item] of prepared.entries()){
         const {id:_id,createdAt:_createdAt,...content}=item.topic;
         // Like finance planning: a TOP under a confidential parent keeps that confidentiality on its own.
-        const inheritedConfidential=index===0?!!financeParent?.confidential:!!prepared[0].topic.confidential;
-        const [created]=await tx.insert(meetingTopics).values({...content,confidential:content.confidential||inheritedConfidential,meetingId:target.id,parentId:index===0?financeParent?.id??null:newRoot,state:"proposed",section:liveTargetWriter?content.section:"public",outcome:liveTargetWriter?content.outcome:"",position:max.n+index,createdBy:item.topic.createdBy??user.id,originTopicId:item.topic.originTopicId??(meeting==null?item.topic.id:null),previousTopicId:index===0?predecessor:item.topic.id,transferred:false,hiddenAfterTransfer:false}).returning();
+        const inheritedConfidential=index===0?!!financeParent?.confidential||freshRootConfidential:!!prepared[0].topic.confidential||freshRootConfidential;
+        const [created]=await tx.insert(meetingTopics).values({...content,confidential:content.confidential||inheritedConfidential,meetingId:target.id,parentId:index===0?financeParent?.id??null:newRoot,state:"proposed",section:liveTargetWrite?content.section:"public",outcome:liveTargetWrite?content.outcome:"",position:max.n+index,createdBy:item.topic.createdBy??user.id,originTopicId:item.topic.originTopicId??(meeting==null?item.topic.id:null),previousTopicId:index===0?predecessor:item.topic.id,transferred:false,hiddenAfterTransfer:false}).returning();
         if(index===0)newRoot=created.id;
         for(const file of item.files)await tx.insert(meetingDocuments).values({topicId:created.id,filename:file.filename,path:file.relPath,mime:file.mime,size:file.size,uploadedBy:user.id});
         // Card references on a meeting TOP require write access to its agenda (same rule as createTopic/linkTopicCard).
-        if(liveTargetWriter)for(const link of item.links)await tx.insert(meetingTopicCards).values({topicId:created.id,cardId:link.id});
+        if(liveTargetWrite)for(const link of item.links)await tx.insert(meetingTopicCards).values({topicId:created.id,cardId:link.id});
         if(meeting)await tx.update(meetingTopics).set({transferred:true,hiddenAfterTransfer:item.topic.state==="scheduled"}).where(eq(meetingTopics.id,item.topic.id));
       }
       return newRoot;
@@ -307,10 +406,14 @@ export async function setTopicStatus(user:User,id:number,state:string,revision:n
   if(section!==undefined&&!["opening","public","non_public"].includes(section))throw new MeetingError("Ungültiger Tagesordnungsbereich.");
   let move:FinancialMove|undefined;
   await db.transaction(async tx=>{
-    await touchMeeting(tx,meeting.id,revision,true,{user,mode:"write"});
-    if(topic.isFinanceItem&&state==="scheduled"&&topic.state!=="scheduled"){if(topic.financeCardId==null)throw new MeetingError("Die Finanzantragskarte wurde gelöscht.");move=await scheduleFinancialCard(tx,user,topic.financeCardId,meeting,topic.parentId);}
+    const {live,area}=await touchMeeting(tx,meeting.id,revision,true,{user,mode:"write"});
+    const [fresh]=await tx.select().from(meetingTopics).where(trashAnd(activeRows.meetingTopics, eq(meetingTopics.id,id))).for("update");
+    if(!fresh||fresh.meetingId!==meeting.id||fresh.transferred)throw new MeetingError("Der TOP wurde zwischenzeitlich geändert. Bitte neu laden.");
+    const [freshParent]=fresh.parentId==null?[]:await tx.select({confidential:meetingTopics.confidential}).from(meetingTopics).where(trashAnd(activeRows.meetingTopics, eq(meetingTopics.id,fresh.parentId)));
+    if((fresh.confidential||freshParent?.confidential)&&!canManageArea(live!,area!))throw new MeetingError("Kein Zugriff.");
+    if(fresh.isFinanceItem&&state==="scheduled"&&fresh.state!=="scheduled"){if(fresh.financeCardId==null)throw new MeetingError("Die Finanzantragskarte wurde gelöscht.");move=await scheduleFinancialCard(tx,live!,fresh.financeCardId,meeting,fresh.parentId);}
     await tx.update(meetingTopics).set({state:state as typeof topic.state,...(section!==undefined?{section}:{})}).where(eq(meetingTopics.id,id));
-    await syncPersonalCompletion(tx,topic.originTopicId);
+    await syncPersonalCompletion(tx,fresh.originTopicId);
   });
   await finishFinancialMove(move);
 }
@@ -319,9 +422,9 @@ export async function reorderTopics(user: User, meetingId: number, ids: number[]
   if (meeting.state === "closed") throw new MeetingError("Die Sitzung ist abgeschlossen.");
   if (ids.length > 1000 || ids.some(id => !Number.isSafeInteger(id) || id < 1) || new Set(ids).size !== ids.length) throw new MeetingError("Ungültige Reihenfolge.");
   await db.transaction(async tx => {
-    await touchMeeting(tx, meetingId, revision, true, { user, mode: "write" });
+    const { live, area } = await touchMeeting(tx, meetingId, revision, true, { user, mode: "write" });
     const rows = await tx.select().from(meetingTopics).where(trashAnd(activeRows.meetingTopics, eq(meetingTopics.meetingId, meetingId))).orderBy(asc(meetingTopics.position), asc(meetingTopics.id));
-    const allowed=rows.filter(row=>!row.confidential||canManageMeeting(user,meeting));
+    const allowed=rows.filter(row=>!row.confidential||canManageArea(live!,area!));
     const allowedIds=new Set(allowed.map(t=>t.id));
     const filtered=allowed.filter(row=>(row.parentId==null||allowedIds.has(row.parentId))&&!row.hiddenAfterTransfer);
     const shownIds=new Set(filtered.map(t=>t.id));
@@ -333,18 +436,18 @@ export async function reorderTopics(user: User, meetingId: number, ids: number[]
     for (const [index, id] of ids.entries()) await tx.update(meetingTopics).set({ position: slots[index] }).where(eq(meetingTopics.id, id));
   });
 }
-export async function readableCard(user: User, cardId: number, write = false) {
+export async function readableCard(user: User, cardId: number, write = false, reader: Reader = db) {
   if (!Number.isSafeInteger(cardId) || cardId < 1 || cardId > 2147483647) throw new MeetingError("Karte nicht verfügbar.");
-  const [card] = await db.select().from(cards).where(trashAnd(activeRows.cards, eq(cards.id, cardId)));
-  const board = card && await getBoardById(card.boardId);
-  if (!card || !board || !(await canAccessBoard(user, board, write ? "write" : "read"))) throw new MeetingError("Karte nicht verfügbar.");
+  const [card] = await reader.select().from(cards).where(trashAnd(activeRows.cards, eq(cards.id, cardId)));
+  const board = card && await getBoardById(card.boardId, reader);
+  if (!card || !board || !(await canAccessBoard(user, board, write ? "write" : "read", reader))) throw new MeetingError("Karte nicht verfügbar.");
   return { card, board };
 }
 export async function linkTopicCard(user: User, topicId: number, cardId: number, remove = false) {
   await requireTopic(user, topicId, true);
   await readableCard(user, cardId);
-  await editTopic(user, topicId, async tx => {
-    await readableCard(user, cardId);
+  await editTopic(user, topicId, async (tx, _topic, live) => {
+    await readableCard(live, cardId, false, tx);
     if (remove) await tx.delete(meetingTopicCards).where(and(eq(meetingTopicCards.topicId, topicId), eq(meetingTopicCards.cardId, cardId)));
     else await tx.insert(meetingTopicCards).values({ topicId, cardId }).onConflictDoNothing();
   });
@@ -399,11 +502,11 @@ export async function copyCardDocument(user: User, topicId: number, attachmentId
   if (bytes.length > 25 * 1024 * 1024) throw new MeetingError("Datei zu groß.");
   const saved = await saveNamedBuffer(`meeting-topics/${topicId}`, attachment.filename, bytes, attachment.mime);
   try {
-    await editTopic(user, topicId, async tx => {
-      const { board: currentBoard } = await readableCard(user, attachment.cardId, true);
+    await editTopic(user, topicId, async (tx, _topic, live) => {
+      const { board: currentBoard } = await readableCard(live, attachment.cardId, true, tx);
       const [currentAttachment] = await tx.select().from(attachments).where(trashAnd(activeRows.attachments, eq(attachments.id, attachmentId)));
       const [currentLink] = await tx.select().from(meetingTopicCards).where(and(eq(meetingTopicCards.topicId, topicId), eq(meetingTopicCards.cardId, attachment.cardId)));
-      if (!currentLink || !currentAttachment || currentAttachment.path !== attachment.path || currentAttachment.kind === "student_card" || !isCardAttachmentVisible(currentAttachment, await getVisibleFieldKeys(currentBoard.id))) throw new MeetingError("Die Quelldatei wurde geändert oder ist nicht mehr freigegeben.");
+      if (!currentLink || !currentAttachment || currentAttachment.path !== attachment.path || currentAttachment.kind === "student_card" || !isCardAttachmentVisible(currentAttachment, await getVisibleFieldKeys(currentBoard.id, tx))) throw new MeetingError("Die Quelldatei wurde geändert oder ist nicht mehr freigegeben.");
       await assertDocumentCapacity(tx, topicId);
       await tx.insert(meetingDocuments).values({ topicId, filename: saved.filename, path: saved.relPath, mime: saved.mime, size: saved.size, uploadedBy: user.id });
     });
@@ -450,19 +553,34 @@ export async function personalTopicForAction(user:User,id:number):Promise<number
   if(!meeting)return id;
   if(topic.state!=="withdrawn")throw new MeetingError("Nur zurückgezogene Sitzungsthemen können von hier erneut vorgeschlagen werden.");
   if(topic.originTopicId!=null){const original=await requireTopic(user,topic.originTopicId);if(original.meeting||original.topic.createdBy!==user.id)throw new MeetingError("Kein Zugriff.");return original.topic.id;}
-  const inheritedPrivate=topic.parentId!=null&&(await requireTopic(user,topic.parentId)).topic.confidential;
+  if(topic.parentId!=null)await requireTopic(user,topic.parentId);
   const links=await visibleTopicLinks(user,id),files:Awaited<ReturnType<typeof saveNamedBuffer>>[]=[];
   try{
     const docs=await db.select().from(meetingDocuments).where(trashAnd(activeRows.meetingDocuments, eq(meetingDocuments.topicId,id)));
     for(const doc of docs)files.push(await saveNamedBuffer("meeting-topics/personal",doc.filename,await readFile(absPath(doc.path)),doc.mime));
     await requireTopic(user,id);
     const result=await db.transaction(async tx=>{
+      const [liveArea]=await tx.select().from(meetingAreas).where(and(activeRows.meetingAreas,eq(meetingAreas.id,meeting.areaId))).for("share");
+      const [liveMeeting]=await tx.select().from(meetings).where(trashAnd(activeRows.meetings,eq(meetings.id,meeting.id))).for("share");
+      const [live]=await tx.select().from(users).where(eq(users.id,user.id)).for("share");
+      if(!live?.isActive||live.isSystem||!liveArea||!liveMeeting||!await areaAccessLevel(live,liveArea,tx))throw new MeetingError("Kein Zugriff.");
+      if(liveMeeting.state==="closed"&&!await canConfigureAreaSettings(live,liveArea,tx))throw new MeetingError("Die Sitzung ist abgeschlossen.");
       const [fresh]=await tx.select().from(meetingTopics).where(trashAnd(activeRows.meetingTopics, eq(meetingTopics.id,id))).for("update");
-      if(!fresh||fresh.createdBy!==user.id||fresh.state!=="withdrawn")throw new MeetingError("Das Thema wurde geändert. Bitte neu laden.");
-      if(fresh.originTopicId!=null)return {id:fresh.originTopicId,created:false};
-      const [root]=await tx.insert(meetingTopics).values({title:topic.title,description:topic.description,motion:topic.motion,presenter:topic.presenter,kind:topic.kind,durationMinutes:topic.durationMinutes,confidential:topic.confidential||!!inheritedPrivate,createdBy:user.id,state:"proposed"}).returning({id:meetingTopics.id});
-      for(const file of files)await tx.insert(meetingDocuments).values({topicId:root.id,filename:file.filename,path:file.relPath,mime:file.mime,size:file.size,uploadedBy:user.id});
-      for(const link of links)await tx.insert(meetingTopicCards).values({topicId:root.id,cardId:link.id});
+      if(!fresh||fresh.meetingId!==liveMeeting.id||fresh.createdBy!==live.id||fresh.state!=="withdrawn")throw new MeetingError("Das Thema wurde geändert. Bitte neu laden.");
+      const [freshParent]=fresh.parentId==null?[]:await tx.select({confidential:meetingTopics.confidential}).from(meetingTopics).where(trashAnd(activeRows.meetingTopics, eq(meetingTopics.id,fresh.parentId)));
+      const effectiveConfidential=fresh.confidential||!!freshParent?.confidential;
+      if(effectiveConfidential&&!canManageArea(live,liveArea))throw new MeetingError("Kein Zugriff.");
+      if(fresh.originTopicId!=null){
+        const original=await requireTopic(live,fresh.originTopicId,false,tx);
+        if(original.meeting||original.topic.createdBy!==live.id)throw new MeetingError("Kein Zugriff.");
+        return {id:fresh.originTopicId,created:false};
+      }
+      const [root]=await tx.insert(meetingTopics).values({title:fresh.title,description:fresh.description,motion:fresh.motion,presenter:fresh.presenter,kind:fresh.kind,durationMinutes:fresh.durationMinutes,confidential:effectiveConfidential,createdBy:live.id,state:"proposed"}).returning({id:meetingTopics.id});
+      for(const file of files)await tx.insert(meetingDocuments).values({topicId:root.id,filename:file.filename,path:file.relPath,mime:file.mime,size:file.size,uploadedBy:live.id});
+      for(const link of links){
+        const allowed=await readableCard(live,link.id,false,tx).then(()=>true,()=>false);
+        if(allowed)await tx.insert(meetingTopicCards).values({topicId:root.id,cardId:link.id});
+      }
       await tx.update(meetingTopics).set({originTopicId:root.id,previousTopicId:root.id}).where(eq(meetingTopics.id,id));
       return {id:root.id,created:true};
     });
@@ -476,10 +594,13 @@ export async function resolvePersonalTopic(user:User,id:number){
   const {topic,meeting}=await requireTopic(user,id);
   if(meeting||topic.createdBy!==user.id)throw new MeetingError("Nur die einreichende Person kann ihr eigenes Thema als erledigt markieren.");
   await db.transaction(async tx=>{
+    const [live]=await tx.select().from(users).where(eq(users.id,user.id)).for("share");
+    if(!live?.isActive||live.isSystem)throw new MeetingError("Kein Zugriff.");
     const [root]=await tx.select().from(meetingTopics).where(trashAnd(activeRows.meetingTopics, eq(meetingTopics.id,id))).for("update");
     if(!root||root.resolvedAt)return;
+    if(root.meetingId!=null||root.createdBy!==live.id)throw new MeetingError("Kein Zugriff.");
     const occurrences=await tx.select().from(meetingTopics).where(trashAnd(activeRows.meetingTopics, eq(meetingTopics.originTopicId,id))).orderBy(sql`${meetingTopics.id} desc`);
-    if(occurrences[0])await requireTopic(user,occurrences[0].id);
+    if(occurrences[0])await requireTopic(live,occurrences[0].id,false,tx);
     if(occurrences.some(t=>!t.transferred&&["proposed","scheduled"].includes(t.state))||occurrences[0]?.state!=="withdrawn")throw new MeetingError("Nur ein aktuell zurückgezogenes Thema ohne aktive Einplanung kann als erledigt markiert werden.");
     await tx.update(meetingTopics).set({resolvedAt:new Date()}).where(eq(meetingTopics.id,id));
     await tx.insert(meetingTopicActivity).values({originTopicId:id,topicId:occurrences[0].id,state:"resolved"});

@@ -3,8 +3,9 @@
 import { TRASH_RETENTION_MS } from "@/lib/trash-retention";
 import { access } from "node:fs/promises";
 import { and, desc, eq, inArray, sql } from "drizzle-orm";
+import { drizzle } from "drizzle-orm/node-postgres";
 import type { PoolClient } from "pg";
-import { db, pool } from "@/lib/db";
+import { db, pool, schema } from "@/lib/db";
 import { attachments, cards, cardActivity, trashEntries, users, type User } from "@/lib/db/schema";
 import { canAccessBoard, getBoardById } from "@/lib/authz";
 import { getVisibleFieldKeys } from "@/lib/board-fields";
@@ -66,14 +67,18 @@ export async function authorizeAttachmentTrash(client: PoolClient, user: User, r
   if (boardId !== undefined && boardId !== context.boardId) throw new TrashError(BOARD_TRASH_ENTRY_MISSING);
   const person = (await client.query("select role,is_active from users where id=$1 for share", [user.id])).rows[0];
   const live = { ...user, role: person?.role, isActive: person?.is_active } as User;
-  const locked = await client.query("select id from boards where id=$1 and deleted_at is null for share", [context.boardId]);
-  const board = await getBoardById(context.boardId);
-  if (!locked.rowCount || !person?.is_active || !board || !await canAccessBoard(live, board, "write")) throw new TrashError("Kein Schreibzugriff auf dieses Board.");
+  const locked = (await client.query<{ id: number; inventory_board_id: number | null; closed_at: Date | null }>("select id,inventory_board_id,closed_at from boards where id=$1 and deleted_at is null for share", [context.boardId])).rows[0];
+  if (!locked || !person?.is_active) throw new TrashError("Kein Schreibzugriff auf dieses Board.");
+  if (locked.inventory_board_id != null) throw new TrashError("Leihvorgang-Dateien bitte über das Inventar verwalten.");
+  if (locked.closed_at != null) throw new TrashError("Gesperrte oder archivierte Inhalte eines Haushaltsjahres können nicht geändert werden.");
+  const txDb = drizzle(client, { schema });
+  const board = await getBoardById(context.boardId, txDb);
+  if (!board || !await canAccessBoard(live, board, "write", txDb)) throw new TrashError("Kein Schreibzugriff auf dieses Board.");
   // Wurde die Karte inzwischen auf ein anderes Board übertragen, gehört der Dateieintrag nicht mehr hierher.
   const cardRow = (await client.query<{ board_id: number }>("select board_id from cards where id=$1 for share", [context.cardId])).rows[0];
   if (cardRow && Number(cardRow.board_id) !== context.boardId) throw new TrashError(BOARD_TRASH_ENTRY_MISSING);
   // Ausgeblendete Dateifelder: dieselbe Meldung wie für fehlende Einträge (kein Rückschluss).
-  if (!isCardAttachmentVisible(context.attachment, await getVisibleFieldKeys(board.id))) throw new TrashError(BOARD_TRASH_ENTRY_MISSING);
+  if (!isCardAttachmentVisible(context.attachment, await getVisibleFieldKeys(board.id, txDb))) throw new TrashError(BOARD_TRASH_ENTRY_MISSING);
   return context;
 }
 
@@ -110,6 +115,8 @@ export async function restoreBoardAttachment(user: User, boardId: number, id: nu
   // fehlende/fremde Einträge), erst danach Art, Frist und Datei auf der Platte.
   const board = await getBoardById(boardId);
   if (!board || !await canAccessBoard(user, board, "write")) throw new TrashError("Kein Schreibzugriff auf dieses Board.");
+  if (board.inventoryBoardId != null) throw new TrashError("Leihvorgang-Dateien bitte über das Inventar verwalten.");
+  if (board.closedAt != null) throw new TrashError("Gesperrte oder archivierte Inhalte eines Haushaltsjahres können nicht geändert werden.");
   const [candidate] = await db.select().from(trashEntries).where(and(eq(trashEntries.id, id), eq(trashEntries.kind, "attachment")));
   if (!candidate || trashEntryBoardId(candidate.context) !== boardId) throw new TrashError(BOARD_TRASH_ENTRY_MISSING);
   const initial = attachmentTrashContext(candidate.context);

@@ -4,7 +4,8 @@
 import { redirect } from "next/navigation";
 import { getCurrentUser } from "@/lib/auth";
 import { getAccessibleBoards } from "@/lib/authz";
-import { validateAuthorization } from "@/lib/mcp-oauth";
+import { consumePendingAuthorization, readPendingAuthorization, storePendingAuthorization, validateAuthorization } from "@/lib/mcp-oauth";
+import { MAX_LOGIN_NEXT_BYTES } from "@/lib/auth/session";
 import { consentAction } from "./actions";
 import { McpConsent } from "@/components/McpConsent";
 export const dynamic = "force-dynamic";
@@ -18,7 +19,9 @@ export default async function AuthorizePage({
   searchParams: Promise<Record<string, string | string[] | undefined>>;
 }) {
   const input = await searchParams;
-  const auth = await validateAuthorization(input);
+  const pendingKey = typeof input.pending === "string" && Object.keys(input).length === 1 ? input.pending : null;
+  const rawAuth = pendingKey ? readPendingAuthorization(pendingKey) : input;
+  const auth = rawAuth ? await validateAuthorization(rawAuth) : null;
   if (!auth)
     return (
       <main className="flex min-h-screen items-center justify-center bg-app px-4 py-12">
@@ -33,10 +36,17 @@ export default async function AuthorizePage({
   const user = await getCurrentUser();
   if (!user) {
     const query = new URLSearchParams(Object.entries(auth.request));
+    const direct = `/oauth/authorize?${query}`;
+    const next = pendingKey
+      ? `/oauth/authorize?pending=${pendingKey}`
+      : Buffer.byteLength(direct, "utf8") <= MAX_LOGIN_NEXT_BYTES
+        ? direct
+        : `/oauth/authorize?pending=${storePendingAuthorization(auth.request)}`;
     redirect(
-      `/api/auth/login?next=${encodeURIComponent(`/oauth/authorize?${query}`)}`,
+      `/api/auth/login?next=${encodeURIComponent(next)}`,
     );
   }
+  if (pendingKey) consumePendingAuthorization(pendingKey);
   const boards = (await getAccessibleBoards(user)).map((b) => ({
     id: b.id,
     name: b.name,

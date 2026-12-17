@@ -17,7 +17,7 @@ export async function GET(req: NextRequest) {
   // Kanonischer Origin aus APP_BASE_URL (nicht aus fälschbaren Headern).
   const base = env.APP_BASE_URL.replace(/\/+$/, "");
   // Jeder Callback löst einen Token-Austausch am SSO aus: je IP begrenzt (wie der Login-Start).
-  if (!(await allowRequest("oidc-callback", 30, 60_000))) return new NextResponse("Zu viele Anfragen.", { status: 429, headers: { "Retry-After": "60" } });
+  if (!(await allowRequest("oidc-callback", 30, 60_000))) return new NextResponse("Zu viele Anfragen.", { status: 429, headers: { "Retry-After": "60", "Cache-Control": "no-store" } });
   const oauth = await readOidcState();
   const code = sp.get("code");
   const state = sp.get("state");

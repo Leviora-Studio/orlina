@@ -4,6 +4,7 @@
 import { NextResponse } from "next/server";
 import { getCurrentUser } from "@/lib/auth";
 import { canConfigureBoardSettings, canEditBoard, getBoardById, getBoardMemberUsers } from "@/lib/authz";
+import { viewableAvatarIds } from "@/lib/avatar-visibility";
 import { getVisibleFieldKeys } from "@/lib/board-fields";
 import { parseApiId } from "@/lib/api";
 import { rateLimit } from "@/lib/rate-limit";
@@ -48,9 +49,14 @@ export async function GET(
         (m.name ?? "").toLowerCase().includes(q),
     );
   }
-  // Kein Speicherpfad im Client: nur, ob ein Profilbild existiert (/api/avatar/{id}).
+  const page = members.slice(0, 10);
+  const viewableAvatars = await viewableAvatarIds(
+    user,
+    page.filter((m) => !!m.avatarPath).map((m) => m.id),
+  );
+  // Kein Speicherpfad und kein Existenzorakel: hasAvatar nur, wenn canViewAvatar das Bild erlaubt.
   return NextResponse.json(
-    { users: members.slice(0, 10).map(({ avatarPath, ...member }) => ({ ...member, hasAvatar: !!avatarPath })) },
+    { users: page.map(({ avatarPath, ...member }) => ({ ...member, hasAvatar: !!avatarPath && viewableAvatars.has(member.id) })) },
     { headers },
   );
 }

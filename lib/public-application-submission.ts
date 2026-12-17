@@ -9,6 +9,7 @@ import { z } from "zod";
 import { emailAddressSchema } from "@/lib/email-validation";
 import { queueConfirmation } from "@/lib/email";
 import { getVisibleFieldKeys } from "@/lib/board-fields";
+import { isCardAttachmentVisible } from "@/lib/card-attachment-visibility";
 import { visibleCardNumber } from "@/lib/card-field-projection";
 import { db } from "@/lib/db";
 import {
@@ -350,6 +351,7 @@ export async function submitPublicApplication<T = never>(
   }
 
   // --- 3. Dateien: Pflicht, Typ, Größe ------------------------------------
+  const visibleBoardFields = await getVisibleFieldKeys(location.targetBoardId);
   const picked: { slot: (typeof APPLICATION_FILE_SLOTS)[number]; file: File }[] = [];
   for (const slot of APPLICATION_FILE_SLOTS) {
     const file = fileOrNull(raw.files[slot.field]);
@@ -366,6 +368,16 @@ export async function submitPublicApplication<T = never>(
         };
       }
       continue;
+    }
+    // Optionale Slots, die am Zielboard deaktiviert sind, abweisen (sonst entstünden
+    // unsichtbare, einzeln unlöschbare Geisteranhänge).
+    if (!slot.required && !isCardAttachmentVisible({ kind: slot.kind }, visibleBoardFields)) {
+      return {
+        ok: false,
+        reason: "validation",
+        message: `${slot.kind}: Dieses Dateifeld ist für diesen Standort nicht aktiviert.`,
+        issues: [{ field: slot.field, message: "Dieses Dateifeld ist für diesen Standort nicht aktiviert." }],
+      };
     }
     // Größe zuerst und separat: nur so kann die API daraus ein 413 machen,
     // ohne die Grenze selbst zu kennen. Die Meldung bleibt identisch zum
@@ -462,10 +474,9 @@ export async function submitPublicApplication<T = never>(
           if(!freshModule||freshModule.activeModule!=="locations"||!freshLocation?.enabled||freshLocation.module!=="locations"||freshLocation.targetBoardId!==targetBoardId||freshLocation.targetStatusId!==targetStatusId||!freshBoard||freshBoard.inventoryBoardId!=null||freshBoard.closedAt!=null||!freshStatus)throw routingChanged();
           // Feldkonfiguration und Routing serialisieren über die Board-Zeile (oben FOR SHARE).
           const requiredFields=requiredVisibleFields(freshLocation.module,freshBoard.attachmentFields);
-          if(requiredFields.length){
-            const visibleFields=new Set((await tx.select({key:boardCardFields.fieldKey}).from(boardCardFields).where(and(eq(boardCardFields.boardId,targetBoardId),eq(boardCardFields.visible,true)))).map(row=>row.key));
-            if(!requiredFields.every(key=>visibleFields.has(key)))throw routingChanged();
-          }
+          const visibleFields=await getVisibleFieldKeys(targetBoardId,tx);
+          if(requiredFields.length&&!requiredFields.every(key=>visibleFields.has(key)))throw routingChanged();
+          if(savedUploads.some(({upload})=>!APPLICATION_FILE_SLOTS.find(s=>s.kind===upload.kind)?.required&&!isCardAttachmentVisible({kind:upload.kind},visibleFields)))throw routingChanged();
           // Vor JEDEM Schreibzugriff: Aufrufer darf abbrechen (Idempotenz).
           // Die Transaktion bleibt dann schreibfrei — ein Commit ohne Wirkung.
           if (opts.preflightTx) {

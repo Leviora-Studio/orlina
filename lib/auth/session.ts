@@ -134,6 +134,25 @@ export async function clearOidcState(): Promise<void> {
   (await oidcStateSession()).destroy();
 }
 
+/** Höchstlänge von `next` in UTF-8-Bytes (hält das iron-session-Cookie sicher unter 4096 Bytes). */
+export const MAX_LOGIN_NEXT_BYTES = 1024;
+
+export function sanitizeLoginNext(nextParam: string | null): string {
+  if (!nextParam) return "/intern";
+  // Nur app-interne Pfade ohne Steuerzeichen und unter der Cookie-Grenze zulassen.
+  // "//host" und "/\host" sind protokoll-relative URLs → Open-Redirect-Gefahr.
+  if (
+    !nextParam.startsWith("/") ||
+    nextParam.startsWith("//") ||
+    nextParam.startsWith("/\\") ||
+    /[\u0000-\u001F\u007F]/.test(nextParam) ||
+    Buffer.byteLength(nextParam, "utf8") > MAX_LOGIN_NEXT_BYTES
+  ) {
+    return "/intern";
+  }
+  return nextParam;
+}
+
 /**
  * Serverseitiger Verbrauch des Login-State: Das State-Cookie ist zustandslos und bliebe
  * sonst bis zu seinem Ablauf wiederverwendbar (jeder Aufruf löste einen Token-Austausch am

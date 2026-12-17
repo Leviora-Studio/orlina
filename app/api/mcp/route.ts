@@ -48,7 +48,7 @@ function rejectRequest(req: Request): Response | null {
   )
     return Response.json({ error: "Invalid Host" }, { status: 403 });
   if (!oauthRate(req, "requests", 300))
-    return Response.json({ error: "Too many requests" }, { status: 429 });
+    return Response.json({ error: "Too many requests" }, { status: 429, headers: { "Retry-After": "60", "Cache-Control": "no-store" } });
   return null;
 }
 export async function POST(req: Request) {

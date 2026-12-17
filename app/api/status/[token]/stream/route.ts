@@ -59,7 +59,7 @@ export async function GET(
   // Löschen beenden den Stream.
   return cardChangeSSE(
     request.signal,
-    (c) => c.cardId === cardId,
+    (c) => c.cardId === cardId && c.publicCard === true,
     async () => (await streamCardId(token)) === cardId,
     quota,
   );

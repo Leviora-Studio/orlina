@@ -51,6 +51,7 @@ import { ArchiveTriggerForm } from "@/components/board/ArchiveTriggerForm";
 import { DoneColumnForm } from "@/components/board/DoneColumnForm";
 import { TriggerAssignmentForm } from "@/components/board/TriggerAssignmentForm";
 import { withAvatarFlag } from "@/lib/avatar";
+import { viewableAvatarIds } from "@/lib/avatar-visibility";
 import { OwnerSettings } from "@/components/ownership/OwnerSettings";
 import {
   addAccessGroupAction,
@@ -173,13 +174,18 @@ export default async function BoardSettingsPage({
 
   const triggerConfigs = await getTriggerAssignmentConfigs(boardId);
   const triggerUserIds = [...new Set([...triggerConfigs.values()].flatMap((c) => c.userIds))];
-  const triggerUsers = triggerUserIds.length
-    ? (await db
+  const triggerUserRows = triggerUserIds.length
+    ? await db
         .select({ id: users.id, username: users.username, name: users.name, avatarPath: users.avatarPath })
         .from(users)
         .where(inArray(users.id, triggerUserIds))
-        .orderBy(users.username)).map(withAvatarFlag)
+        .orderBy(users.username)
     : [];
+  const viewableAvatars = await viewableAvatarIds(user, [
+    ...access.filter((a) => a.userId != null && !!a.avatarPath).map((a) => a.userId!),
+    ...triggerUserRows.filter((u) => !!u.avatarPath).map((u) => u.id),
+  ]);
+  const triggerUsers = triggerUserRows.map((u) => withAvatarFlag({ ...u, avatarPath: viewableAvatars.has(u.id) ? u.avatarPath : null }));
   const assignmentForm = (trigger: TriggerKind, when: string) => {
     const cfg = triggerConfigs.get(trigger);
     return (
@@ -327,7 +333,7 @@ export default async function BoardSettingsPage({
                   <>
                     <Avatar
                       username={a.userName ?? "?"}
-                      src={a.avatarPath ? `/api/avatar/${a.userId}` : null}
+                      src={a.avatarPath && viewableAvatars.has(a.userId) ? `/api/avatar/${a.userId}` : null}
                       size={22}
                     />
                     {a.userName}

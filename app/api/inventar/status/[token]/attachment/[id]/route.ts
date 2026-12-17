@@ -31,7 +31,10 @@ export async function GET(
     return new Response("Zu viele Anfragen.", { status: 429, headers: { "Retry-After": "60", "Cache-Control": "private, no-store" } });
   }
   const loan = await getLoanByToken(token);
-  if (!loan) return new Response("Not found", { status: 404 });
+  // Abgelehnte oder zurückgezogene Vorgänge zeigen öffentlich keinen Vertragsbereich mehr.
+  if (!loan || loan.status === "rejected" || loan.status === "withdrawn") {
+    return new Response("Not found", { status: 404, headers: { "Cache-Control": "private, no-store" } });
+  }
 
   const att = await getInventoryAttachmentById(attId);
   if (

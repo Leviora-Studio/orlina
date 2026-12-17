@@ -14,6 +14,7 @@ import { resolveApplicationCardId } from "@/lib/public-status";
 import { dbErrorWithoutParams } from "@/lib/db-errors";
 import { allowFormRequest } from "@/lib/rate-limit";
 import { publicPdfResponse } from "@/lib/pdf-render/chromium";
+import { isValidStatusToken } from "@/lib/public-status-url";
 
 export const dynamic = "force-dynamic";
 
@@ -21,14 +22,21 @@ export async function GET(
   _request: Request,
   { params }: { params: Promise<{ token: string }> },
 ) {
+  const { token } = await params;
+  if (!isValidStatusToken(token)) {
+    return new Response("Not found", {
+      status: 404,
+      headers: { "Cache-Control": "private, no-store" },
+    });
+  }
   // PDF-Erzeugung kostet CPU — als einziger öffentlicher Einstieg war diese
   // Route bisher ungebremst (Formular, Uploads und API haben alle ein Limit).
   if (!(await allowFormRequest("status-pdf"))) {
     return new Response("Zu viele Anfragen. Bitte später erneut versuchen.", {
       status: 429,
+      headers: { "Retry-After": "60", "Cache-Control": "private, no-store" },
     });
   }
-  const { token } = await params;
   let antrag: typeof cards.$inferSelect | undefined;
   try {
     [antrag] = await db

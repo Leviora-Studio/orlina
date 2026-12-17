@@ -16,7 +16,7 @@ import { formatCents } from "@/lib/money";
 import { startAmendmentAction, startReplacementAction, withdrawAction } from "@/app/antrag/actions";
 
 type View = {
-  locked: boolean; version: number; submittedAt: string; pdfPending: boolean;
+  locked: boolean; showApproved: boolean; version: number; submittedAt: string; pdfPending: boolean;
   applicant: { name: string };
   event: { title: string; date: string; place: string; participants: number | null; description: string };
   locationName: string;
@@ -37,7 +37,7 @@ export function PortalStatusSection({ token, view }: { token: string; view: View
   const [pending, startTransition] = useTransition();
   const [withdrawState, withdrawFormAction, withdrawing] = useActionState(withdrawAction.bind(null, token), {} as { error?: string });
   const run = (action: () => Promise<{ error?: string }>) => startTransition(async () => { setError(null); const result = await action(); if (result?.error) setError(result.error); });
-  const showApproved = view.locked && view.decision?.kind === "approved";
+  const showApproved = view.showApproved;
   const withTitles = view.items.some((item) => item.budgetTitle);
   const span = withTitles ? 3 : 2;
   const sumRow = (label: string, requested: number, approved: number) => <div className="flex items-baseline justify-between gap-3"><span>{label}</span><span className="text-right tabular-nums">{formatCents(requested)}{showApproved && <span className="block text-xs font-normal text-secondary">genehmigt {formatCents(approved)}</span>}</span></div>;

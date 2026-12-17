@@ -12,9 +12,9 @@ import { sanitizeMultiLine, sanitizeSingleLine } from "@/lib/text";
 import { and, eq } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "@/lib/db";
-import { accounts, attachments, cards, cashbooks, cashbookAccess, cashbookEntries, cashbookActivity, fiscalYears, fiscalYearAccounts, users, groups, type User } from "@/lib/db/schema";
+import { accounts, attachments, cards, cashbooks, cashbookAccess, cashbookEntries, cashbookActivity, financeBoards, fiscalYears, fiscalYearAccounts, users, groups, type User } from "@/lib/db/schema";
 import { isSystemOwned } from "@/lib/system-user";
-import { isFiscalYearArchived } from "@/lib/archive-access";
+import { isAccountYearArchived, isFiscalYearArchived } from "@/lib/archive-access";
 import { cashbookAccountYearTaken } from "@/lib/finance-accounts";
 import { validateCashbookBudgetTitle } from "@/lib/budget-title-catalog";
 import { canAccessFinanceBoard, getFinanceBoardById } from "@/lib/finance";
@@ -33,7 +33,7 @@ export async function createCashbook(user: User, name: string, year = currentCas
 /** Re-checks the acting person's live account state and manage permission on the locked cashbook row. */
 async function liveCashbookManager(tx: Tx, user: User, book: typeof cashbooks.$inferSelect): Promise<User> {
     const [live] = await tx.select().from(users).where(eq(users.id, user.id)).for("share");
-    if (!live?.isActive || live.isSystem || await cashbookPermission(live, book) !== "manage")
+    if (!live?.isActive || live.isSystem || await cashbookPermission(live, book, tx) !== "manage")
         throw new Error("Sie haben nicht die nötigen Rechte für dieses Kassenbuch.");
     return live;
 }
@@ -67,6 +67,7 @@ if (financeBoardId !== undefined && financeBoardId !== null && financeBoardId !=
  if(!Number.isSafeInteger(financeBoardId)||financeBoardId<1||financeBoardId>2147483647)throw new Error("Ungültiges Finanzboard.");
  const source=await getFinanceBoardById(financeBoardId);
  if(!source||!await canAccessFinanceBoard(user,source))throw new Error("Bitte ein zugängliches Finanzboard auswählen.");
+ if(await isAccountYearArchived(source.accountId, source.year))throw new Error("Finanzboards archivierter Haushaltsjahre können nicht ausgewählt werden.");
 }
 await db.transaction(async (tx) => { const [current] = await tx.select().from(cashbooks).where(trashAnd(activeRows.cashbooks, eq(cashbooks.id, id))).for("update"); if (!current)
     throw new Error("Kassenbuch nicht verfügbar."); const live = await liveCashbookManager(tx, user, current); if (current.revision !== revision)
@@ -79,6 +80,11 @@ await db.transaction(async (tx) => { const [current] = await tx.select().from(ca
     if(nextAccount!=null&&(nextAccount!==current.accountId||calendarYear!==current.year)&&live.role!=="admin")throw new Error("Nur Administrationskonten dürfen einem Kassenbuch ein Konto zuordnen.");
     if(calendarYear!==current.year){const [posted]=await tx.select({id:cashbookEntries.id}).from(cashbookEntries).where(and(eq(cashbookEntries.cashbookId,id),eq(cashbookEntries.state,"posted"))).limit(1);if(posted)throw new Error("Das Kassenbuchjahr ist nach der ersten verbindlichen Buchung unveränderlich.");}
     if(nextAccount!==current.accountId||(nextAccount!=null&&calendarYear!==current.year)){const [posted]=await tx.select({id:cashbookEntries.id}).from(cashbookEntries).where(and(eq(cashbookEntries.cashbookId,id),eq(cashbookEntries.state,"posted"))).limit(1);if(posted&&nextAccount!==current.accountId)throw new Error("Das Konto eines Kassenbuchs ist nach der ersten verbindlichen Buchung unveränderlich.");if(nextAccount!=null)await assertCashbookAccount(tx,nextAccount,calendarYear,id);}
+    if (financeBoardId !== undefined && financeBoardId !== null && financeBoardId !== current.financeBoardId) {
+        const [source] = await tx.select().from(financeBoards).where(trashAnd(activeRows.financeBoards, eq(financeBoards.id, financeBoardId))).for("share");
+        if (!source || !await canAccessFinanceBoard(live, source, "read", tx)) throw new Error("Bitte ein zugängliches Finanzboard auswählen.");
+        if (await isAccountYearArchived(source.accountId, source.year, tx)) throw new Error("Finanzboards archivierter Haushaltsjahre können nicht ausgewählt werden.");
+    }
     if(config.bookingNumbering.year?.trim())config={...config,bookingNumbering:{...config.bookingNumbering,year:String(calendarYear)}};
     if(config.numbering.year.trim())config={...config,numbering:{...config.numbering,year:String(calendarYear)}};
     await tx.update(cashbooks).set({ config, year:calendarYear, accountId:nextAccount, revision: revision + 1, ...(financeBoardId !== undefined ? {financeBoardId} : {}) }).where(eq(cashbooks.id, id)); await activity(tx, user, id, null, "settings", { before: {...current.config,year:current.year,financeBoardId:current.financeBoardId,accountId:current.accountId}, after: {...config,year:calendarYear,financeBoardId:financeBoardId===undefined?current.financeBoardId:financeBoardId,accountId:nextAccount} }); }); }
@@ -86,17 +92,17 @@ export async function saveCashbookGrant(user: User, id: number, kind: "user" | "
     throw new Error("Die Person oder Gruppe ist nicht verfügbar."); await db.transaction(async (tx) => { const [current] = await tx.select().from(cashbooks).where(trashAnd(activeRows.cashbooks, eq(cashbooks.id, id))).for("update"); if (!current)
     throw new Error("Kassenbuch nicht verfügbar."); await liveCashbookManager(tx, user, current); const field = kind === "user" ? cashbookAccess.userId : cashbookAccess.groupId; const where = and(eq(cashbookAccess.cashbookId, id), eq(field, subjectId)); const before = await tx.select().from(cashbookAccess).where(trashAnd(activeRows.cashbookAccess, where)); await tx.delete(cashbookAccess).where(where); if (access !== "remove")
     await tx.insert(cashbookAccess).values({ cashbookId: id, ...(kind === "user" ? { userId: subjectId } : { groupId: subjectId }), accessLevel: access }); await activity(tx, user, id, null, "sharing", { kind, subjectId, subjectName: subject.name, before, after: access }); }); }
-async function validateSource(user: User, book: typeof cashbooks.$inferSelect, data: CashbookPayment) {
+async function validateSource(user: User, book: typeof cashbooks.$inferSelect, data: CashbookPayment, reader: Pick<typeof db, "select"> = db) {
     if (data.business) {
         if (data.cardId != null || data.receiptIds.length)
             throw new Error("Geschäftsbedarf kann keinem Antrag zugeordnet werden.");
         return;
     }
-    const [card] = data.cardId == null ? [] : await db.select().from(cards).where(trashAnd(activeRows.cards, eq(cards.id, data.cardId)));
-    const board = card ? await getBoardById(card.boardId) : null;
-    if (!card || !await cashbookCardAllowed(user, book, card, board))
+    const [card] = data.cardId == null ? [] : await reader.select().from(cards).where(trashAnd(activeRows.cards, eq(cards.id, data.cardId)));
+    const board = card ? await getBoardById(card.boardId, reader) : null;
+    if (!card || !await cashbookCardAllowed(user, book, card, board, reader))
         throw new Error(book.accountId != null ? "Bitte einen gesperrten Antrag aus der Antragsübersicht dieses Kontos und Jahres auswählen." : "Bitte einen gesperrten Antrag eines zugeordneten Antragsboards auswählen.");
-    const receipts = await db.select().from(attachments).where(trashAnd(activeRows.attachments, and(eq(attachments.cardId, card.id), eq(attachments.uploadPurpose, "receipt"))));
+    const receipts = await reader.select().from(attachments).where(trashAnd(activeRows.attachments, and(eq(attachments.cardId, card.id), eq(attachments.uploadPurpose, "receipt"))));
     if (!data.receiptIds.length || data.receiptIds.some(id => !receipts.some(r => r.id === id)))
         throw new Error("Bitte vorhandene Quittungen dieses Antrags auswählen.");
 }
@@ -111,8 +117,8 @@ export async function saveCashbookDraft(user: User, bookId: number, entryId: num
     const savedId = await db.transaction(async (tx) => {
         const [currentBook] = await tx.select().from(cashbooks).where(trashAnd(activeRows.cashbooks, eq(cashbooks.id, bookId))).for("update");
         const live = await liveCashbookActor(tx, user);
-        await requireCashbook(live, bookId, "write");
-        await validateSource(live, currentBook, data);
+        await requireCashbook(live, bookId, "write", tx);
+        await validateSource(live, currentBook, data, tx);
         const role = currentBook.config.speakerId === user.id ? "speaker" : currentBook.config.financeId === user.id ? "finance" : chosenRole;
         if (!["speaker", "finance"].includes(role))
             throw new Error("Bitte die eigene Rolle auswählen.");
@@ -128,7 +134,7 @@ export async function saveCashbookDraft(user: User, bookId: number, entryId: num
                 }
                 else {
                     const [source] = await tx.select().from(cards).where(trashAnd(activeRows.cards, eq(cards.id, data.cardId!)));
-                    data.number = cashbookCardNumber(source, await getVisibleFieldKeys(source.boardId));
+                    data.number = cashbookCardNumber(source, await getVisibleFieldKeys(source.boardId, tx));
                 }
             }
             else
@@ -144,7 +150,7 @@ export async function saveCashbookDraft(user: User, bookId: number, entryId: num
         }
         else {
             const [card] = await tx.select().from(cards).where(trashAnd(activeRows.cards, eq(cards.id, data.cardId!)));
-            data.number = cashbookCardNumber(card, await getVisibleFieldKeys(card.boardId));
+            data.number = cashbookCardNumber(card, await getVisibleFieldKeys(card.boardId, tx));
         }
         const [entry] = await tx.insert(cashbookEntries).values({ cashbookId: bookId, creatorId: user.id, data, role, files:snapshots }).returning();
         await activity(tx, user, bookId, entry.id, "created", { data, role, files:snapshots.map(f=>({id:f.id,filename:f.filename,sha256:f.sha256,kind:f.kind})) });
@@ -175,12 +181,12 @@ export async function transitionCashbook(user: User, id: number, revision: numbe
     if(action==="submit"||action==="authorize")await verifyCashbookFiles(sourceEntry.files);
     await db.transaction(async (tx) => {
         await tx.select({ id: cashbooks.id }).from(cashbooks).where(trashAnd(activeRows.cashbooks, eq(cashbooks.id, book.id))).for(action === "authorize" ? "update" : "share");
-        const liveAccess = await requireCashbook(await liveCashbookActor(tx, user), book.id);
+        const liveAccess = await requireCashbook(await liveCashbookActor(tx, user), book.id, "read", tx);
         if (liveAccess.permission !== permission || liveAccess.book.revision !== book.revision)
             throw new Error("Die Kassenbuchrechte wurden geändert. Bitte neu laden.");
         if (liveAccess.book.closedAt)
             throw new Error("Dieses Kassenbuch ist gesperrt.");
-        const writers = await cashbookWriters(liveAccess.book);
+        const writers = await cashbookWriters(liveAccess.book, tx);
         const entry = await lockEntryInBook(tx, id, book.id);
         if (entry.revision !== revision)
             throw new Error("Der Vorgang wurde zwischenzeitlich geändert. Bitte neu laden.");
@@ -230,7 +236,7 @@ export async function transitionCashbook(user: User, id: number, revision: numbe
 }
 export async function correctCashbookEntry(user: User, id: number, revision: number, raw: unknown, reason: string, confirmation: string) { const { entry, book } = await requireCashbookEntry(user, id); await requireCashbook(user, book.id, "write"); if (!reason.trim() || reason.length > 4000 || confirmation !== "BESTÄTIGEN")
     throw new Error("Bitte die Korrektur begründen und BESTÄTIGEN eingeben."); const data = validatePayment(raw); if (!["amount", "budgetTitle", "holder", "iban", "bank", "purpose"].some(key => data[key as keyof CashbookPayment] !== entry.data[key as keyof CashbookPayment]))
-    throw new Error("Bitte mindestens einen Buchungswert ändern."); data.place = entry.data.place; data.date = entry.data.date; data.number = entry.data.number; data.cardId = entry.data.cardId; data.business = entry.data.business; data.receiptIds = entry.data.receiptIds; return db.transaction(async (tx) => { const [currentBook] = await tx.select().from(cashbooks).where(trashAnd(activeRows.cashbooks, eq(cashbooks.id, book.id))).for("update"); await requireCashbook(await liveCashbookActor(tx, user), book.id, "write"); await validateCashbookBudgetTitle(tx, currentBook, data.budgetTitle, entry.data.budgetTitle); const fresh = await lockEntryInBook(tx, id, book.id); if (fresh.state !== "posted" || fresh.revision !== revision)
+    throw new Error("Bitte mindestens einen Buchungswert ändern."); data.place = entry.data.place; data.date = entry.data.date; data.number = entry.data.number; data.cardId = entry.data.cardId; data.business = entry.data.business; data.receiptIds = entry.data.receiptIds; return db.transaction(async (tx) => { const [currentBook] = await tx.select().from(cashbooks).where(trashAnd(activeRows.cashbooks, eq(cashbooks.id, book.id))).for("update"); await requireCashbook(await liveCashbookActor(tx, user), book.id, "write", tx); await validateCashbookBudgetTitle(tx, currentBook, data.budgetTitle, entry.data.budgetTitle); const fresh = await lockEntryInBook(tx, id, book.id); if (fresh.state !== "posted" || fresh.revision !== revision)
     throw new Error("Die Originalbuchung wurde geändert."); const [existing] = await tx.select().from(cashbookEntries).where(trashAnd(activeRows.cashbookEntries, eq(cashbookEntries.correctsId, id))); if (existing)
     throw new Error("Bitte die jüngste Korrekturbuchung auswählen."); const [created] = await tx.insert(cashbookEntries).values({ cashbookId: book.id, creatorId: user.id, state: "posted", data, role: fresh.role, files: fresh.files, authorizedAt: new Date(), correctsId: id, correctionReason: reason.trim() }).returning(); await activity(tx, user, book.id, created.id, "correction", { originalId: id, before: fresh.data, after: data, reason }); return created.id; }); }
 
@@ -244,7 +250,7 @@ export async function markCashbookInstructionIncorrect(user: User, id: number, r
     await requireCashbook(user, book.id, "write");
     await db.transaction(async tx => {
         await tx.select({id:cashbooks.id}).from(cashbooks).where(trashAnd(activeRows.cashbooks, eq(cashbooks.id,book.id))).for("share");
-        await requireCashbook(await liveCashbookActor(tx, user),book.id,"write");
+        await requireCashbook(await liveCashbookActor(tx, user),book.id,"write",tx);
         const entry = await lockEntryInBook(tx, id, book.id);
         if (entry.revision !== revision) throw new Error("Der Vorgang wurde inzwischen geändert. Bitte neu laden.");
         if (entry.state !== "posted" || entry.correctsId != null || entry.officeDone || entry.flaggedAt) throw new Error("Nur noch offene, nicht markierte Originalanweisungen können als falsch markiert werden.");

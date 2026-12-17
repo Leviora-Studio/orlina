@@ -15,6 +15,7 @@ function refresh(boardId: number) {
 export async function restoreFileAction(boardId: number, entryId: number, confirmation?: string) {
   const { user, board } = await requireBoardAccess(boardId);
   if(!await canEditBoard(user,board))return {error:"Kein Schreibzugriff auf dieses Board."};
+  if(board.inventoryBoardId!=null)return {error:"Leihvorgang-Dateien bitte über das Inventar verwalten."};
   try { await restoreBoardAttachment(user, boardId, entryId, confirmation); }
   catch (error) { return { error: error instanceof TrashError ? error.message : "Wiederherstellung nicht möglich. Bitte neu laden und den Dateibereich der Karte prüfen." }; }
   refresh(boardId); return {};
@@ -22,6 +23,7 @@ export async function restoreFileAction(boardId: number, entryId: number, confir
 export async function purgeFileAction(boardId: number, entryId: number, confirmation?: string) {
   const { user, board } = await requireBoardAccess(boardId);
   if(!await canEditBoard(user,board))return {error:"Kein Schreibzugriff auf dieses Board."};
+  if(board.inventoryBoardId!=null)return {error:"Leihvorgang-Dateien bitte über das Inventar verwalten."};
   try { await purgeTrashEntry(user, entryId, confirmation, new Date(), boardId,"attachment"); }
   catch (error) { refresh(boardId); return { error: error instanceof TrashError ? error.message : "Die endgültige Löschung ist noch nicht abgeschlossen. Bitte erneut versuchen." }; }
   refresh(boardId); return {};

@@ -25,9 +25,11 @@ import {
 import { requireUser } from "@/lib/auth";
 import { archivedFiscalYearIds, isArchiveReader, isFiscalYearArchived } from "@/lib/archive-access";
 
+type Reader = Pick<typeof db, "select">;
+
 /** Gruppen-IDs eines Nutzers. */
-export async function getUserGroupIds(userId: number): Promise<number[]> {
-  const rows = await db
+export async function getUserGroupIds(userId: number, reader: Reader = db): Promise<number[]> {
+  const rows = await reader
     .select({ groupId: userGroups.groupId })
     .from(userGroups)
     .where(trashAnd(activeRows.userGroups, eq(userGroups.userId, userId)));
@@ -43,16 +45,17 @@ async function canAccessInventoryBoardById(
   user: User,
   inventoryBoardId: number,
   access: "read" | "write",
+  reader: Reader = db,
 ): Promise<boolean> {
-  const [inv] = await db
+  const [inv] = await reader
     .select({ ownerId: inventoryBoards.ownerId })
     .from(inventoryBoards)
     .where(trashAnd(activeRows.inventoryBoards, eq(inventoryBoards.id, inventoryBoardId)))
     .limit(1);
   if (!inv) return false;
-  if (await isResourceOwner("inventory",{id:inventoryBoardId,ownerId:inv.ownerId},user.id)) return true;
-  const groupIds = await getUserGroupIds(user.id);
-  const rows = await db
+  if (await isResourceOwner("inventory",{id:inventoryBoardId,ownerId:inv.ownerId},user.id,reader)) return true;
+  const groupIds = await getUserGroupIds(user.id, reader);
+  const rows = await reader
     .select({ id: inventoryBoardAccess.id })
     .from(inventoryBoardAccess)
     .where(
@@ -79,21 +82,22 @@ export async function canAccessBoard(
   user: User,
   board: Board,
   access: "read" | "write" = "read",
+  reader: Reader = db,
 ): Promise<boolean> {
   if (!user.isActive || board.deletedAt) return false;
   // Archivierte Haushaltsjahre: nur lesend und ausschließlich über die Archiv-Freigabe.
-  if (board.fiscalYearId != null && await isFiscalYearArchived(board.fiscalYearId)) return access === "read" && await isArchiveReader(user);
+  if (board.fiscalYearId != null && await isFiscalYearArchived(board.fiscalYearId, reader)) return access === "read" && await isArchiveReader(user, reader);
   // Gesperrte Boards sind für alle, auch Admins, nur noch lesbar.
   if (access === "write" && board.closedAt) return false;
   if (user.role === "admin") return true;
   // System-Board (Leihvorgänge): Zugriff spiegelt das verknüpfte Inventar.
   if (board.inventoryBoardId != null) {
-    return canAccessInventoryBoardById(user, board.inventoryBoardId, access);
+    return canAccessInventoryBoardById(user, board.inventoryBoardId, access, reader);
   }
-  if (await isResourceOwner("board",board,user.id)) return true;
+  if (await isResourceOwner("board",board,user.id,reader)) return true;
 
-  const groupIds = await getUserGroupIds(user.id);
-  const rows = await db
+  const groupIds = await getUserGroupIds(user.id, reader);
+  const rows = await reader
     .select({ id: boardAccess.id })
     .from(boardAccess)
     .where(
@@ -111,20 +115,20 @@ export async function canAccessBoard(
 }
 
 /** Verwalten (umbenennen, Stati, Freigaben, Nextcloud, löschen): admin ODER Eigentümer. */
-export async function canManageBoard(user: User, board: Board): Promise<boolean> {
+export async function canManageBoard(user: User, board: Board, reader: Reader = db): Promise<boolean> {
   if (!user.isActive || board.deletedAt || board.closedAt) return false;
   if(user.role==="admin")return true;
-  if(board.inventoryBoardId!=null){const [inv]=await db.select().from(inventoryBoards).where(trashAnd(activeRows.inventoryBoards, eq(inventoryBoards.id,board.inventoryBoardId)));return !!inv&&await isResourceOwner("inventory",inv,user.id);}
-  return isResourceOwner("board",board,user.id);
+  if(board.inventoryBoardId!=null){const [inv]=await reader.select().from(inventoryBoards).where(trashAnd(activeRows.inventoryBoards, eq(inventoryBoards.id,board.inventoryBoardId)));return !!inv&&await isResourceOwner("inventory",inv,user.id,reader);}
+  return isResourceOwner("board",board,user.id,reader);
 }
 
 /** Only the explicitly delegated settings, never ownership/full management. */
-export async function canConfigureBoardSettings(user: User, board: Board): Promise<boolean> {
+export async function canConfigureBoardSettings(user: User, board: Board, reader: Reader = db): Promise<boolean> {
   if (board.inventoryBoardId != null || !user.isActive) return false;
-  if (await canManageBoard(user, board)) return true;
-  const [delegation] = await db.select({ userId: boardManagers.userId }).from(boardManagers)
+  if (await canManageBoard(user, board, reader)) return true;
+  const [delegation] = await reader.select({ userId: boardManagers.userId }).from(boardManagers)
     .where(and(eq(boardManagers.boardId, board.id), eq(boardManagers.userId, user.id))).limit(1);
-  return !!delegation && await canEditBoard(user, board);
+  return !!delegation && await canEditBoard(user, board, reader);
 }
 
 /** Session-only guard for the limited set of delegable board settings. */
@@ -204,7 +208,7 @@ async function accessibleBoardsIncludingArchived(user: User): Promise<Board[]> {
     .orderBy(boards.name);
 }
 
-export async function getBoardById(boardId: number): Promise<Board | undefined> {
+export async function getBoardById(boardId: number, reader: Reader = db): Promise<Board | undefined> {
   if (
     !Number.isSafeInteger(boardId) ||
     boardId < 1 ||
@@ -212,7 +216,7 @@ export async function getBoardById(boardId: number): Promise<Board | undefined> 
   ) {
     return undefined;
   }
-  const rows = await db
+  const rows = await reader
     .select()
     .from(boards)
     .where(trashAnd(activeRows.boards, eq(boards.id, boardId)))
@@ -315,8 +319,8 @@ export async function requireBoardManage(
 }
 
 /** Effective write access: owner/admin or any matching write grant. */
-export async function canEditBoard(user: User, board: Board): Promise<boolean> {
-  return canAccessBoard(user, board, "write");
+export async function canEditBoard(user: User, board: Board, reader: Reader = db): Promise<boolean> {
+  return canAccessBoard(user, board, "write", reader);
 }
 
 type MoveDb = typeof db | Parameters<Parameters<typeof db.transaction>[0]>[0];
@@ -331,7 +335,7 @@ export async function lockLiveBoardWriter(tx: MoveDb, userId: number, boardId: n
   if (expectedBoardId != null && boardId !== expectedBoardId) return null;
   const [user] = await tx.select().from(users).where(eq(users.id, userId)).for("share");
   const [board] = await tx.select().from(boards).where(trashAnd(activeRows.boards, eq(boards.id, boardId))).for("share");
-  if (!user?.isActive || !board || !(await canEditBoard(user, board))) return null;
+  if (!user?.isActive || !board || !(await canEditBoard(user, board, tx))) return null;
   return { user, board };
 }
 
@@ -343,7 +347,7 @@ export async function lockLiveBoardWriter(tx: MoveDb, userId: number, boardId: n
 export async function lockLiveBoardManager(tx: MoveDb, userId: number, boardId: number): Promise<{ user: User; board: Board } | null> {
   const [user] = await tx.select().from(users).where(eq(users.id, userId)).for("share");
   const [board] = await tx.select().from(boards).where(trashAnd(activeRows.boards, eq(boards.id, boardId))).for("update");
-  if (!user?.isActive || !board || board.inventoryBoardId != null || !(await canManageBoard(user, board))) return null;
+  if (!user?.isActive || !board || board.inventoryBoardId != null || !(await canManageBoard(user, board, tx))) return null;
   return { user, board };
 }
 
@@ -368,8 +372,8 @@ export async function getOfficeMoveRules(user: User, board: Board, connection: M
 /** Check the current source while holding the card lock for restricted moves. */
 export async function canMoveBoardCard(user: User, board: Board, card: Pick<Card, "boardId" | "statusId" | "archivedAt">, targetStatusId: number, connection: MoveDb = db): Promise<boolean> {
   if (card.boardId !== board.id || !Number.isSafeInteger(targetStatusId) || board.closedAt) return false;
-  if (await canEditBoard(user, board)) return true;
-  if (card.archivedAt != null || !(await canAccessBoard(user, board))) return false;
+  if (await canEditBoard(user, board, connection)) return true;
+  if (card.archivedAt != null || !(await canAccessBoard(user, board, "read", connection))) return false;
   const rules = await getOfficeMoveRules(user, board, connection);
   if (!rules || card.statusId === targetStatusId || !rules.sourceStatusIds.includes(card.statusId) || !rules.targetStatusIds.includes(targetStatusId)) return false;
   const [target] = await connection.select({ id: boardStatuses.id }).from(boardStatuses).where(trashAnd(activeRows.boardStatuses, and(eq(boardStatuses.boardId, board.id), eq(boardStatuses.id, targetStatusId)))).limit(1);

@@ -4,9 +4,9 @@ import { activeRows } from "@/lib/trash-visibility";
 import { and as trashAnd } from "drizzle-orm";
 import { and, asc, eq, inArray, isNull, notInArray, sql } from "drizzle-orm";
 import { db } from "@/lib/db";
-import { boards, boardStatuses, cards, meetingAreas, meetingTopics, meetingTopicCards, type User } from "@/lib/db/schema";
-import { canAccessBoard, canManageBoard, getBoardById } from "@/lib/authz";
-import { canManageMeeting, requireArea, lockAreaSettings, requireTopic, MeetingError } from "./access";
+import { boardStatuses, cards, meetingAreas, meetingTopics, meetingTopicCards, type User } from "@/lib/db/schema";
+import { canAccessBoard, canManageBoard, getBoardById, lockLiveBoardWriter } from "@/lib/authz";
+import { canManageArea, canManageMeeting, requireArea, lockAreaSettings, requireTopic, MeetingError } from "./access";
 import {getVisibleFieldKeys} from "@/lib/board-fields";
 import {sanitizeMultiLine} from "@/lib/text";
 import {financeMotionFields,validFinanceMotion} from "./finance-motion";
@@ -39,10 +39,10 @@ export async function markFinanceTopic(user:User,topicId:number,enabled:boolean,
   if(!meeting||topic.parentId!=null||topic.isFinanceItem)throw new MeetingError("Bitte einen Haupt-TOP dieser Sitzung auswählen.");
   if(enabled&&!["scheduled","treated"].includes(topic.state))throw new MeetingError("Bitte den Haupt-TOP zuerst einplanen.");
   await db.transaction(async tx=>{
-    await touchMeeting(tx,meeting.id,revision,true,{user,mode:"write"});
+    const {live,area}=await touchMeeting(tx,meeting.id,revision,true,{user,mode:"write"});
     const rows=await tx.select().from(meetingTopics).where(trashAnd(activeRows.meetingTopics, eq(meetingTopics.meetingId,meeting.id)));
     // Vertrauliche TOPs bleiben für Personen ohne Verwaltungsrecht unerwähnt (Meldung wie bei fehlendem Zugriff).
-    const manage=canManageMeeting(user,meeting);
+    const manage=canManageArea(live!,area!);
     const otherFinance=rows.filter(t=>t.isFinanceTopic&&!t.transferred&&t.id!==topicId);
     if(enabled&&otherFinance.length)throw new MeetingError(!manage&&otherFinance.every(t=>t.confidential)?"Kein Zugriff.":"Diese Sitzung hat bereits einen Finanzanträge-TOP. Bitte dort die Markierung zuerst entfernen.");
     const plannedItems=rows.filter(t=>t.parentId===topicId&&t.isFinanceItem);
@@ -73,26 +73,27 @@ export async function planFinanceCard(user:User,topicId:number,cardId:number,rev
   if(!meeting||!topic.isFinanceTopic||!["scheduled","treated"].includes(topic.state))throw new MeetingError("Bitte einen eingeplanten Finanzanträge-TOP wählen.");
   if(!meeting.startsAt)throw new MeetingError("Bitte zuerst das Sitzungsdatum festlegen.");
   const result=await db.transaction(async tx=>{
-    await touchMeeting(tx,meeting.id,revision,true,{user,mode:"write"});
+    const {live,area}=await touchMeeting(tx,meeting.id,revision,true,{user,mode:"write"});
     const [parent]=await tx.select().from(meetingTopics).where(trashAnd(activeRows.meetingTopics, eq(meetingTopics.id,topicId)));
     if(!parent?.isFinanceTopic||parent.parentId!=null||!["scheduled","treated"].includes(parent.state))throw new MeetingError("Der Finanzanträge-TOP wurde geändert. Bitte neu laden.");
-    const [area]=await tx.select().from(meetingAreas).where(eq(meetingAreas.id,meeting.areaId)).for("share");
-    const [board]=area?.financeBoardId==null?[]:await tx.select().from(boards).where(trashAnd(activeRows.boards, eq(boards.id,area.financeBoardId))).for("share");
-    if(!board||board.inventoryBoardId!=null||!await canAccessBoard(user,board,"write"))throw new MeetingError("Zum Einplanen ist Schreibzugriff auf das Antragsboard erforderlich.");
-    const [target]=area.financeTargetStatusId==null?[]:await tx.select().from(boardStatuses).where(trashAnd(activeRows.boardStatuses, and(eq(boardStatuses.id,area.financeTargetStatusId),eq(boardStatuses.boardId,board.id)))).for("share");
+    if(parent.confidential&&!canManageArea(live!,area!))throw new MeetingError("Kein Zugriff.");
+    const liveBoard=area?.financeBoardId==null?null:await lockLiveBoardWriter(tx,live!.id,area.financeBoardId);
+    const board=liveBoard?.board;
+    if(!board||board.inventoryBoardId!=null)throw new MeetingError("Zum Einplanen ist Schreibzugriff auf das Antragsboard erforderlich.");
+    const [target]=area!.financeTargetStatusId==null?[]:await tx.select().from(boardStatuses).where(trashAnd(activeRows.boardStatuses, and(eq(boardStatuses.id,area!.financeTargetStatusId),eq(boardStatuses.boardId,board.id)))).for("share");
     if(!target)throw new MeetingError("Bitte in den Bereichseinstellungen eine gültige Zielspalte hinterlegen.");
     const [card]=await tx.select().from(cards).where(trashAnd(activeRows.cards, and(eq(cards.id,cardId),eq(cards.boardId,board.id),isNull(cards.archivedAt)))).for("update");
-    if(!card||(area.financeSourceStatusIds.length&&!area.financeSourceStatusIds.includes(card.statusId)))throw new MeetingError("Diese Karte ist nicht aus einer freigegebenen Quellspalte verfügbar.");
+    if(!card||(area!.financeSourceStatusIds.length&&!area!.financeSourceStatusIds.includes(card.statusId)))throw new MeetingError("Diese Karte ist nicht aus einer freigegebenen Quellspalte verfügbar.");
     const [existing]=await tx.select().from(meetingTopics).where(trashAnd(activeRows.meetingTopics, and(eq(meetingTopics.meetingId,meeting.id),eq(meetingTopics.financeCardId,card.id),eq(meetingTopics.transferred,false))));
     if(existing){
       const [existingParent]=existing.parentId==null?[]:await tx.select({confidential:meetingTopics.confidential}).from(meetingTopics).where(trashAnd(activeRows.meetingTopics, eq(meetingTopics.id,existing.parentId)));
       const effectiveConfidential=existing.confidential||!!existingParent?.confidential;
-      throw new MeetingError(effectiveConfidential&&!canManageMeeting(user,meeting)?"Kein Zugriff.":"Diese Karte ist in der Sitzung bereits eingeplant.");
+      throw new MeetingError(effectiveConfidential&&!canManageArea(live!,area!)?"Kein Zugriff.":"Diese Karte ist in der Sitzung bereits eingeplant.");
     }
     const [max]=await tx.select({position:sql<number>`coalesce(max(${meetingTopics.position}),-1)+1`}).from(meetingTopics).where(trashAnd(activeRows.meetingTopics, eq(meetingTopics.meetingId,meeting.id)));
-    const [created]=await tx.insert(meetingTopics).values({meetingId:meeting.id,parentId:topicId,section:parent.section,confidential:parent.confidential,title:"Finanzantrag",motion:area.financeMotionTemplate,isFinanceItem:true,financeCardId:card.id,state:"scheduled",kind:"decision",createdBy:user.id,position:max.position}).returning({id:meetingTopics.id});
+    const [created]=await tx.insert(meetingTopics).values({meetingId:meeting.id,parentId:topicId,section:parent.section,confidential:parent.confidential,title:"Finanzantrag",motion:area!.financeMotionTemplate,isFinanceItem:true,financeCardId:card.id,state:"scheduled",kind:"decision",createdBy:live!.id,position:max.position}).returning({id:meetingTopics.id});
     await tx.insert(meetingTopicCards).values({topicId:created.id,cardId:card.id});
-    const move=await scheduleFinancialCard(tx,user,card.id,meeting,topicId);
+    const move=await scheduleFinancialCard(tx,live!,card.id,meeting,topicId);
     return {id:created.id,...move};
   });
   await finishFinancialMove(result);

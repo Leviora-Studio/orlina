@@ -30,6 +30,16 @@ export async function resolveSessionUser(session: SessionData): Promise<User | n
 }
 export const getCurrentUser = cache(async (): Promise<User | null> => resolveSessionUser(await getSession()));
 
+/**
+ * Lädt die angemeldete Person ungecacht neu (z. B. nach langsamem Export/PDF/ZIP):
+ * Eine zwischenzeitliche Deaktivierung, Herabstufung oder Sitzungsbeendigung wirkt sofort.
+ */
+export async function reloadLiveUser(user: User): Promise<User | null> {
+  const [current] = await db.select().from(users).where(eq(users.id, user.id)).limit(1);
+  if (!current?.isActive || current.isSystem || current.sessionVersion !== user.sessionVersion) return null;
+  return current;
+}
+
 /** Erzwingt eine Anmeldung; leitet sonst auf /login. */
 export async function requireUser(): Promise<User> {
   const user = await getCurrentUser();

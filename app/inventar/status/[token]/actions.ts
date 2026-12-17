@@ -5,13 +5,14 @@
 
 import { revalidatePath } from "next/cache";
 import { and, eq, isNull, sql } from "drizzle-orm";
-import { inventoryAttachments, inventoryLoans } from "@/lib/db/schema";
+import { inventoryAttachments } from "@/lib/db/schema";
 import { activeRows } from "@/lib/trash-visibility";
 import { allowFormRequest } from "@/lib/rate-limit";
 import { AUSWEIS_MIME } from "@/lib/constants";
 import { validateUploadContent } from "@/lib/attachments";
 import {
   getLoanByToken,
+  lockLoanForPublicContractTx,
   submitLoanContract,
   withdrawLoan,
 } from "@/lib/inventory-loans";
@@ -65,12 +66,11 @@ export async function uploadSignedContractAction(
     return { error: "Maximale Anzahl erreicht." };
   }
 
-  // Status und Höchstzahl erneut unter Zeilensperre des Vorgangs prüfen: parallele
-  // Uploads überschreiten den Deckel nicht und treffen keinen inzwischen beendeten Vorgang.
+  // Status, Tracking-Karte und Höchstzahl erneut unter denselben Sperren wie withdrawLoan/syncLoanFromCard prüfen.
   try {
     await addInventoryAttachment(loan.itemId, "loan_contract", file, null, loan.id, { publicContract: "Unterschriebener Leihvertrag über den Status-Link" }, async (tx) => {
-      const [locked] = await tx.select({ status: inventoryLoans.status }).from(inventoryLoans).where(and(activeRows.inventoryLoans, eq(inventoryLoans.id, loan.id))).for("update");
-      if (!locked || (locked.status !== "requested" && locked.status !== "contract_provided")) throw new PublicUploadRejected("Für diesen Vorgang sind keine Uploads mehr möglich.");
+      const locked = await lockLoanForPublicContractTx(tx, loan.id);
+      if (!locked) throw new PublicUploadRejected("Für diesen Vorgang sind keine Uploads mehr möglich.");
       const [count] = await tx.select({ value: sql<number>`count(*)::int` }).from(inventoryAttachments)
         .where(and(activeRows.inventoryAttachments, eq(inventoryAttachments.loanId, loan.id), eq(inventoryAttachments.kind, "loan_contract"), isNull(inventoryAttachments.uploadedBy)));
       if ((count?.value ?? 0) >= MAX_SIGNED_UPLOADS) throw new PublicUploadRejected("Maximale Anzahl erreicht.");

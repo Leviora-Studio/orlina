@@ -7,7 +7,7 @@
 import { boardRoleIssues, finalStatusIds } from "@/lib/application-board-roles";
 import { systemUserId } from "@/lib/system-user";
 import { activeRows } from "@/lib/trash-visibility";
-import { and, asc, desc, eq, inArray, isNotNull, isNull, max, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNotNull, isNull, max, or, sql } from "drizzle-orm";
 import { db } from "@/lib/db";
 import {
   accounts, archiveAccess, boardAccounts, boardInstructionForms, boardOwners, boardStatuses, boards, cardActivity, cards, cashbookAccess, cashbookActivity,
@@ -104,10 +104,13 @@ export async function archivedYears() {
 export async function createFiscalYear(user: User, year: number): Promise<number> {
   requireActiveAdmin(user);
   if (!Number.isInteger(year) || year < 1900 || year > 9998) throw new FiscalYearError("Bitte ein gültiges Jahr zwischen 1900 und 9998 eingeben.");
-  const [existing] = await db.select({ id: fiscalYears.id }).from(fiscalYears).where(eq(fiscalYears.year, year));
-  if (existing) throw new FiscalYearError(`Das Haushaltsjahr ${year} gibt es bereits.`);
-  const [row] = await db.insert(fiscalYears).values({ year, createdBy: user.id }).returning();
-  return row.id;
+  return db.transaction(async (tx) => {
+    await lockLiveAdmin(tx, user);
+    const [existing] = await tx.select({ id: fiscalYears.id }).from(fiscalYears).where(eq(fiscalYears.year, year));
+    if (existing) throw new FiscalYearError(`Das Haushaltsjahr ${year} gibt es bereits.`);
+    const [row] = await tx.insert(fiscalYears).values({ year, createdBy: user.id }).returning();
+    return row.id;
+  });
 }
 
 async function lockOpenYear(tx: Tx, yearId: number) {
@@ -691,25 +694,33 @@ export async function archiveFiscalYear(user: User, yearId: number, confirmation
 
 export async function archiveGrants() {
   return db.select({ id: archiveAccess.id, userId: archiveAccess.userId, groupId: archiveAccess.groupId, userName: users.name, username: users.username, groupName: groups.name })
-    .from(archiveAccess).leftJoin(users, eq(users.id, archiveAccess.userId)).leftJoin(groups, eq(groups.id, archiveAccess.groupId)).orderBy(asc(archiveAccess.id));
+    .from(archiveAccess).leftJoin(users, eq(users.id, archiveAccess.userId)).leftJoin(groups, eq(groups.id, archiveAccess.groupId))
+    .where(or(isNull(archiveAccess.groupId), activeRows.groups))
+    .orderBy(asc(archiveAccess.id));
 }
 
 export async function grantArchiveAccess(user: User, kind: "user" | "group", subjectId: number) {
   requireActiveAdmin(user);
   if (!validId(subjectId) || !["user", "group"].includes(kind)) throw new FiscalYearError("Ungültige Freigabe.");
-  if (kind === "user") {
-    const [target] = await db.select({ id: users.id }).from(users).where(and(eq(users.id, subjectId), eq(users.isActive, true), eq(users.isSystem, false)));
-    if (!target) throw new FiscalYearError("Bitte eine aktive Person auswählen.");
-    await db.insert(archiveAccess).values({ userId: subjectId }).onConflictDoNothing();
-  } else {
-    const [target] = await db.select({ id: groups.id }).from(groups).where(and(activeRows.groups, eq(groups.id, subjectId)));
-    if (!target) throw new FiscalYearError("Bitte eine vorhandene Gruppe auswählen.");
-    await db.insert(archiveAccess).values({ groupId: subjectId }).onConflictDoNothing();
-  }
+  await db.transaction(async (tx) => {
+    await lockLiveAdmin(tx, user);
+    if (kind === "user") {
+      const [target] = await tx.select({ id: users.id }).from(users).where(and(eq(users.id, subjectId), eq(users.isActive, true), eq(users.isSystem, false))).for("share");
+      if (!target) throw new FiscalYearError("Bitte eine aktive Person auswählen.");
+      await tx.insert(archiveAccess).values({ userId: subjectId }).onConflictDoNothing();
+    } else {
+      const [target] = await tx.select({ id: groups.id }).from(groups).where(and(activeRows.groups, eq(groups.id, subjectId))).for("share");
+      if (!target) throw new FiscalYearError("Bitte eine vorhandene Gruppe auswählen.");
+      await tx.insert(archiveAccess).values({ groupId: subjectId }).onConflictDoNothing();
+    }
+  });
 }
 
 export async function revokeArchiveAccess(user: User, grantId: number) {
   requireActiveAdmin(user);
   if (!validId(grantId)) throw new FiscalYearError("Ungültige Freigabe.");
-  await db.delete(archiveAccess).where(eq(archiveAccess.id, grantId));
+  await db.transaction(async (tx) => {
+    await lockLiveAdmin(tx, user);
+    await tx.delete(archiveAccess).where(eq(archiveAccess.id, grantId));
+  });
 }

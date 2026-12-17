@@ -208,7 +208,7 @@ export async function commentsApi(
     // Editing is author-only; deletion follows the existing author/board-manager rule.
     if (
       comment.userId !== live.user.id &&
-      (req.method !== "DELETE" || !(await canManageBoard(live.user, live.board)))
+      (req.method !== "DELETE" || !(await canManageBoard(live.user, live.board, tx)))
     )
       return apiError(403, "Keine Berechtigung für diesen Kommentar.");
     if (req.method === "DELETE") {
@@ -313,7 +313,7 @@ export async function storeApiAttachment(
       // serialisiert mit Änderungen der Kartenfelder.
       const [liveUser] = await tx.select().from(users).where(eq(users.id, userId)).for("share");
       const [liveBoard] = await tx.select().from(boards).where(trashAnd(activeRows.boards, eq(boards.id, card.boardId))).for("share");
-      if (!liveUser?.isActive || !liveBoard || !(await canEditBoard(liveUser, liveBoard))) throw new Error("Write access revoked");
+      if (!liveUser?.isActive || !liveBoard || !(await canEditBoard(liveUser, liveBoard, tx))) throw new Error("Write access revoked");
       const visible = await getVisibleFieldKeys(card.boardId, tx);
       if (!visible.has(purpose === "receipt" ? "receipts" : CARD_ATTACHMENT_FIELD[kind])) throw new AttachmentFieldHiddenError();
       if (card.lockedAt && purpose !== "receipt") throw new CardFrozenError();

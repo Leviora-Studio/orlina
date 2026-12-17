@@ -7,6 +7,7 @@ import { buildFeedbackConfirmationPdf } from "@/lib/pdf";
 import { getFeedbackByToken } from "@/lib/public-feedback-submission";
 import { allowFormRequest } from "@/lib/rate-limit";
 import { publicPdfResponse } from "@/lib/pdf-render/chromium";
+import { isValidStatusToken } from "@/lib/public-status-url";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -20,14 +21,21 @@ export async function GET(
   _request: Request,
   { params }: { params: Promise<{ token: string }> },
 ) {
+  const { token } = await params;
+  if (!isValidStatusToken(token)) {
+    return new Response("Not found", {
+      status: 404,
+      headers: { "Cache-Control": "private, no-store" },
+    });
+  }
   // PDF-Erzeugung kostet CPU (der Feedbacktext darf 10.000 Zeichen inkl.
   // Umbrüchen haben) — gleicher Zügel wie die übrigen öffentlichen Einstiege.
   if (!(await allowFormRequest("status-pdf"))) {
     return new Response("Zu viele Anfragen. Bitte später erneut versuchen.", {
       status: 429,
+      headers: { "Retry-After": "60", "Cache-Control": "private, no-store" },
     });
   }
-  const { token } = await params;
   const fb = await getFeedbackByToken(token);
   // Kein Feedback zu diesem Token (oder ein Antrags-Token) → 404.
   if (!fb) return new Response("Not found", { status: 404 });

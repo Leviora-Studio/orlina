@@ -6,7 +6,7 @@ import { dirname, join, resolve, sep } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { env } from "@/lib/env";
 import { MAX_UPLOAD_BYTES, type AttachmentKind } from "@/lib/constants";
-import { sanitizeSingleLine } from "@/lib/text";
+import { BIDI_CONTROLS, sanitizeSingleLine } from "@/lib/text";
 
 // Bausteine für den automatischen DATEINAMEN — bewusst NICHT identisch mit
 // `ATTACHMENT_KIND_LABELS` (lib/constants.ts): hier ohne Leerzeichen
@@ -199,13 +199,18 @@ export function contentDisposition(
   filename: string,
   type: "inline" | "attachment" = "attachment",
 ): string {
-  const ascii =
+  const safe =
     filename
+      .replace(BIDI_CONTROLS, "")
+      .replace(/[\u0000-\u001F\u007F]/g, "")
+      .trim() || "datei";
+  const ascii =
+    safe
       .normalize("NFKD")
       .replace(/[^\x20-\x7E]/g, "") // alles außerhalb druckbarem ASCII raus
       .replace(/["\\]/g, "_")
       .trim() || "datei";
-  return `${type}; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(filename)}`;
+  return `${type}; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(safe)}`;
 }
 
 const INLINE_SAFE_MIME = new Set(["application/pdf", "image/png", "image/jpeg"]);

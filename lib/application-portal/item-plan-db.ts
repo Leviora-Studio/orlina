@@ -27,7 +27,7 @@ export function planTitleKey(row: { budgetTitle: string; davonId?: number | null
 export async function resolveDavonLabels(davonIds: readonly (number | null | undefined)[], reader: Reader = db): Promise<Record<number, string>> {
   const unique = [...new Set(davonIds.filter((id): id is number => id != null))];
   if (!unique.length) return {};
-  const rows = await reader.select({ id: financePlanItems.id, title: financePlanItems.title }).from(financePlanItems).where(inArray(financePlanItems.id, unique));
+  const rows = await reader.select({ id: financePlanItems.id, title: financePlanItems.title }).from(financePlanItems).where(trashAnd(activeRows.financePlanItems, inArray(financePlanItems.id, unique)));
   return Object.fromEntries(rows.map((row) => [row.id, davonLabel(row.title)]));
 }
 
@@ -43,7 +43,7 @@ export async function itemPlanTitles(cardId: number, reader: Reader = db): Promi
   if (!rows.length) return new Map();
   const year = await cardPlanYear(cardId, reader);
   const accountIds = [...new Set(rows.flatMap(row => row.accountId ? [row.accountId] : []))];
-  const accountRows = accountIds.length ? await reader.select({ id: accounts.id, financeBoardId: accounts.financeBoardId }).from(accounts).where(inArray(accounts.id, accountIds)) : [];
+  const accountRows = accountIds.length ? await reader.select({ id: accounts.id, financeBoardId: accounts.financeBoardId }).from(accounts).where(trashAnd(activeRows.accounts, inArray(accounts.id, accountIds))) : [];
   const catalogs = new Map<number, BudgetTitleOption[]>();
   for (const account of accountRows) catalogs.set(account.id, await getFinanceBudgetTitles(await accountCatalogFinanceBoardId(account, year, reader), reader));
   const fallbackDavon = await resolveDavonLabels(rows.map(row => row.davonId), reader);
@@ -57,6 +57,6 @@ export async function itemPlanTitles(cardId: number, reader: Reader = db): Promi
 
 /** Titelnummern (inkl. davon-Bezug) je Position für den Bescheid-Fingerabdruck. */
 export async function itemPlanTitleCodes(cardId: number, reader: Reader = db): Promise<Map<number, string>> {
-  const [plan] = await reader.select({ allocations: cardBudgetPlans.allocations }).from(cardBudgetPlans).where(eq(cardBudgetPlans.cardId, cardId));
+  const [plan] = await reader.select({ allocations: cardBudgetPlans.allocations }).from(cardBudgetPlans).where(trashAnd(activeRows.cardBudgetPlans, eq(cardBudgetPlans.cardId, cardId)));
   return new Map((plan?.allocations ?? []).flatMap(row => row.itemId != null ? [[row.itemId, planTitleKey(row)] as const] : []));
 }

@@ -79,7 +79,7 @@ REST or bypass authorization by manufacturing HTTP headers.
 
 ## Tools and files
 
-All 22 business method/path combinations have a corresponding MCP tool, verified
+All 25 business method/path combinations have a corresponding MCP tool, verified
 by a contract test. This includes discovery, boards, catalogs, filtered/paginated
 card lists, card creation/update/deletion, comments, immutable activity and files.
 MCP lists always request pagination; use `pagination.hasMore` and increase `offset`.
@@ -136,7 +136,7 @@ Allow at least 36 MiB JSON request bodies at the reverse proxy for the maximum
 Base64 file upload; Orlina additionally bounds the body while reading. Messages
 of read-only grants, and write messages with a `Content-Length` of at most 1 MiB,
 are limited to 1 MiB. Larger write messages (file uploads) need one of two
-server-wide slots, at most one per grant; without a free slot the server answers
+server-wide slots, at most one per user; without a free slot the server answers
 `503` with `Retry-After: 30` before reading the body. Normal REST
 multipart uploads require 25 MiB plus envelope overhead. Configure suitable proxy
 timeouts for existing archive-triggered operations. Avoid logging authorization

@@ -20,7 +20,7 @@ export async function scheduleFinancialCard(tx:Tx,user:User,cardId:number,meetin
  if(!meeting.startsAt)throw new MeetingError("Bitte zuerst das Sitzungsdatum festlegen.");
  const [area]=await tx.select().from(meetingAreas).where(eq(meetingAreas.id,meeting.areaId)).for("share");
  const [board]=area?.financeBoardId==null?[]:await tx.select().from(boards).where(trashAnd(activeRows.boards, eq(boards.id,area.financeBoardId))).for("share");
- if(!board||board.inventoryBoardId!=null||!await canAccessBoard(user,board,"write"))throw new MeetingError("Zum Einplanen ist Schreibzugriff auf das verknüpfte Antragsboard erforderlich.");
+ if(!board||board.inventoryBoardId!=null||!await canAccessBoard(user,board,"write",tx))throw new MeetingError("Zum Einplanen ist Schreibzugriff auf das verknüpfte Antragsboard erforderlich.");
  const [target]=area.financeTargetStatusId==null?[]:await tx.select().from(boardStatuses).where(trashAnd(activeRows.boardStatuses, and(eq(boardStatuses.id,area.financeTargetStatusId),eq(boardStatuses.boardId,board.id)))).for("share");
  if(!target)throw new MeetingError("Bitte in den Bereichseinstellungen eine gültige Zielspalte hinterlegen.");
  const [card]=await tx.select().from(cards).where(trashAnd(activeRows.cards, and(eq(cards.id,cardId),eq(cards.boardId,board.id),isNull(cards.archivedAt)))).for("update");

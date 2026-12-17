@@ -5,14 +5,17 @@
 import { deleteConfirmationError } from "@/lib/confirmation";
 
 import { revalidatePath } from "next/cache";
+import { and, eq } from "drizzle-orm";
 import { requireUser } from "@/lib/auth";
 import { AUSWEIS_MIME, PDF_MIME } from "@/lib/constants";
 import { validateUploadContent } from "@/lib/attachments";
 import { isDbId } from "@/lib/db-id";
+import { activeRows } from "@/lib/trash-visibility";
 import { INTERNAL_INVENTORY_UPLOAD_KINDS } from "@/lib/inventory-attachment-kinds";
 import {
   canEditInventoryBoard,
   getInventoryBoardById,
+  lockLiveInventoryWriter,
 } from "@/lib/inventory";
 import { getInventoryItemById } from "@/lib/inventory-items";
 import {
@@ -25,11 +28,13 @@ import {
   getInventoryAttachmentById,
   type InventoryAttachmentKind,
 } from "@/lib/inventory-attachments";
-import type { InventoryItem, User } from "@/lib/db/schema";
+import { inventoryItems, inventoryLoans, type InventoryItem, type User } from "@/lib/db/schema";
 
 export type AttachmentState = { error?: string; ok?: boolean };
 
 const NO_ACCESS = { error: "Kein Zugriff." } as const;
+const TERMINAL_LOAN_STATUSES = new Set(["rejected", "withdrawn"]);
+class UploadRejectedError extends Error {}
 
 /** Gegenstand mit Schreibrecht oder null. Die Anmeldung wird vor jeder Abfrage
  * geprüft (`requireUser` leitet um und wird nie abgefangen); fehlende und
@@ -61,8 +66,18 @@ export async function uploadInventoryAttachmentAction(
   if (err) return { error: err };
 
   try {
-    await addInventoryAttachment(itemId, kind, file, user.id);
-  } catch {
+    await addInventoryAttachment(itemId, kind, file, user.id, null, {}, async (tx) => {
+      const [current] = await tx
+        .select({ boardId: inventoryItems.boardId })
+        .from(inventoryItems)
+        .where(and(activeRows.inventoryItems, eq(inventoryItems.id, itemId)))
+        .for("share");
+      if (!current || !(await lockLiveInventoryWriter(tx, user.id, current.boardId))) {
+        throw new UploadRejectedError(NO_ACCESS.error);
+      }
+    });
+  } catch (error) {
+    if (error instanceof UploadRejectedError) return { error: error.message };
     return { error: "Upload fehlgeschlagen. Bitte erneut versuchen." };
   }
   revalidatePath(`/intern/inventar/item/${itemId}`);
@@ -84,6 +99,9 @@ export async function uploadLoanContractAction(
   }
   const loan = await getLoanById(Number(formData.get("loanId")));
   if (!loan || !(await editableItem(user, loan.itemId))) return NO_ACCESS;
+  if (TERMINAL_LOAN_STATUSES.has(loan.status)) {
+    return { error: "Für abgelehnte oder zurückgezogene Vorgänge können keine Vertragsdateien mehr hochgeladen werden." };
+  }
 
   const file = formData.get("file");
   if (!(file instanceof File)) return { error: "Keine Datei ausgewählt." };
@@ -91,13 +109,41 @@ export async function uploadLoanContractAction(
   if (err) return { error: err };
 
   try {
-    await addInventoryAttachment(loan.itemId, kind, file, user.id, loan.id, { loanProvision: kind === "loan_contract" ? "Leihvertrag bereitgestellt" : "Leihantrag bereitgestellt" });
-  } catch {
+    await addInventoryAttachment(
+      loan.itemId,
+      kind,
+      file,
+      user.id,
+      loan.id,
+      { loanProvision: kind === "loan_contract" ? "Leihvertrag bereitgestellt" : "Leihantrag bereitgestellt" },
+      async (tx) => {
+        const [currentItem] = await tx
+          .select({ boardId: inventoryItems.boardId })
+          .from(inventoryItems)
+          .where(and(activeRows.inventoryItems, eq(inventoryItems.id, loan.itemId)))
+          .for("share");
+        if (!currentItem || !(await lockLiveInventoryWriter(tx, user.id, currentItem.boardId))) {
+          throw new UploadRejectedError(NO_ACCESS.error);
+        }
+        const [lockedLoan] = await tx
+          .select({ itemId: inventoryLoans.itemId, status: inventoryLoans.status })
+          .from(inventoryLoans)
+          .where(and(activeRows.inventoryLoans, eq(inventoryLoans.id, loan.id)))
+          .for("update");
+        if (!lockedLoan || lockedLoan.itemId !== loan.itemId) {
+          throw new UploadRejectedError(NO_ACCESS.error);
+        }
+        if (TERMINAL_LOAN_STATUSES.has(lockedLoan.status)) {
+          throw new UploadRejectedError("Für abgelehnte oder zurückgezogene Vorgänge können keine Vertragsdateien mehr hochgeladen werden.");
+        }
+        if (kind === "loan_contract") {
+          await advanceLoanToContractProvided(loan.id, tx);
+        }
+      },
+    );
+  } catch (error) {
+    if (error instanceof UploadRejectedError) return { error: error.message };
     return { error: "Upload fehlgeschlagen. Bitte erneut versuchen." };
-  }
-  // Leihvertrag bereitgestellt → Vorgang einen Schritt weiterstellen.
-  if (kind === "loan_contract") {
-    await advanceLoanToContractProvided(loan.id);
   }
   revalidatePath(`/intern/inventar/item/${loan.itemId}`);
   return { ok: true };

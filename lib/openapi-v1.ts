@@ -765,7 +765,7 @@ Der Token gilt nur im Rahmen der Rechte seines Nutzers. Die Anmeldung an dieser 
           visibleFields: {
             type: "array",
             description:
-              "Am Board aktivierte Kartenfelder (bei eingerichtetem Quittungsbereich auch `receipts`). Nicht enthaltene Felder werden weder gelesen noch geschrieben.",
+              "Am Board aktivierte Kartenfelder (bei eingerichtetem Quittungsbereich auch `receipts`). Nicht enthaltene Felder werden weder gelesen noch geschrieben. Ausnahme: `event_date` ist ein reines UI-Feld und wird über REST/MCP weder ausgegeben noch geschrieben.",
             items: { type: "string", enum: FIELD_KEYS },
           },
         },
@@ -830,7 +830,11 @@ Der Token gilt nur im Rahmen der Rechte seines Nutzers. Die Anmeldung an dieser 
           },
           creatorUserId: { type: ["integer", "null"], format: "int32" },
           deadline: { type: ["string", "null"], format: "date" },
-          meeting: { type: ["string", "null"], format: "date" },
+          meeting: {
+            type: ["string", "null"],
+            format: "date",
+            description: "Auf Antragsboards aus verknüpften Sitzungen abgeleitet und dort über REST/MCP nicht direkt schreibbar.",
+          },
           decisionRef: { type: ["string", "null"] },
           instructionDate: { type: ["string", "null"], format: "date" },
           transferDate: { type: ["string", "null"], format: "date" },
@@ -940,7 +944,11 @@ Der Token gilt nur im Rahmen der Rechte seines Nutzers. Die Anmeldung an dieser 
             description: "Muss Board-Zugriff haben.",
           },
           deadline: { type: ["string", "null"], format: "date" },
-          meeting: { type: ["string", "null"], format: "date" },
+          meeting: {
+            type: ["string", "null"],
+            format: "date",
+            description: "Auf Antragsboards (`isApplicationBoard=true`) nicht direkt schreibbar (`400`); das Sitzungsdatum wird dort ausschließlich über Sitzungsverknüpfungen gepflegt.",
+          },
           decisionRef: { type: ["string", "null"], maxLength: 200 },
           instructionDate: {
             type: ["string", "null"],

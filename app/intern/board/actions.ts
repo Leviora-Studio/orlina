@@ -107,7 +107,7 @@ export async function moveCardAction(
     const [liveBoard] = await tx.select().from(boards).where(trashAnd(activeRows.boards, eq(boards.id, board.id))).for("share");
     if (!fresh || !liveUser || !liveBoard || !(await canMoveBoardCard(liveUser, liveBoard, fresh, statusId, tx))) throw new Error("Dieser Statuswechsel ist nicht mehr erlaubt. Bitte neu laden.");
     if (fresh.archivedAt != null) throw new Error("Diese Karte ist archiviert. Bitte zuerst aus dem Archiv wiederherstellen.");
-    fullWrite = await canEditBoard(liveUser, liveBoard);
+    fullWrite = await canEditBoard(liveUser, liveBoard, tx);
     if (!fullWrite && fresh.statusId !== card.statusId) throw new Error("Die Karte wurde zwischenzeitlich verschoben. Bitte neu laden.");
     previousStatusId = fresh.statusId;
     statusChanged = fresh.statusId !== statusId;

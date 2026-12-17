@@ -27,17 +27,20 @@ import { INVENTORY_FIELD_KEYS } from "@/lib/inventory-fields";
 // Die höchste Freigabe gewinnt. Verwalten (Struktur/Freigaben/löschen) = admin ODER
 // Eigentümer.
 
+type Reader = Pick<typeof db, "select">;
+
 /** Lesen oder explizit angeforderter Schreibzugriff auf ein Inventar-Board. */
 export async function canAccessInventoryBoard(
   user: User,
   board: InventoryBoard,
   access: "read" | "write" = "read",
+  reader: Reader = db,
 ): Promise<boolean> {
   if (!user.isActive || board.deletedAt) return false;
   if (user.role === "admin") return true;
-  if (await isResourceOwner("inventory",board,user.id)) return true;
-  const groupIds = await getUserGroupIds(user.id);
-  const rows = await db
+  if (await isResourceOwner("inventory",board,user.id,reader)) return true;
+  const groupIds = await getUserGroupIds(user.id, reader);
+  const rows = await reader
     .select({ id: inventoryBoardAccess.id })
     .from(inventoryBoardAccess)
     .where(
@@ -60,18 +63,19 @@ export async function canAccessInventoryBoard(
 export async function canManageInventoryBoard(
   user: User,
   board: InventoryBoard,
+  reader: Reader = db,
 ): Promise<boolean> {
   if (!user.isActive || board.deletedAt) return false;
-  return user.role === "admin" || await isResourceOwner("inventory",board,user.id);
+  return user.role === "admin" || await isResourceOwner("inventory",board,user.id,reader);
 }
 
 /** Only email rules, sharing, fields and numbering; never full management. */
-export async function canConfigureInventorySettings(user: User, board: InventoryBoard): Promise<boolean> {
+export async function canConfigureInventorySettings(user: User, board: InventoryBoard, reader: Reader = db): Promise<boolean> {
   if (!user.isActive || board.deletedAt) return false;
-  if (await canManageInventoryBoard(user, board)) return true;
-  const [delegation] = await db.select({ userId: inventoryBoardManagers.userId }).from(inventoryBoardManagers)
+  if (await canManageInventoryBoard(user, board, reader)) return true;
+  const [delegation] = await reader.select({ userId: inventoryBoardManagers.userId }).from(inventoryBoardManagers)
     .where(and(eq(inventoryBoardManagers.boardId, board.id), eq(inventoryBoardManagers.userId, user.id))).limit(1);
-  return !!delegation && await canEditInventoryBoard(user, board);
+  return !!delegation && await canEditInventoryBoard(user, board, reader);
 }
 
 export async function requireInventorySettingsAccess(boardId: number): Promise<{ user: User; board: InventoryBoard }> {
@@ -176,8 +180,8 @@ export async function createInventoryBoard(
 }
 
 /** Effective write access: owner/admin or any matching write grant. */
-export async function canEditInventoryBoard(user: User, board: InventoryBoard): Promise<boolean> {
-  return canAccessInventoryBoard(user, board, "write");
+export async function canEditInventoryBoard(user: User, board: InventoryBoard, reader: Reader = db): Promise<boolean> {
+  return canAccessInventoryBoard(user, board, "write", reader);
 }
 
 /**
@@ -192,6 +196,6 @@ export async function lockLiveInventoryWriter(
 ): Promise<{ user: User; board: InventoryBoard } | null> {
   const [user] = await tx.select().from(users).where(eq(users.id, userId)).for("share");
   const [board] = await tx.select().from(inventoryBoards).where(trashAnd(activeRows.inventoryBoards, eq(inventoryBoards.id, boardId))).for("share");
-  if (!user?.isActive || !board || !(await canEditInventoryBoard(user, board))) return null;
+  if (!user?.isActive || !board || !(await canEditInventoryBoard(user, board, tx))) return null;
   return { user, board };
 }

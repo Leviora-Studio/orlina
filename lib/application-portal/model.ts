@@ -5,11 +5,13 @@
 // dieselben Prüfungen laufen im Browser als Hinweis und auf dem Server verbindlich.
 import { validDate, validIban } from "@/lib/cashbook/validation";
 import { emailAddressSchema } from "@/lib/email-validation";
-import { formatCents } from "@/lib/money";
+import { formatCents, MAX_AMOUNT_CENTS } from "@/lib/money";
 import { sanitizeMultiLine, sanitizeSingleLine } from "@/lib/text";
 
 export const MAX_ITEMS = 50;
 export const MAX_ITEM_CENTS = 100_000_000; // 1 Mio. € je Position
+/** Obergrenze der Gesamtsumme (bleibt unter int4-Maximum von cards.requested_amount). */
+export const MAX_TOTAL_CENTS = MAX_AMOUNT_CENTS;
 export const MAX_TEXT = 200;
 export const MAX_DESCRIPTION = 20_000;
 export const MAX_REASON = 2_000;
@@ -178,6 +180,7 @@ export function stepIssues(data: DraftData, context: DraftContext): Record<StepK
   if (!event.description.trim()) issues.event.push("Bitte beschreibe dein Vorhaben.");
   if (!data.items.length) issues.costs.push("Bitte gib mindestens einen Antragsgegenstand an.");
   if (data.items.length > MAX_ITEMS) issues.costs.push(`Höchstens ${MAX_ITEMS} Positionen sind möglich.`);
+  if (totals(data).total > MAX_TOTAL_CENTS) issues.costs.push(`Die Gesamtsumme darf höchstens ${formatCents(MAX_TOTAL_CENTS)} betragen.`);
   data.items.forEach((item, index) => {
     const name = item.label.trim() || `Position ${index + 1}`;
     if (!item.label.trim()) issues.costs.push(`Position ${index + 1}: Bitte gib einen Antragsgegenstand an.`);

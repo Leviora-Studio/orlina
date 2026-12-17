@@ -6,7 +6,7 @@ import { and, desc, eq } from "drizzle-orm";
 import { PDFDocument } from "pdf-lib";
 import { db } from "@/lib/db";
 import { meetings, meetingAreas, meetingResultProtocols, users, type User } from "@/lib/db/schema";
-import { saveNamedBuffer, deleteStoredFile, absPath } from "@/lib/attachments";
+import { saveNamedBuffer, deleteStoredFile, absPath, canonicalUploadName } from "@/lib/attachments";
 import { MAX_UPLOAD_BYTES } from "@/lib/constants";
 import { activeRows } from "@/lib/trash-visibility";
 import { requireMeeting } from "./access";
@@ -19,12 +19,12 @@ export async function uploadResultProtocol(user:User,meetingId:number,revision:n
   if(!file.size||file.size>MAX_UPLOAD_BYTES)throw new Error("Bitte ein PDF mit höchstens 25 MB auswählen.");
   const bytes=Buffer.from(await file.arrayBuffer());
   try{const pdf=await PDFDocument.load(bytes);if(pdf.isEncrypted||!pdf.getPageCount())throw new Error();}catch{throw new Error("Bitte ein lesbares, unverschlüsseltes PDF hochladen.");}
-  const stored=await saveNamedBuffer(`meetings/${meetingId}/result-protocols`,file.name.replace(/[\r\n\/\\]/g,"_").slice(0,200),bytes,"application/pdf");
+  const stored=await saveNamedBuffer(`meetings/${meetingId}/result-protocols`,canonicalUploadName(file.name,"application/pdf"),bytes,"application/pdf");
   try{await db.transaction(async tx=>{
     await tx.select().from(meetingAreas).where(eq(meetingAreas.id,meeting.areaId)).for("share");
     const [live]=await tx.select().from(meetings).where(and(activeRows.meetings,eq(meetings.id,meetingId))).for("update");
     const [actor]=await tx.select().from(users).where(eq(users.id,user.id)).for("share");
-    if(!actor?.isActive)throw new Error("Kein aktiver Schreibzugriff.");await requireMeeting(actor,meetingId,"write");
+    if(!actor?.isActive||actor.isSystem)throw new Error("Kein aktiver Schreibzugriff.");await requireMeeting(actor,meetingId,"write",tx);
     if(!live||live.revision!==revision)throw new Error("Die Sitzung wurde geändert. Bitte neu laden.");
     await tx.insert(meetingResultProtocols).values({meetingId,filename:stored.filename,path:stored.relPath,sha256:createHash("sha256").update(bytes).digest("hex"),uploadedBy:user.id});
     await tx.update(meetings).set({revision:revision+1}).where(eq(meetings.id,meetingId));

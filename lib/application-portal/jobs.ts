@@ -85,7 +85,10 @@ export async function processApplicationPdf(versionId: number): Promise<boolean>
     return true;
   } catch (error) {
     if (savedPath) await deleteStoredFile(savedPath);
-    const message = error instanceof Error ? error.message.slice(0, 300) : "Unbekannter Fehler";
+    const code = (error as { cause?: { code?: unknown } } | null)?.cause?.code;
+    const message = error instanceof Error
+      ? `PDF-Erzeugung fehlgeschlagen (${error.name}${typeof code === "string" && /^[A-Za-z0-9_]+$/.test(code) ? `/${code}` : ""})`
+      : "PDF-Erzeugung fehlgeschlagen";
     await db.update(applicationPdfJobs).set({ attempts: sql`${applicationPdfJobs.attempts} + 1`, lastAttemptAt: new Date(), lastError: message }).where(eq(applicationPdfJobs.versionId, versionId)).catch(() => undefined);
     console.error("[application-portal] PDF-Erzeugung fehlgeschlagen", error instanceof Error ? error.name : "Error");
     return false;
