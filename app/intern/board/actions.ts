@@ -78,9 +78,9 @@ export async function moveCardAction(
   if (!Array.isArray(orderedIds) || orderedIds.length > MAX_ORDERED_IDS) throw new Error("Ungültige Reihenfolge.");
   const requested = [...new Set(orderedIds.filter(isDbId))];
   const [card] = await db.select().from(cards).where(trashAnd(activeRows.cards, eq(cards.id, cardId))).limit(1);
-  if (!card) return;
-  const board = await getBoardById(card.boardId);
-  if (!board || !(await canMoveBoardCard(user, board, card, statusId))) throw new Error("Dieser Statuswechsel ist nicht erlaubt.");
+  const board = card ? await getBoardById(card.boardId) : null;
+  // Fehlende, gelöschte und nicht verschiebbare Karten antworten identisch (kein Karten-ID-Existenzorakel).
+  if (!card || !board || !(await canMoveBoardCard(user, board, card, statusId))) throw new Error("Dieser Statuswechsel ist nicht erlaubt.");
   // Archivierte Karten erscheinen in keiner Spalte; Wiederherstellen läuft über das Archiv
   // bzw. den Status in der Kartenansicht (sonst entstünde eine unsichtbare Karte).
   if (card.archivedAt != null) throw new Error("Diese Karte ist archiviert. Bitte zuerst aus dem Archiv wiederherstellen.");

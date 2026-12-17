@@ -3,6 +3,8 @@
 
 import { conditionLabel } from "@/lib/inventory-condition";
 
+export type DisplayAvailability = "available" | "lent" | "not_lendable" | "unavailable";
+
 /**
  * Verfügbarkeitstext für Exporte, wie die Ansicht: „entliehen" erst, wenn keine Einheit
  * mehr frei ist. Zustand und Entleihbarkeit nur bei sichtbarem Feld, sonst neutral.
@@ -11,6 +13,50 @@ export function inventoryAvailabilityText(it: { condition: string; availability:
   if (it.condition !== "active") return visible.has("condition") ? conditionLabel(it.condition) : "nicht verfügbar";
   if (it.availability === "not_lendable") return visible.has("lendable") ? "nicht entleihbar" : "nicht verfügbar";
   return it.availability === "lent" ? "entliehen" : "verfügbar";
+}
+
+/**
+ * Client-Projektion der Verfügbarkeit für Liste und Detailansicht:
+ * - ohne sichtbares Feld „availability“ → null (keine Werte serialisieren)
+ * - bei ausgeblendetem „condition“ bzw. „lendable“ → neutrales „unavailable“ („nicht verfügbar“)
+ *   statt Rückschluss auf Zustand oder Entleihbarkeit.
+ */
+export function projectDisplayAvailability(
+  it: { condition: string; availability: "available" | "lent" | "not_lendable" },
+  visible: ReadonlySet<string>,
+): DisplayAvailability | null {
+  if (!visible.has("availability")) return null;
+  if (it.condition !== "active") return visible.has("condition") ? null : "unavailable";
+  if (it.availability === "not_lendable") return visible.has("lendable") ? "not_lendable" : "unavailable";
+  return it.availability;
+}
+
+/** Maskiert ausgeblendete Inventarfelder inkl. Zustand, Entleihbarkeit und Verfügbarkeit für Client-Props. */
+export function maskInventoryItemDetail<
+  T extends {
+    condition: string;
+    lendable: boolean;
+    availability: "available" | "lent" | "not_lendable";
+    availableQuantity: number;
+  },
+>(
+  item: T,
+  visible: ReadonlySet<string>,
+  canEdit: boolean,
+): Omit<T, "condition" | "lendable" | "availability" | "availableQuantity"> & {
+  condition: T["condition"] | null;
+  lendable: boolean | null;
+  availability: DisplayAvailability | null;
+  availableQuantity: number | null;
+} {
+  const masked = maskHiddenInventoryFields(item, visible);
+  return {
+    ...masked,
+    condition: visible.has("condition") ? masked.condition : null,
+    lendable: visible.has("lendable") ? masked.lendable : null,
+    availability: projectDisplayAvailability(item, visible),
+    availableQuantity: visible.has("availability") || canEdit ? masked.availableQuantity : null,
+  };
 }
 
 /** Mask optional item metadata before sending client props or search data.

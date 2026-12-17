@@ -13,7 +13,7 @@ import { eq, max } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "@/lib/db";
 import { accounts, financeBoards } from "@/lib/db/schema";
-import { isForeignKeyViolation } from "@/lib/db-errors";
+import { isForeignKeyViolation, isUniqueViolation } from "@/lib/db-errors";
 import { requireAdmin } from "@/lib/auth";
 import { isLiveAdmin } from "@/lib/authz";
 import { isAccountYearArchived } from "@/lib/archive-access";
@@ -37,7 +37,7 @@ export async function createAccountAction(
   _prev: State,
   formData: FormData,
 ): Promise<State> {
-  await requireAdmin();
+  const user = await requireAdmin();
   const parsed = nameSchema.safeParse({ name: formData.get("name") });
   if (!parsed.success) {
     return { error: parsed.error.issues[0]?.message ?? "Ungültig." };
@@ -45,19 +45,40 @@ export async function createAccountAction(
   const iban = parseIban(formData.get("iban"));
   if ("error" in iban) return iban;
 
-  const exists = await db
-    .select({ id: accounts.id })
-    .from(accounts)
-    .where(eq(accounts.name, parsed.data.name))
-    .limit(1);
-  if (exists.length) return { error: "Dieses Konto gibt es bereits." };
-
   const source = await parseFinanceBoard(formData.get("financeBoardId"));
   if ("error" in source) return source;
-  const [row] = await db.select({ m: max(accounts.position) }).from(accounts).where(activeRows.accounts);
-  await db
-    .insert(accounts)
-    .values({ name: parsed.data.name, iban: iban.iban, financeBoardId: source.id, position: (row?.m ?? -1) + 1 });
+  try {
+    const res = await db.transaction(async (tx): Promise<State> => {
+      if (!(await isLiveAdmin(tx, user.id))) return { error: "Fehlende Berechtigung." };
+      const exists = await tx
+        .select({ id: accounts.id })
+        .from(accounts)
+        .where(eq(accounts.name, parsed.data.name))
+        .limit(1);
+      if (exists.length) return { error: "Dieses Konto gibt es bereits." };
+      if (source.id != null) {
+        const [fb] = await tx
+          .select({ id: financeBoards.id, accountId: financeBoards.accountId, year: financeBoards.year })
+          .from(financeBoards)
+          .where(trashAnd(activeRows.financeBoards, eq(financeBoards.id, source.id)))
+          .for("share");
+        if (!fb) return { error: "Bitte ein vorhandenes Finanzboard auswählen." };
+        if (await isAccountYearArchived(fb.accountId, fb.year, tx)) {
+          return { error: "Finanzboards archivierter Haushaltsjahre können nicht zugeordnet werden." };
+        }
+      }
+      const [row] = await tx.select({ m: max(accounts.position) }).from(accounts).where(activeRows.accounts);
+      await tx
+        .insert(accounts)
+        .values({ name: parsed.data.name, iban: iban.iban, financeBoardId: source.id, position: (row?.m ?? -1) + 1 });
+      return { success: `Konto „${parsed.data.name}" angelegt.` };
+    });
+    if (res.error) return res;
+  } catch (error) {
+    if (isUniqueViolation(error)) return { error: "Dieses Konto gibt es bereits." };
+    if (isForeignKeyViolation(error)) return { error: "Das Finanzboard wurde zwischenzeitlich gelöscht. Bitte erneut auswählen." };
+    throw error;
+  }
   revalidatePath("/admin/accounts");
   revalidatePath("/intern/kassenbuch", "layout");
   return { success: `Konto „${parsed.data.name}" angelegt.` };

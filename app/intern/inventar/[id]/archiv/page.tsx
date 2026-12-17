@@ -71,11 +71,15 @@ export default async function InventoryArchivePage({
                   </td>
                   <td className={T.tdId}>{visible.has("number") && it.number ? it.number : <span className={T.empty}>—</span>}</td>
                   <td className={`${T.td} whitespace-nowrap`}>
-                    <span
-                      className={`inline-flex h-6 items-center whitespace-nowrap rounded-md px-2 text-xs font-medium ${conditionClass(it.condition)}`}
-                    >
-                      {conditionLabel(it.condition)}
-                    </span>
+                    {visible.has("condition") ? (
+                      <span
+                        className={`inline-flex h-6 items-center whitespace-nowrap rounded-md px-2 text-xs font-medium ${conditionClass(it.condition)}`}
+                      >
+                        {conditionLabel(it.condition)}
+                      </span>
+                    ) : (
+                      <span className={T.empty}>—</span>
+                    )}
                   </td>
                   <td className={`${T.tdMuted} min-w-[12rem]`}>
                     {visible.has("condition") && it.conditionNote ? it.conditionNote : <span className={T.empty}>—</span>}

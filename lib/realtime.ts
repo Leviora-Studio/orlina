@@ -28,6 +28,7 @@ export async function ensureCardChangeTrigger(): Promise<void> {
       v_board int;
       v_card int;
       v_public boolean := false;
+      v_is_feedback boolean := false;
       v_locked boolean := false;
       v_has_lock_col boolean := false;
       v_att_field text;
@@ -37,39 +38,52 @@ export async function ensureCardChangeTrigger(): Promise<void> {
       IF TG_TABLE_NAME = 'cards' THEN
         v_board := rec.board_id;
         v_card := rec.id;
+        v_is_feedback := EXISTS (SELECT 1 FROM feedback_submissions fs WHERE fs.card_id = v_card);
         IF TG_OP = 'UPDATE' THEN
-          v_public :=
-            OLD.deleted_at IS DISTINCT FROM NEW.deleted_at
-            OR OLD.public_status_id IS DISTINCT FROM NEW.public_status_id
-            OR OLD.locked_at IS DISTINCT FROM NEW.locked_at
-            OR OLD.title IS DISTINCT FROM NEW.title
-            OR OLD.resubmitted_at IS DISTINCT FROM NEW.resubmitted_at
-            OR OLD.withdrawn_at IS DISTINCT FROM NEW.withdrawn_at
-            OR OLD.withdrawal_reason IS DISTINCT FROM NEW.withdrawal_reason
-            OR OLD.amended_at IS DISTINCT FROM NEW.amended_at
-            OR OLD.archived_at IS DISTINCT FROM NEW.archived_at;
-          IF NOT v_public AND OLD.applicant IS DISTINCT FROM NEW.applicant THEN
-            v_public := EXISTS (SELECT 1 FROM board_card_fields f WHERE f.board_id = NEW.board_id AND f.field_key = 'applicant' AND f.visible);
-          END IF;
-          IF NOT v_public AND OLD.number IS DISTINCT FROM NEW.number THEN
-            v_public := EXISTS (SELECT 1 FROM board_card_fields f WHERE f.board_id = NEW.board_id AND f.field_key = 'number' AND f.visible);
-          END IF;
-          IF NOT v_public AND OLD.applicant_note IS DISTINCT FROM NEW.applicant_note THEN
-            v_public := EXISTS (SELECT 1 FROM board_card_fields f WHERE f.board_id = NEW.board_id AND f.field_key = 'applicant_note' AND f.visible);
-          END IF;
-          IF NOT v_public AND OLD.application_decision IS DISTINCT FROM NEW.application_decision THEN
-            v_public := (OLD.locked_at IS NOT NULL OR NEW.locked_at IS NOT NULL);
-          END IF;
-          IF NOT v_public AND OLD.approved_amount IS DISTINCT FROM NEW.approved_amount THEN
-            IF EXISTS (SELECT 1 FROM board_card_fields f WHERE f.board_id = NEW.board_id AND f.field_key = 'approved_amount' AND f.visible) THEN
-              IF OLD.locked_at IS NOT NULL OR NEW.locked_at IS NOT NULL THEN
-                v_public := true;
-              ELSE
-                SELECT EXISTS (
-                  SELECT 1 FROM board_statuses s JOIN boards b ON b.id = s.board_id
-                  WHERE s.board_id = NEW.board_id AND b.is_application_board AND s.is_lock_column
-                ) INTO v_has_lock_col;
-                v_public := NOT v_has_lock_col;
+          IF v_is_feedback THEN
+            v_public :=
+              OLD.deleted_at IS DISTINCT FROM NEW.deleted_at
+              OR OLD.public_status_id IS DISTINCT FROM NEW.public_status_id;
+            IF NOT v_public AND OLD.number IS DISTINCT FROM NEW.number THEN
+              v_public := EXISTS (SELECT 1 FROM board_card_fields f WHERE f.board_id = NEW.board_id AND f.field_key = 'number' AND f.visible);
+            END IF;
+            IF NOT v_public AND OLD.applicant_note IS DISTINCT FROM NEW.applicant_note THEN
+              v_public := EXISTS (SELECT 1 FROM board_card_fields f WHERE f.board_id = NEW.board_id AND f.field_key = 'applicant_note' AND f.visible);
+            END IF;
+          ELSE
+            v_public :=
+              OLD.deleted_at IS DISTINCT FROM NEW.deleted_at
+              OR OLD.public_status_id IS DISTINCT FROM NEW.public_status_id
+              OR OLD.locked_at IS DISTINCT FROM NEW.locked_at
+              OR OLD.title IS DISTINCT FROM NEW.title
+              OR OLD.resubmitted_at IS DISTINCT FROM NEW.resubmitted_at
+              OR OLD.withdrawn_at IS DISTINCT FROM NEW.withdrawn_at
+              OR OLD.withdrawal_reason IS DISTINCT FROM NEW.withdrawal_reason
+              OR OLD.amended_at IS DISTINCT FROM NEW.amended_at
+              OR OLD.archived_at IS DISTINCT FROM NEW.archived_at;
+            IF NOT v_public AND OLD.applicant IS DISTINCT FROM NEW.applicant THEN
+              v_public := EXISTS (SELECT 1 FROM board_card_fields f WHERE f.board_id = NEW.board_id AND f.field_key = 'applicant' AND f.visible);
+            END IF;
+            IF NOT v_public AND OLD.number IS DISTINCT FROM NEW.number THEN
+              v_public := EXISTS (SELECT 1 FROM board_card_fields f WHERE f.board_id = NEW.board_id AND f.field_key = 'number' AND f.visible);
+            END IF;
+            IF NOT v_public AND OLD.applicant_note IS DISTINCT FROM NEW.applicant_note THEN
+              v_public := EXISTS (SELECT 1 FROM board_card_fields f WHERE f.board_id = NEW.board_id AND f.field_key = 'applicant_note' AND f.visible);
+            END IF;
+            IF NOT v_public AND OLD.application_decision IS DISTINCT FROM NEW.application_decision THEN
+              v_public := (OLD.locked_at IS NOT NULL OR NEW.locked_at IS NOT NULL);
+            END IF;
+            IF NOT v_public AND OLD.approved_amount IS DISTINCT FROM NEW.approved_amount THEN
+              IF EXISTS (SELECT 1 FROM board_card_fields f WHERE f.board_id = NEW.board_id AND f.field_key = 'approved_amount' AND f.visible) THEN
+                IF OLD.locked_at IS NOT NULL OR NEW.locked_at IS NOT NULL THEN
+                  v_public := true;
+                ELSE
+                  SELECT EXISTS (
+                    SELECT 1 FROM board_statuses s JOIN boards b ON b.id = s.board_id
+                    WHERE s.board_id = NEW.board_id AND b.is_application_board AND s.is_lock_column
+                  ) INTO v_has_lock_col;
+                  v_public := NOT v_has_lock_col;
+                END IF;
               END IF;
             END IF;
           END IF;
@@ -83,13 +97,15 @@ export async function ensureCardChangeTrigger(): Promise<void> {
           FROM cards c JOIN boards b ON b.id = c.board_id
           WHERE c.id = rec.card_id;
         IF v_board IS NULL THEN RETURN rec; END IF;
-        IF TG_OP <> 'UPDATE'
+        v_is_feedback := EXISTS (SELECT 1 FROM feedback_submissions fs WHERE fs.card_id = v_card);
+        IF NOT v_is_feedback AND (
+          TG_OP <> 'UPDATE'
           OR OLD.filename IS DISTINCT FROM NEW.filename
           OR OLD.kind IS DISTINCT FROM NEW.kind
           OR OLD.upload_purpose IS DISTINCT FROM NEW.upload_purpose
           OR OLD.path IS DISTINCT FROM NEW.path
           OR OLD.size IS DISTINCT FROM NEW.size
-        THEN
+        ) THEN
           IF rec.kind <> 'student_card' AND rec.upload_purpose IS DISTINCT FROM 'instruction' THEN
             IF rec.kind IN ('finance_request', 'annex_a', 'annex_b', 'previous_version') THEN
               v_att_field := CASE WHEN rec.kind = 'previous_version' THEN 'finance_request' ELSE rec.kind END;

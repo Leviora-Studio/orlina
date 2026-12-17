@@ -85,12 +85,13 @@ const previewCache = new Map<string, { pdf: Uint8Array; expires: number }>();
 
 async function renderPreview(state: DraftState, settings: Awaited<ReturnType<typeof getApplicationSettings>>): Promise<Uint8Array> {
   const data = state.data, hasReceipts = data.items.some((item) => !item.invoice);
+  const hideStudentCard = state.draft.mode === "amendment" && state.draft.sourceCardId != null && state.location != null && !(await getVisibleFieldKeys(state.location.boardId)).has("student_card");
   return renderApplicationPdf({
     preview: true, number: null, version: 1, submittedAt: null, locationName: state.location?.name ?? "",
     applicant: data.applicant, event: { ...data.event, participants: data.event.participants ?? 0 },
     items: pdfItems(data, state.location?.thresholdCents ?? 3000), payee: hasReceipts ? data.payee : null,
     declaration: declarationParagraphs(settings.declarationText, hasReceipts), declarationVersion: settings.declarationVersion,
-    studentCard: state.draft.studentCardName && state.draft.studentCardSha256 ? { name: state.draft.studentCardName, sha256: state.draft.studentCardSha256 } : null,
+    studentCard: !hideStudentCard && state.draft.studentCardName && state.draft.studentCardSha256 ? { name: state.draft.studentCardName, sha256: state.draft.studentCardSha256 } : null,
     sealFingerprint: null, verifyUrl: `${publicBaseUrl()}/antragssiegel`, supersedes: null,
     branding: await getReceiptBranding(state.location ? { kind: "location", id: state.location.id } : undefined),
   });
@@ -263,7 +264,7 @@ async function submitNew(draft: ApplicationDraft, data: DraftData, location: Por
 async function submitAmendment(draft: ApplicationDraft, data: DraftData, location: PortalLocation, settings: { declarationText: string; declarationVersion: number }, hash: string) {
   if (draft.sourceCardId == null) throw new SubmissionError("Der Antrag ist nicht verfügbar.");
   const cardId = draft.sourceCardId;
-  const [existingCard] = await db.select().from(attachments).where(and(eq(attachments.cardId, cardId), eq(attachments.kind, "student_card")));
+  const [existingCard] = await db.select().from(attachments).where(and(activeRows.attachments, eq(attachments.cardId, cardId), eq(attachments.kind, "student_card")));
   const existingSha = existingCard ? await readFile(absPath(existingCard.path)).then((bytes) => createHash("sha256").update(bytes).digest("hex")).catch(() => null) : null;
   const replaceStudentCard = !!draft.studentCardSha256 && draft.studentCardSha256 !== existingSha;
   // Prüfsumme des abzulösenden Antrags-PDF außerhalb der Sperren (Protokoll, sonst Platte).
@@ -288,7 +289,7 @@ async function submitAmendment(draft: ApplicationDraft, data: DraftData, locatio
       if (!liveLocation || liveLocation.boardId !== card.boardId) throw new SubmissionError("Der gewählte Standort nimmt gerade keine Änderungen für dieses Gremium an. Bitte prüfe die Auswahl.");
       // Ausweis unter der Kartensperre erneut lesen: Ein interner Ersatz zwischen Vorprüfung und
       // Sperre führte sonst zu einem zweiten Ausweis-Slot bzw. einer veralteten Entscheidung.
-      const lockedCards = await tx.select({ id: attachments.id }).from(attachments).where(and(eq(attachments.cardId, cardId), eq(attachments.kind, "student_card")));
+      const lockedCards = await tx.select({ id: attachments.id }).from(attachments).where(and(activeRows.attachments, eq(attachments.cardId, cardId), eq(attachments.kind, "student_card")));
       if (lockedCards.length !== (existingCard ? 1 : 0) || (existingCard && lockedCards[0].id !== existingCard.id))
         throw new SubmissionError("Der Antrag wurde gerade geändert. Bitte die Änderung erneut einreichen.");
       const current = await currentVersion(cardId, tx);

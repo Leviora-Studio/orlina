@@ -4,23 +4,25 @@
 import { and, eq, isNull } from "drizzle-orm";
 import { db } from "@/lib/db";
 import { mcpTokens, mcpGrants } from "@/lib/db/schema";
-import { tokenHash } from "@/lib/mcp-oauth";
+import { OAUTH_CLIENT_ID_RE, tokenHash } from "@/lib/mcp-oauth";
 import { oauthError, oauthForm, oauthJson, oauthRate } from "@/lib/mcp-http";
 export const runtime = "nodejs";
 export async function POST(req: Request) {
   if (!oauthRate(req, "revoke"))
     return oauthError("temporarily_unavailable", "Zu viele Anfragen.", 429);
   const p = await oauthForm(req);
-  if (!p?.get("token") || !p.get("client_id"))
-    return oauthError("invalid_request", "Token und client_id erforderlich.");
+  const token = p?.get("token");
+  const clientId = p?.get("client_id");
+  if (!token || !clientId || !OAUTH_CLIENT_ID_RE.test(clientId))
+    return oauthError("invalid_request", "Token und gültige client_id erforderlich.");
   const [row] = await db
     .select({ id: mcpGrants.id })
     .from(mcpTokens)
     .innerJoin(mcpGrants, eq(mcpGrants.id, mcpTokens.grantId))
     .where(
       and(
-        eq(mcpTokens.hash, tokenHash(p.get("token")!)),
-        eq(mcpGrants.clientId, p.get("client_id")!),
+        eq(mcpTokens.hash, tokenHash(token)),
+        eq(mcpGrants.clientId, clientId),
       ),
     );
   if (row)

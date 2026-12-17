@@ -13,6 +13,9 @@ import { db } from "@/lib/db";
 import { cashbooks, cashbookEntries } from "@/lib/db/schema";
 import { deleteStoredFile, validateUploadContent, receiptFileName } from "@/lib/attachments";
 import { PDF_MIME } from "@/lib/constants";
+import { createSlotLimiter } from "@/lib/concurrency";
+import { rateLimit } from "@/lib/rate-limit";
+import { allowReport, REPORT_RATE_LIMIT_MESSAGE } from "@/lib/reports/limits";
 import { reportErrorMessage } from "@/lib/reports/errors";
 import type { CashbookConfig, CashbookRole } from "@/lib/cashbook-types";
 import { liveCashbookActor, lockEntryInBook, requireCashbook, requireCashbookEntry } from "@/lib/cashbook/access";
@@ -52,12 +55,23 @@ export async function transitionCashbookAction(id: number, revision: number, act
 }) { const user = await requireUser(); if (!["submit", "return", "authorize", "office", "bookingDate", "resolveFlag"].includes(action))
     return { error: "Ungültige Aktion." }; return run(() => transitionCashbook(user, id, revision, action, options)); }
 export async function correctCashbookAction(id: number, revision: number, data: unknown, reason: string, confirmation: string) { const user = await requireUser(); return run(() => correctCashbookEntry(user, id, revision, data, reason, confirmation)); }
-export async function generateCashbookAction(id: number, revision: number) { const user = await requireUser(); return run(async () => { await generateCashbookPdf(user, id, revision); }); }
+const CASHBOOK_PDF_SAVE_LIMIT_MESSAGE = "Zu viele Bearbeitungen in kurzer Zeit. Bitte einen Moment warten.";
+const CASHBOOK_RENDER_BUSY_MESSAGE = "Gerade werden zu viele Anweisungen erzeugt. Bitte kurz warten und erneut versuchen.";
+const cashbookRenderSlots = createSlotLimiter({ global: 2, perKey: 1 });
+async function withCashbookRenderLimit<T>(userId: number, work: () => Promise<T>): Promise<T> {
+  if (!allowReport(userId)) throw new Error(REPORT_RATE_LIMIT_MESSAGE);
+  const release = cashbookRenderSlots.tryAcquire(`user:${userId}`);
+  if (!release) throw new Error(CASHBOOK_RENDER_BUSY_MESSAGE);
+  try { return await work(); } finally { release(); }
+}
+export async function generateCashbookAction(id: number, revision: number) { const user = await requireUser(); return run(() => withCashbookRenderLimit(user.id, async () => { await generateCashbookPdf(user, id, revision); })); }
 export async function prepareSecondCashbookSignatureAction(id: number, revision: number, details: unknown) {
   const user = await requireUser();
+  if (!rateLimit(`pdf-save:${user.id}`, 30, 60_000)) return { error: CASHBOOK_PDF_SAVE_LIMIT_MESSAGE };
   return run(async () => { await prepareSecondCashbookSignature(user, id, revision, details); });
 }
-export async function signCashbookAction(id: number, revision: number, input: SavePdfInput): Promise<SavePdfResult> { const user = await requireUser(); if (!input.signature || input.edits?.fields?.length || input.edits?.texts?.length)
+export async function signCashbookAction(id: number, revision: number, input: SavePdfInput): Promise<SavePdfResult> { const user = await requireUser(); if (!rateLimit(`pdf-save:${user.id}`, 30, 60_000))
+    return { ok: false, error: CASHBOOK_PDF_SAVE_LIMIT_MESSAGE }; if (!input.signature || input.edits?.fields?.length || input.edits?.texts?.length)
     return { ok: false, error: "Dieses Formular darf ausschließlich unterschrieben werden." }; try {
     await signCashbookPdf(user, id, revision, input.signature.placement);
     refresh();
@@ -102,7 +116,11 @@ export async function prepareCashbookSignatureAction(id: number, revision: numbe
   const user = await requireUser();
   try {
     const { entry } = await requireCashbookEntry(user, id);
-    return entry.state === "draft" ? await generateCashbookPdf(user, id, revision, details) : await prepareSecondCashbookSignature(user, id, revision, details);
+    if (entry.state === "draft") {
+      return await withCashbookRenderLimit(user.id, () => generateCashbookPdf(user, id, revision, details));
+    }
+    if (!rateLimit(`pdf-save:${user.id}`, 30, 60_000)) return { error: CASHBOOK_PDF_SAVE_LIMIT_MESSAGE };
+    return await prepareSecondCashbookSignature(user, id, revision, details);
   } catch (error) { return { error: userMessage(error, "Unterschrift konnte nicht vorbereitet werden.") }; }
 }
 

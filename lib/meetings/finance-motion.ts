@@ -24,6 +24,30 @@ export const financeMotionFields = [
 export function renderFinanceMotion(template:string,values:Record<string,string>){
  return template.replace(/\{\{\s*([a-z_]+)\s*\}\}/g,(_match,key:string)=>Object.hasOwn(values,key)?values[key]:"Nicht freigegeben").slice(0,10000);
 }
-export function validFinanceMotion(template:string,visible:Set<string>){
- return template.length<=10000&&!/[{}]{2}/.test(template.replace(/\{\{[^]*?\}\}/g,""))&&[...template.matchAll(/\{\{([^]*?)\}\}/g)].every(match=>financeMotionFields.some(f=>f.key===match[1].trim()&&(!f.field||visible.has(f.field))));
+export function financeMotionPlaceholders(template:string):string[]|null{
+ if(template.length>10000||/[{}]{2}/.test(template.replace(/\{\{[^]*?\}\}/g,"")))return null;
+ const keys:string[]=[];
+ for(const match of template.matchAll(/\{\{([^]*?)\}\}/g)){
+  if(/[{}]/.test(match[1]))return null;
+  keys.push(match[1].trim());
+ }
+ return keys;
+}
+export function validFinanceMotion(template:string,visible:ReadonlySet<string>){
+ const keys=financeMotionPlaceholders(template);
+ return keys!==null&&keys.every(key=>financeMotionFields.some(f=>f.key===key&&(!f.field||visible.has(f.field))));
+}
+/**
+ * Validates a motion edit on a planned finance TOP: existing placeholders from the stored
+ * motion may be kept or removed without board access, while newly added placeholders require
+ * live read access to the referenced card's board and visibility of the referenced field.
+ */
+export function validFinanceMotionEdit(nextMotion:string,previousMotion:string,visible:ReadonlySet<string>|null){
+ const nextKeys=financeMotionPlaceholders(nextMotion);
+ if(nextKeys===null)return false;
+ const prevKeys=new Set(financeMotionPlaceholders(previousMotion)??[]);
+ const added=nextKeys.filter(key=>!prevKeys.has(key));
+ if(!added.length)return true;
+ if(!visible)return false;
+ return added.every(key=>financeMotionFields.some(f=>f.key===key&&(!f.field||visible.has(f.field))));
 }

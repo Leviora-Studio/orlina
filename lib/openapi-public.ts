@@ -501,8 +501,8 @@ Der Kartentitel wird automatisch aus dem Feedbacktext abgeleitet (gekürzt auf $
               },
             },
           },
-          "404": errorResponse(
-            "Der gewählte Bereich existiert nicht, ist deaktiviert oder nicht vollständig geroutet.",
+          "404": validationErrorResponse(
+            "Der gewählte Bereich existiert nicht, ist deaktiviert oder nicht vollständig geroutet (enthält optional `issues`).",
           ),
           "409": {
             description:

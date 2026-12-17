@@ -527,6 +527,23 @@ export async function updateFinanceAccessLevelAction(id: number, accessId: numbe
   await requireFinanceManage(id);
   const accessLevel = parseAccessLevel(formData.get("accessLevel"));
   if (!accessLevel || !isDbId(accessId)) return;
-  await db.update(financeBoardAccess).set({ accessLevel }).where(and(eq(financeBoardAccess.id, accessId), eq(financeBoardAccess.financeBoardId, id)));
+  await db.transaction(async (tx) => {
+    const [grant] = await tx
+      .select({ id: financeBoardAccess.id, userId: financeBoardAccess.userId, groupId: financeBoardAccess.groupId })
+      .from(financeBoardAccess)
+      .where(and(eq(financeBoardAccess.id, accessId), eq(financeBoardAccess.financeBoardId, id)))
+      .for("update");
+    if (!grant) return;
+    if (grant.userId != null) {
+      const [target] = await tx.select({ id: users.id }).from(users).where(and(eq(users.id, grant.userId), eq(users.isActive, true), eq(users.isSystem, false))).for("share");
+      if (!target) return;
+    } else if (grant.groupId != null) {
+      const [target] = await tx.select({ id: groups.id }).from(groups).where(trashAnd(activeRows.groups, eq(groups.id, grant.groupId))).for("share");
+      if (!target) return;
+    } else {
+      return;
+    }
+    await tx.update(financeBoardAccess).set({ accessLevel }).where(and(eq(financeBoardAccess.id, accessId), eq(financeBoardAccess.financeBoardId, id)));
+  });
   rev(id);
 }

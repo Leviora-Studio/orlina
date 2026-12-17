@@ -5,6 +5,7 @@ import { and as trashAnd } from "drizzle-orm";
 import { and, asc, desc, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { db } from "@/lib/db";
 import { meetings, meetingAreas, meetingAreaAccess, meetingAreaManagers, meetingTopics, userGroups, users, type User } from "@/lib/db/schema";
+import { canAccessBoard, getBoardById } from "@/lib/authz";
 import { projectFinanceTopics } from "./finance-projection";
 type Reader = Pick<typeof db, "select">;
 export class MeetingError extends Error {}
@@ -91,13 +92,22 @@ export async function requireTopic(user: User, id: number, edit = false, reader:
   if (edit && meeting.state === "closed") throw new MeetingError("Die Sitzung ist abgeschlossen. Die Verwaltung kann sie wieder öffnen.");
   return { topic, meeting };
 }
-export async function visibleTopics(user: User, meetingId: number) {
+export async function visibleTopics(user: User, meetingId: number, accessedBoards?: Set<number>) {
   const meeting = await requireMeeting(user, meetingId);
   const rows=await db.select().from(meetingTopics).where(trashAnd(activeRows.meetingTopics, and(eq(meetingTopics.meetingId, meetingId), canManageMeeting(user, meeting) ? undefined : eq(meetingTopics.confidential, false)))).orderBy(asc(meetingTopics.position), asc(meetingTopics.id));
   const visible=new Set(rows.map(row=>row.id));
   const shown=rows.filter(row=>(row.parentId==null||visible.has(row.parentId))&&!row.hiddenAfterTransfer);
   const shownIds=new Set(shown.map(t=>t.id));
-  return projectFinanceTopics(user,shown.map(row=>row.parentId!=null&&!shownIds.has(row.parentId)?{...row,parentId:null}:row));
+  return projectFinanceTopics(user,shown.map(row=>row.parentId!=null&&!shownIds.has(row.parentId)?{...row,parentId:null}:row),accessedBoards);
+}
+/** Nach langsamem PDF-/Word-Export das Live-Leserecht auf alle eingebetteten Quellantragsboards erneut prüfen. */
+export async function recheckFinanceSourceBoards(live: User, boardIds: ReadonlySet<number>): Promise<void> {
+  for (const boardId of boardIds) {
+    const board = await getBoardById(boardId);
+    if (!board || !(await canAccessBoard(live, board))) {
+      throw new MeetingError("Kein Zugriff auf mindestens ein Quellantragsboard.");
+    }
+  }
 }
 export async function personalTopics(user: User,view:"active"|"past"="active") {
   if(!user.isActive)return [];

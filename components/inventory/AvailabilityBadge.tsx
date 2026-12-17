@@ -3,7 +3,7 @@
 
 import { ArrowRightLeft, Ban, CircleCheck } from "lucide-react";
 import { Badge } from "@/components/ui/Badge";
-import type { InventoryAvailability } from "@/lib/inventory-items";
+import type { DisplayAvailability } from "@/lib/inventory-field-projection";
 
 function fmtDate(s: string | null): string {
   if (!s) return "";
@@ -22,9 +22,12 @@ export function AvailabilityBadge({
   availability,
   until,
 }: {
-  availability: InventoryAvailability;
+  availability: DisplayAvailability;
   until: string | null;
 }) {
+  if (availability === "unavailable") {
+    return <Badge tone="neutral" icon={Ban}>nicht verfügbar</Badge>;
+  }
   if (availability === "not_lendable") {
     return <Badge tone="neutral" icon={Ban}>nicht entleihbar</Badge>;
   }
@@ -46,9 +49,9 @@ export function QuantityAvailabilityBadge({
 }: {
   available: number;
   total: number;
-  availability?: InventoryAvailability;
+  availability?: DisplayAvailability;
 }) {
-  const tone = available > 0 ? "success" : availability === "not_lendable" ? "neutral" : "warning";
+  const tone = available > 0 ? "success" : availability === "not_lendable" || availability === "unavailable" ? "neutral" : "warning";
   return (
     <Badge
       tone={tone}

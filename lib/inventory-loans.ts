@@ -43,6 +43,7 @@ import { cardFileFields, inventoryFileFields, knownFileSha, logFileEvent, prehas
 import { finalizeCardFileTrash, prehashCardFiles } from "@/lib/attachment-trash";
 import { dbErrorWithoutParams } from "@/lib/db-errors";
 import { generateToken, isTokenConflict } from "@/lib/token";
+import { InventoryForbiddenError, lockLiveInventoryWriter } from "@/lib/inventory";
 import { sanitizeMultiLine, sanitizeSingleLine } from "@/lib/text";
 import {
   LOAN_CONTRACT_PROVIDED_COLUMN,
@@ -578,7 +579,11 @@ export async function returnLoan(loanId: number): Promise<void> {
     );
 }
 
-export async function deleteLoan(loanId: number, actorUserId: number | null = null): Promise<void> {
+export async function deleteLoan(
+  loanId: number,
+  actorUserId: number | null = null,
+  sessionVersion?: number,
+): Promise<void> {
   // Alle Datenbankschritte in EINER Transaktion. Vorher waren es vier einzelne
   // Anweisungen: Brach eine davon ab (Verbindungsabbruch, Neustart), blieb ein
   // halb gelöschter Vorgang zurück — etwa gelöschte Ausweiszeilen bei noch
@@ -588,7 +593,6 @@ export async function deleteLoan(loanId: number, actorUserId: number | null = nu
   // Die Dateien werden bewusst ERST NACH dem Commit vom Datenträger geräumt:
   // Ein Rollback kann eine gelöschte Datei nicht zurückholen, umgekehrt ist ein
   // übrig gebliebenes Dateifragment ohne Datenbankzeile folgenlos.
-  const geloeschteDateien: string[] = [];
   // Prüfsummen der betroffenen Dateien VOR der Transaktion (keine Datei-IO unter Sperren).
   const [preLoan] = await db.select({ cardId: inventoryLoans.cardId }).from(inventoryLoans).where(eq(inventoryLoans.id, loanId)).limit(1);
   const preAusweise = await db.select({ id: inventoryAttachments.id, path: inventoryAttachments.path }).from(inventoryAttachments)
@@ -597,14 +601,38 @@ export async function deleteLoan(loanId: number, actorUserId: number | null = nu
     ...await prehashStoredFiles(preAusweise.map((file) => ({ fileTable: "inventory_attachments" as const, fileId: file.id, path: file.path }))),
     ...await prehashCardFiles(preLoan?.cardId != null ? [preLoan.cardId] : []),
   ]);
-  await db.transaction(async (tx) => {
+  const geloeschteDateien = await db.transaction(async (tx) => {
+    const paths: string[] = [];
+    // Sperrreihenfolge: LOAN_ITEMS_LOCK_NS -> LOAN_SYNC_LOCK_NS -> cards -> inventory_loans -> inventory_items.
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(${LOAN_ITEMS_LOCK_NS}, ${loanId})`);
+    const [peek] = await tx
+      .select({ cardId: inventoryLoans.cardId })
+      .from(inventoryLoans)
+      .where(trashAnd(activeRows.inventoryLoans, eq(inventoryLoans.id, loanId)))
+      .limit(1);
+    if (!peek) return paths;
+    if (peek.cardId != null) {
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(${LOAN_SYNC_LOCK_NS}, ${peek.cardId})`);
+      await tx.select({ id: cards.id }).from(cards).where(eq(cards.id, peek.cardId)).for("update");
+    }
     // Verknüpfte Tracking-Karte mitlöschen, damit keine Karteileiche übrig bleibt.
     const [loan] = await tx
       .select({ cardId: inventoryLoans.cardId, itemId: inventoryLoans.itemId })
       .from(inventoryLoans)
       .where(trashAnd(activeRows.inventoryLoans, eq(inventoryLoans.id, loanId)))
+      .for("update")
       .limit(1);
-    if (!loan) return;
+    if (!loan) return paths;
+    const [item] = await tx
+      .select({ boardId: inventoryItems.boardId })
+      .from(inventoryItems)
+      .where(trashAnd(activeRows.inventoryItems, eq(inventoryItems.id, loan.itemId)))
+      .for("share")
+      .limit(1);
+    if (!item) return paths;
+    if (actorUserId != null && !(await lockLiveInventoryWriter(tx, actorUserId, item.boardId, sessionVersion))) {
+      throw new InventoryForbiddenError("Kein Schreibzugriff auf dieses Inventar.");
+    }
     const actor = userActor(actorUserId);
 
     // Studierendenausweise dieses Vorgangs VORHER löschen (Zeile + Datei).
@@ -620,7 +648,7 @@ export async function deleteLoan(loanId: number, actorUserId: number | null = nu
         ),
       )
       .returning();
-    geloeschteDateien.push(...ausweise.map((a) => a.path));
+    paths.push(...ausweise.map((a) => a.path));
     for (const file of ausweise) await logFileEvent(tx, { ...inventoryFileFields(file), action: "delete", actor,
       sha256: await knownFileSha(tx, "inventory_attachments", file.id, file.path, hashes), details: { source: "web", reason: "Leihvorgang gelöscht", finallyDeleted: true } });
 
@@ -638,15 +666,16 @@ export async function deleteLoan(loanId: number, actorUserId: number | null = nu
         .select()
         .from(attachments)
         .where(trashAnd(activeRows.attachments, eq(attachments.cardId, loan.cardId)));
-      geloeschteDateien.push(...kartenDateien.map((a) => a.path));
+      paths.push(...kartenDateien.map((a) => a.path));
       // Die Karte verschwindet sofort; ihr bisheriges Dateiprotokoll bleibt erhalten
       // (card_id wird NULL), die Löschung ihrer Dateien steht im Protokoll des Gegenstands.
       const reason = "Leihvorgang samt Tracking-Karte gelöscht";
       for (const file of kartenDateien) await logFileEvent(tx, { ...cardFileFields(file), itemId: loan.itemId, loanId, action: "delete", actor,
         sha256: await knownFileSha(tx, "attachments", file.id, file.path, hashes), details: { source: "web", reason, trackingCardId: loan.cardId, finallyDeleted: true } });
-      geloeschteDateien.push(...await finalizeCardFileTrash(tx, loan.cardId, actor, { itemId: loan.itemId, loanId, reason }, hashes));
+      paths.push(...await finalizeCardFileTrash(tx, loan.cardId, actor, { itemId: loan.itemId, loanId, reason }, hashes));
       await tx.delete(cards).where(eq(cards.id, loan.cardId));
     }
+    return paths;
   });
   for (const path of geloeschteDateien) {
     await deleteStoredFile(path);
@@ -682,7 +711,7 @@ export class LoanCapacityError extends Error {
 // Advisory-Lock-Namespace, der Anfragen auf DIESELBEN Stücke serialisiert
 // ("LR" = Loan Request) — verhindert Überbuchung durch zwei gleichzeitige
 // Anfragen, die beide noch die alte Verfügbarkeit gesehen haben.
-const LOAN_REQUEST_LOCK_NS = 0x4c52;
+export const LOAN_REQUEST_LOCK_NS = 0x4c52;
 
 /**
  * Die Stück-IDs, die eine Anfrage sperren muss: ALLE beteiligten Stücke,
@@ -711,7 +740,7 @@ export function loanRequestLockIds(units: LoanUnit[]): number[] {
 // nimmt NUR die Vorgangs-Sperre und wartet nie auf eine Stück-Sperre, kann also
 // keinen Zyklus schließen. `createLoanRequest`/`createLoan` nehmen ausschließlich
 // Stück-Sperren. Damit ist die Reihenfolge global konsistent — kein Deadlock.
-const LOAN_ITEMS_LOCK_NS = 0x4c49;
+export const LOAN_ITEMS_LOCK_NS = 0x4c49;
 
 /**
  * Öffentliche Entleih-Anfrage anlegen (status='requested' + Status-Token) —
@@ -831,7 +860,7 @@ const MUTABLE_LOAN_STATUSES: readonly string[] = [...PENDING_LOAN_STATUSES, "act
 
 // Namespace für den Transaktions-Advisory-Lock, der Sync-Aufrufe je Karte
 // serialisiert (pg_advisory_xact_lock(ns, cardId)); "LS" = Loan Sync.
-const LOAN_SYNC_LOCK_NS = 0x4c53;
+export const LOAN_SYNC_LOCK_NS = 0x4c53;
 
 /**
  * Aufgabentracking (kartengeführt): Bewegt sich die verknüpfte Karte, wird der
@@ -1063,17 +1092,48 @@ export async function loanCardMoveError(tx: Tx, cardId: number, targetStatusId: 
     : "Nicht genug freier Bestand: Mindestens ein Stück dieses Vorgangs ist bereits verliehen oder nicht entleihbar.";
 }
 
-/** Anfrage ablehnen (jederzeit vor der Annahme möglich). */
-export async function rejectLoan(loanId: number): Promise<void> {
-  await db
-    .update(inventoryLoans)
-    .set({ status: "rejected" })
-    .where(
-      and(
-        eq(inventoryLoans.id, loanId),
-        inArray(inventoryLoans.status, [...PENDING_LOAN_STATUSES]),
-      ),
-    );
+/**
+ * Anfrage ablehnen (jederzeit vor der Annahme möglich). Serialisiert wie `withdrawLoan`
+ * über `LOAN_SYNC_LOCK_NS` + Kartensperre mit Tracking-Kartenbewegungen nach „in Ausleihe“,
+ * damit der Bestand nie freigegeben wird, während die Karte bereits verliehen steht.
+ */
+export async function rejectLoan(
+  loanId: number,
+  actorUserId: number | null = null,
+  sessionVersion?: number,
+): Promise<void> {
+  await db.transaction(async (tx) => {
+    const [pre] = await tx
+      .select({ cardId: inventoryLoans.cardId, boardId: inventoryItems.boardId })
+      .from(inventoryLoans)
+      .innerJoin(inventoryItems, eq(inventoryItems.id, inventoryLoans.itemId))
+      .where(trashAnd(activeRows.inventoryLoans, eq(inventoryLoans.id, loanId)))
+      .limit(1);
+    if (!pre) return;
+    if (pre.cardId != null) {
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(${LOAN_SYNC_LOCK_NS}, ${pre.cardId})`);
+      const [card] = await tx.select({ statusId: cards.statusId }).from(cards).where(eq(cards.id, pre.cardId)).for("update");
+      const [cfg] = await tx
+        .select({ activeId: inventoryBoards.loanActiveStatusId, returnedId: inventoryBoards.loanReturnedStatusId })
+        .from(inventoryBoards)
+        .where(eq(inventoryBoards.id, pre.boardId));
+      if (card && cfg && (card.statusId === cfg.activeId || card.statusId === cfg.returnedId)) return;
+    }
+    if (actorUserId != null && !(await lockLiveInventoryWriter(tx, actorUserId, pre.boardId, sessionVersion))) {
+      throw new InventoryForbiddenError("Kein Schreibzugriff auf dieses Inventar.");
+    }
+    await tx
+      .update(inventoryLoans)
+      .set({ status: "rejected" })
+      .where(
+        and(
+          eq(inventoryLoans.id, loanId),
+          pre.cardId == null ? isNull(inventoryLoans.cardId) : eq(inventoryLoans.cardId, pre.cardId),
+          activeRows.inventoryLoans,
+          inArray(inventoryLoans.status, [...PENDING_LOAN_STATUSES]),
+        ),
+      );
+  });
 }
 
 /**

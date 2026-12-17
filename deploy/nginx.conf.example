@@ -94,6 +94,8 @@ server {
         proxy_set_header X-Forwarded-Proto $scheme;
 
         proxy_set_header Connection "";
+        # Request-Bodies vor dem Weiterleiten puffern (schützt knappe Upload-Slots vor Slow-POST).
+        proxy_request_buffering on;
         proxy_read_timeout 5m;
     }
 
@@ -113,6 +115,8 @@ server {
         # langer Read-Timeout. Pufferung deaktiviert die App selbst per
         # Header (X-Accel-Buffering: no).
         proxy_set_header Connection "";
+        # Eingehende Requests puffern (schützt Upload-Slots vor Slow-POST; SSE-Responses bleiben über X-Accel-Buffering: no ungepuffert).
+        proxy_request_buffering on;
         proxy_read_timeout 1h;
     }
 }
@@ -158,6 +162,8 @@ server {
         proxy_set_header X-Forwarded-Proto $scheme;
 
         proxy_set_header Connection "";
+        # Eingehende Requests puffern (schützt Upload-Slots vor Slow-POST; SSE-Responses bleiben über X-Accel-Buffering: no ungepuffert).
+        proxy_request_buffering on;
         proxy_read_timeout 1h;
     }
 }
@@ -209,6 +215,8 @@ server {
         proxy_set_header X-Forwarded-Proto $scheme;
 
         proxy_set_header Connection "";
+        # Eingehende Requests puffern (schützt Upload-Slots vor Slow-POST; SSE-Responses bleiben über X-Accel-Buffering: no ungepuffert).
+        proxy_request_buffering on;
         proxy_read_timeout 1h;
     }
 }

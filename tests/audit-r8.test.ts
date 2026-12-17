@@ -140,6 +140,7 @@ test("ORL-SEC-07: OIDC login next parameter is bounded and pending OAuth authori
     resource: "https://app.example/api/mcp",
   };
   const nonce = storePendingAuthorization(payload);
+  assert.ok(nonce);
   assert.match(nonce, /^[A-Za-z0-9_-]{32,}$/);
   assert.deepEqual(readPendingAuthorization(nonce), payload);
   consumePendingAuthorization(nonce);

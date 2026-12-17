@@ -17,7 +17,7 @@ import {
   updateInventoryItemAction,
   type ItemActionState,
 } from "@/app/intern/inventar/[id]/item-actions";
-import type { InventoryItemView } from "@/lib/inventory-items";
+import type { ClientInventoryItemDetail } from "./ItemDetail";
 
 export type Opt = { id: number; name: string };
 export type GroupedOpts = {
@@ -44,7 +44,7 @@ export function ItemFormModal({
   onOptionAdded,
 }: {
   boardId: number;
-  item: InventoryItemView | null;
+  item: ClientInventoryItemDetail | null;
   visibleFields: string[];
   options: GroupedOpts;
   groupNames: string[];

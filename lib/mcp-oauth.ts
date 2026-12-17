@@ -88,10 +88,13 @@ export const registrationSchema = z
     scope: acceptedScope.optional(),
   })
   .strip();
+/** Zugelassenes Format für OAuth client_id (verhindert u. a. NUL-Bytes in PG-Queries). */
+export const OAUTH_CLIENT_ID_RE = /^[A-Za-z0-9._-]{1,200}$/;
+
 export const authorizationSchema = z
   .object({
     response_type: z.literal("code"),
-    client_id: z.string().min(1).max(200),
+    client_id: z.string().regex(OAUTH_CLIENT_ID_RE),
     redirect_uri: z.string().max(2000),
     code_challenge: z.string().regex(/^[A-Za-z0-9_-]{43}$/),
     code_challenge_method: z.literal("S256"),
@@ -120,23 +123,38 @@ export async function validateAuthorization(input: unknown) {
  */
 const PENDING_AUTH_TTL_MS = 10 * 60_000;
 const MAX_PENDING_AUTH = 1000;
+const MAX_PENDING_AUTH_PER_CLIENT = 16;
+type PendingAuthEntry = { request: AuthorizationRequest; expiresAt: number; clientKey?: string };
 const gPending = globalThis as unknown as {
-  __mcpPendingAuth?: Map<string, { request: AuthorizationRequest; expiresAt: number }>;
+  __mcpPendingAuth?: Map<string, PendingAuthEntry>;
 };
 const pendingAuthStore = (gPending.__mcpPendingAuth ??= new Map());
 
-export function storePendingAuthorization(request: AuthorizationRequest): string {
+export function storePendingAuthorization(request: AuthorizationRequest, clientKey?: string): string | null {
   const now = Date.now();
-  if (pendingAuthStore.size >= MAX_PENDING_AUTH) {
-    for (const [key, entry] of pendingAuthStore) if (entry.expiresAt <= now) pendingAuthStore.delete(key);
-    if (pendingAuthStore.size >= MAX_PENDING_AUTH) {
-      const oldest = pendingAuthStore.keys().next().value;
-      if (oldest) pendingAuthStore.delete(oldest);
+  for (const [key, entry] of pendingAuthStore) if (entry.expiresAt <= now) pendingAuthStore.delete(key);
+  if (clientKey) {
+    let clientCount = 0;
+    let oldestForClient: string | undefined;
+    for (const [key, entry] of pendingAuthStore) {
+      if (entry.clientKey !== clientKey) continue;
+      if (!oldestForClient) oldestForClient = key;
+      clientCount++;
+    }
+    if (clientCount >= MAX_PENDING_AUTH_PER_CLIENT && oldestForClient) {
+      pendingAuthStore.delete(oldestForClient);
     }
   }
+  // Voll belegter Speicher verdrängt nie fremde, noch gültige Einträge anderer Clients.
+  if (pendingAuthStore.size >= MAX_PENDING_AUTH) return null;
   const id = secret();
-  pendingAuthStore.set(id, { request, expiresAt: now + PENDING_AUTH_TTL_MS });
+  pendingAuthStore.set(id, { request, expiresAt: now + PENDING_AUTH_TTL_MS, clientKey });
   return id;
+}
+
+/** Nur für Tests: leert die temporäre Pending-Auth-Ablage. */
+export function __resetPendingAuthorizationStoreForTests(): void {
+  pendingAuthStore.clear();
 }
 
 export function readPendingAuthorization(id: string): AuthorizationRequest | null {

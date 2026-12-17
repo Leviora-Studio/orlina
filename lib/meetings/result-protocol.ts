@@ -6,7 +6,7 @@ import { and, desc, eq } from "drizzle-orm";
 import { PDFDocument } from "pdf-lib";
 import { db } from "@/lib/db";
 import { meetings, meetingAreas, meetingResultProtocols, users, type User } from "@/lib/db/schema";
-import { saveNamedBuffer, deleteStoredFile, absPath, canonicalUploadName } from "@/lib/attachments";
+import { saveNamedBuffer, deleteStoredFile, absPath, canonicalUploadName, displayFileName } from "@/lib/attachments";
 import { MAX_UPLOAD_BYTES } from "@/lib/constants";
 import { activeRows } from "@/lib/trash-visibility";
 import { requireMeeting } from "./access";
@@ -15,11 +15,12 @@ import { retryCashbookDocuments } from "@/lib/cashbook/documents";
 export async function currentResultProtocol(meetingId:number) { const [row]=await db.select().from(meetingResultProtocols).where(eq(meetingResultProtocols.meetingId,meetingId)).orderBy(desc(meetingResultProtocols.id)).limit(1);return row??null; }
 export async function protocolBytes(protocol:{path:string;sha256:string}) {const bytes=await readFile(absPath(protocol.path));if(createHash("sha256").update(bytes).digest("hex")!==protocol.sha256)throw new Error("Die Prüfsumme des Ergebnisprotokolls stimmt nicht überein.");return bytes;}
 export async function uploadResultProtocol(user:User,meetingId:number,revision:number,file:File) {
+  if(!Number.isSafeInteger(revision)||revision<0||revision>2147483647)throw new Error("Die Sitzung wurde geändert. Bitte neu laden.");
   const meeting=await requireMeeting(user,meetingId,"write");
   if(!file.size||file.size>MAX_UPLOAD_BYTES)throw new Error("Bitte ein PDF mit höchstens 25 MB auswählen.");
   const bytes=Buffer.from(await file.arrayBuffer());
   try{const pdf=await PDFDocument.load(bytes);if(pdf.isEncrypted||!pdf.getPageCount())throw new Error();}catch{throw new Error("Bitte ein lesbares, unverschlüsseltes PDF hochladen.");}
-  const stored=await saveNamedBuffer(`meetings/${meetingId}/result-protocols`,canonicalUploadName(file.name,"application/pdf"),bytes,"application/pdf");
+  const stored=await saveNamedBuffer(`meetings/${meetingId}/result-protocols`,canonicalUploadName(displayFileName(file.name),"application/pdf"),bytes,"application/pdf");
   try{await db.transaction(async tx=>{
     await tx.select().from(meetingAreas).where(eq(meetingAreas.id,meeting.areaId)).for("share");
     const [live]=await tx.select().from(meetings).where(and(activeRows.meetings,eq(meetings.id,meetingId))).for("update");

@@ -12,7 +12,7 @@ import { postedCardBookings } from "@/lib/cashbook/projection";
 import { formatCents } from "@/lib/money";
 import Link from "next/link";
 import { notFound, redirect } from "next/navigation";
-import { and, asc, desc, eq, inArray } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, notInArray } from "drizzle-orm";
 import { db } from "@/lib/db";
 import {
   cards,
@@ -37,6 +37,7 @@ import { cardPlanYear } from "@/lib/finance-accounts";
 import { yearAccountIds } from "@/lib/fiscal-years";
 import { getAccounts } from "@/lib/accounts";
 import { getCardAssignees } from "@/lib/assignees";
+import { viewableAvatarIds } from "@/lib/avatar-visibility";
 import { centsToInput } from "@/lib/money";
 import { formatDateTime } from "@/lib/dates";
 import { CardLockControls } from "@/components/antrag/CardLockControls";
@@ -47,7 +48,7 @@ import { BudgetPlanEditor } from "@/components/antrag/BudgetPlanEditor";
 import { CardEditor } from "@/components/antrag/CardEditor";
 import { loadBudgetSnapshot } from "@/lib/card-budget-db";
 import { internalCardColumns } from "@/lib/db/internal-columns";
-import { maskHiddenCardFields } from "@/lib/card-field-projection";
+import { hiddenFieldActivityTypes, maskHiddenCardFields } from "@/lib/card-field-projection";
 import { CommentForm } from "@/components/antrag/CommentForm";
 import { StatusSelect } from "@/components/antrag/StatusSelect";
 import { AttachmentSlot, WeitereAttachments, AttachmentFolders } from "@/components/antrag/Attachments";
@@ -253,7 +254,8 @@ export default async function AntragDetailPage({
     .where(eq(cardComments.cardId, card.id))
     .orderBy(asc(cardComments.createdAt));
 
-  const activity = await db
+  const hiddenActivity = hiddenFieldActivityTypes(visibleSet);
+  const rawActivity = await db
     .select({
       id: cardActivity.id,
       type: cardActivity.type,
@@ -265,8 +267,29 @@ export default async function AntragDetailPage({
     })
     .from(cardActivity)
     .leftJoin(users, eq(users.id, cardActivity.userId))
-    .where(trashAnd(activeRows.cardActivity, eq(cardActivity.cardId, card.id)))
+    .where(
+      trashAnd(
+        activeRows.cardActivity,
+        hiddenActivity.length
+          ? and(eq(cardActivity.cardId, card.id), notInArray(cardActivity.type, hiddenActivity))
+          : eq(cardActivity.cardId, card.id),
+      ),
+    )
     .orderBy(desc(cardActivity.createdAt), desc(cardActivity.id));
+
+  // Avatar-Existenzorakel verhindern: hasAvatar/src nur für per canViewAvatar erlaubte Personen.
+  const viewableAvatars = await viewableAvatarIds(user, [
+    ...(visibleSet.has("assignee") ? assignees.filter((a) => a.hasAvatar).map((a) => a.id) : []),
+    ...(visibleSet.has("creator") && creator?.hasAvatar ? [creator.id] : []),
+    ...comments.flatMap((c) => (c.userId != null && c.avatarPath ? [c.userId] : [])),
+    ...rawActivity.flatMap((a) => (a.userId != null && a.avatarPath ? [a.userId] : [])),
+  ]);
+  const visibleAssignees = assignees.map((a) => ({ ...a, hasAvatar: a.hasAvatar && viewableAvatars.has(a.id) }));
+  const visibleCreator = creator ? { ...creator, hasAvatar: creator.hasAvatar && viewableAvatars.has(creator.id) } : null;
+  const activity = rawActivity.map(({ avatarPath, ...event }) => ({
+    ...event,
+    hasAvatar: !!avatarPath && event.userId != null && viewableAvatars.has(event.userId),
+  }));
 
   const fullReview = board.isApplicationBoard ? await loadReview(user, card) : null;
   // Client-Props nur mit den am Board sichtbaren Bereichen: Anlage B (Zahlungsempfänger, IBAN) nur bei
@@ -336,8 +359,8 @@ export default async function AntragDetailPage({
       notes: card.notes,
       applicantNote: card.applicantNote,
     }, new Set(visible)),
-    creator: visible.includes("creator") ? creator : null,
-    assignees: visible.includes("assignee") ? assignees : [],
+    creator: visible.includes("creator") ? visibleCreator : null,
+    assignees: visible.includes("assignee") ? visibleAssignees : [],
     priorities,
     accounts,
     applicantLabel: feedback ? "Einreicher" : "Antragsteller",
@@ -539,7 +562,7 @@ export default async function AntragDetailPage({
             <div key={c.id} className="flex gap-3 border-t border-subtle pt-3 first:border-t-0 first:pt-0">
               <Avatar
                 username={c.username ?? "?"}
-                src={c.userId && c.avatarPath ? `/api/avatar/${c.userId}` : null}
+                src={c.userId && c.avatarPath && viewableAvatars.has(c.userId) ? `/api/avatar/${c.userId}` : null}
                 size={32}
               />
               <div className="min-w-0 flex-1">

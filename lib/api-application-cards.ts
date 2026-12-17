@@ -20,7 +20,7 @@ export const lockCardSchema = z.object({ confirm: z.literal(true), expectedStatu
 export const budgetPlanWriteSchema = z.object({
   revision: z.number().int().min(0).max(2147483646),
   // Übergroße Arrays vor der Elementprüfung abweisen; ein Konto ist immer erforderlich
-  // (fehlt es, gilt das gespeicherte bzw. das Standardkonto), null wäre stets ungültig.
+  // (fehlt es, gilt das Standardkonto des Boards bzw. bei Altboards das sichtbare Kartenkonto), null wäre stets ungültig.
   allocations: limitArrayLength(z.array(z.object({ accountId: z.number().int().positive().max(2147483647).optional(), amountCents: z.number().int().min(0).max(MAX_AMOUNT_CENTS), budgetTitle: z.string().min(1).max(200) }).strict()).max(100), 100),
   confirmAccountChange: z.literal(true).optional(),
   correction: z.object({reason:z.string().trim().min(1).max(4000),confirmation:z.literal("BESTÄTIGEN")}).strict().optional(),

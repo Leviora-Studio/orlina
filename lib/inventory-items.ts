@@ -25,10 +25,14 @@ import { deleteStoredFile } from "@/lib/attachments";
 import { cardFileFields, inventoryFileFields, knownFileSha, logFileEvent, prehashStoredFiles, userActor } from "@/lib/file-audit";
 import { finalizeCardFileTrash, prehashCardFiles } from "@/lib/attachment-trash";
 import { buildInventoryNumber } from "@/lib/numbering";
+import { InventoryForbiddenError, lockLiveInventoryWriter } from "@/lib/inventory";
 import {
   getActiveLoanMap,
   getFreeQuantities,
   getOpenDefectCountMap,
+  LOAN_ITEMS_LOCK_NS,
+  LOAN_REQUEST_LOCK_NS,
+  LOAN_SYNC_LOCK_NS,
   updateTrackingCardTitle,
   type LoanUnit,
 } from "@/lib/inventory-loans";
@@ -498,58 +502,109 @@ export async function updateInventoryItem(
  *  - Vorgänge, in denen das Stück nur EINES von mehreren ist, bleiben bestehen;
  *    ihr Karten-Titel (×N) wird nach dem Entfernen aktualisiert.
  */
-export async function deleteInventoryItem(id: number, actorUserId: number | null = null): Promise<void> {
-  // Dateipfade VOR dem Löschen sichern: Der FK-Cascade entfernt zwar die Zeilen
-  // in inventory_attachments, nicht aber die Dateien im Upload-Verzeichnis.
-  // Ohne diesen Schritt blieben Kaufbelege, Leihverträge und vor allem
-  // Studierendenausweise dauerhaft auf der Platte liegen, obwohl der Gegenstand
-  // gelöscht wurde (Aufbewahrungs-/Datenschutzproblem).
-  const filePaths: string[] = [];
-
-  // Vorgänge, die dieses Stück als Leit-Stück haben — sie verschwinden per
-  // FK-Cascade mit dem Gegenstand (`inventory_loans.item_id` ON DELETE CASCADE).
-  const leadLoans = await db
+export async function deleteInventoryItem(
+  id: number,
+  actorUserId: number | null = null,
+  sessionVersion?: number,
+): Promise<void> {
+  // Dateipfade VOR dem Löschen vorhashen (keine Datei-IO unter Sperren); die
+  // verbindliche Menge der Leit-Vorgänge, überlebenden Vorgänge und Dateien wird
+  // erst INNERHALB der Transaktion unter Sperren gelesen.
+  const preLeadLoans = await db
     .select({ id: inventoryLoans.id, cardId: inventoryLoans.cardId })
     .from(inventoryLoans)
     .where(trashAnd(activeRows.inventoryLoans, eq(inventoryLoans.itemId, id)));
-  // Karten dieser Vorgänge (sonst verwaist auf dem Leihboard).
-  const leadCardIds = leadLoans
+  const preLeadCardIds = preLeadLoans
     .map((r) => r.cardId)
     .filter((c): c is number => c != null);
-  const leadLoanIds = leadLoans.map((r) => r.id);
+  const preLeadLoanIds = preLeadLoans.map((r) => r.id);
 
-  // Vorgänge, in denen das Stück nur Mitglied (nicht Leit-Stück) ist.
-  const survivingLoanIds = Array.from(
-    new Set(
-      (
-        await db
-          .select({ loanId: inventoryLoanItems.loanId })
-          .from(inventoryLoanItems)
-          .innerJoin(
-            inventoryLoans,
-            trashAnd(activeRows.inventoryLoans, eq(inventoryLoans.id, inventoryLoanItems.loanId)),
-          )
-          .where(
-            and(
-              eq(inventoryLoanItems.itemId, id),
-              ne(inventoryLoans.itemId, id),
-            ),
-          )
-      ).map((r) => r.loanId),
-    ),
-  );
-
-  // Prüfsummen aller betroffenen Dateien VOR der Transaktion (keine Datei-IO unter
-  // Sperren): eigene Anhänge, Ausweise der Leit-Vorgänge, Tracking-Kartendateien.
+  // Prüfsummen aller voraussichtlich betroffenen Dateien VOR der Transaktion.
   const preInventoryFiles = await db.select({ id: inventoryAttachments.id, path: inventoryAttachments.path }).from(inventoryAttachments)
-    .where(or(eq(inventoryAttachments.itemId, id), leadLoanIds.length ? inArray(inventoryAttachments.loanId, leadLoanIds) : sql`false`));
+    .where(or(eq(inventoryAttachments.itemId, id), preLeadLoanIds.length ? inArray(inventoryAttachments.loanId, preLeadLoanIds) : sql`false`));
   const hashes = new Map([
     ...await prehashStoredFiles(preInventoryFiles.map((file) => ({ fileTable: "inventory_attachments" as const, fileId: file.id, path: file.path }))),
-    ...await prehashCardFiles(leadCardIds),
+    ...await prehashCardFiles(preLeadCardIds),
   ]);
   const actor = userActor(actorUserId);
 
-  await db.transaction(async (tx) => {
+  const { filePaths, survivingLoanIds } = await db.transaction(async (tx) => {
+    const paths: string[] = [];
+    // Globale Sperrreihenfolge: LOAN_REQUEST_LOCK_NS -> LOAN_ITEMS_LOCK_NS -> LOAN_SYNC_LOCK_NS
+    // -> cards -> inventory_loans -> inventory_items (deadlock-frei mit allen Leih-Aktionen).
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(${LOAN_REQUEST_LOCK_NS}, ${id})`);
+    const touchedLoanIds = Array.from(
+      new Set([
+        ...(await tx
+          .select({ id: inventoryLoans.id })
+          .from(inventoryLoans)
+          .where(trashAnd(activeRows.inventoryLoans, eq(inventoryLoans.itemId, id)))
+        ).map((r) => r.id),
+        ...(await tx
+          .select({ loanId: inventoryLoanItems.loanId })
+          .from(inventoryLoanItems)
+          .where(eq(inventoryLoanItems.itemId, id))
+        ).map((r) => r.loanId),
+      ]),
+    ).sort((a, b) => a - b);
+    for (const loanId of touchedLoanIds) {
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(${LOAN_ITEMS_LOCK_NS}, ${loanId})`);
+    }
+
+    // Leit-Vorgänge unter den Sperren frisch lesen (verhindert TOCTOU mit removeLoanItem/createLoan).
+    const leadLoansPeek = await tx
+      .select({ id: inventoryLoans.id, cardId: inventoryLoans.cardId })
+      .from(inventoryLoans)
+      .where(trashAnd(activeRows.inventoryLoans, eq(inventoryLoans.itemId, id)))
+      .orderBy(asc(inventoryLoans.id));
+    const leadCardIds = Array.from(
+      new Set(leadLoansPeek.map((r) => r.cardId).filter((c): c is number => c != null)),
+    ).sort((a, b) => a - b);
+    for (const cardId of leadCardIds) {
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(${LOAN_SYNC_LOCK_NS}, ${cardId})`);
+    }
+    if (leadCardIds.length) {
+      await tx.select({ id: cards.id }).from(cards).where(inArray(cards.id, leadCardIds)).orderBy(asc(cards.id)).for("update");
+    }
+    const leadLoans = await tx
+      .select({ id: inventoryLoans.id, cardId: inventoryLoans.cardId })
+      .from(inventoryLoans)
+      .where(trashAnd(activeRows.inventoryLoans, eq(inventoryLoans.itemId, id)))
+      .orderBy(asc(inventoryLoans.id))
+      .for("update");
+    const leadLoanIds = leadLoans.map((r) => r.id);
+
+    const [item] = await tx
+      .select({ id: inventoryItems.id, boardId: inventoryItems.boardId })
+      .from(inventoryItems)
+      .where(trashAnd(activeRows.inventoryItems, eq(inventoryItems.id, id)))
+      .for("update")
+      .limit(1);
+    if (!item) return { filePaths: paths, survivingLoanIds: [] as number[] };
+    if (actorUserId != null && !(await lockLiveInventoryWriter(tx, actorUserId, item.boardId, sessionVersion))) {
+      throw new InventoryForbiddenError("Kein Schreibzugriff auf dieses Inventar.");
+    }
+
+    const survivingIds = Array.from(
+      new Set(
+        (
+          await tx
+            .select({ loanId: inventoryLoanItems.loanId })
+            .from(inventoryLoanItems)
+            .innerJoin(
+              inventoryLoans,
+              trashAnd(activeRows.inventoryLoans, eq(inventoryLoans.id, inventoryLoanItems.loanId)),
+            )
+            .where(
+              and(
+                eq(inventoryLoanItems.itemId, id),
+                ne(inventoryLoans.itemId, id),
+              ),
+            )
+        ).map((r) => r.loanId),
+      ),
+    );
+
     // Studierendenausweise der mit-cascadierten Vorgänge ZUERST löschen — exakt
     // wie in `deleteLoan`. Sie hängen am LEIT-Stück des Vorgangs, und das muss
     // nicht dieses hier sein: Wandert die Leit-Rolle über `removeLoanItem` auf
@@ -568,7 +623,7 @@ export async function deleteInventoryItem(id: number, actorUserId: number | null
           ),
         )
         .returning();
-      filePaths.push(...ausweise.map((a) => a.path));
+      paths.push(...ausweise.map((a) => a.path));
       // Ausweise bleiben im Dateiprotokoll ihres Gegenstands nachvollziehbar.
       for (const file of ausweise) await logFileEvent(tx, { ...inventoryFileFields(file), action: "delete", actor,
         sha256: await knownFileSha(tx, "inventory_attachments", file.id, file.path, hashes), details: { source: "web", reason: "Gegenstand des Leihvorgangs gelöscht", deletedItemId: id, finallyDeleted: true } });
@@ -579,7 +634,7 @@ export async function deleteInventoryItem(id: number, actorUserId: number | null
     // Bezeichnung stehen als Schnappschuss in der Zeile).
     const reason = "Gegenstand gelöscht";
     const eigeneDateien = await tx.select().from(inventoryAttachments).where(eq(inventoryAttachments.itemId, id)).for("update");
-    filePaths.push(...eigeneDateien.map((a) => a.path));
+    paths.push(...eigeneDateien.map((a) => a.path));
     for (const file of eigeneDateien) await logFileEvent(tx, { ...inventoryFileFields(file), action: "delete", actor,
       sha256: await knownFileSha(tx, "inventory_attachments", file.id, file.path, hashes), details: { source: "web", reason, finallyDeleted: true } });
     if (leadCardIds.length) {
@@ -590,17 +645,18 @@ export async function deleteInventoryItem(id: number, actorUserId: number | null
         .select()
         .from(attachments)
         .where(trashAnd(activeRows.attachments, inArray(attachments.cardId, leadCardIds)));
-      filePaths.push(...kartenDateien.map((a) => a.path));
+      paths.push(...kartenDateien.map((a) => a.path));
       const loanOfCard = new Map(leadLoans.map((loan) => [loan.cardId, loan.id]));
       for (const file of kartenDateien) await logFileEvent(tx, { ...cardFileFields(file), itemId: id, loanId: loanOfCard.get(file.cardId) ?? null, action: "delete", actor,
         sha256: await knownFileSha(tx, "attachments", file.id, file.path, hashes), details: { source: "web", reason: "Gegenstand samt Leihvorgang und Tracking-Karte gelöscht", trackingCardId: file.cardId, finallyDeleted: true } });
-      for (const cardId of leadCardIds) filePaths.push(...await finalizeCardFileTrash(tx, cardId, actor, { itemId: id, loanId: loanOfCard.get(cardId) ?? null, reason: "Gegenstand samt Leihvorgang und Tracking-Karte gelöscht" }, hashes));
+      for (const cardId of leadCardIds) paths.push(...await finalizeCardFileTrash(tx, cardId, actor, { itemId: id, loanId: loanOfCard.get(cardId) ?? null, reason: "Gegenstand samt Leihvorgang und Tracking-Karte gelöscht" }, hashes));
     }
     // Bestätigungsaufträge mit Status-Link der mitgelöschten Vorgänge verwerfen.
     await discardOutboxForLoans(tx, leadLoanIds);
     await discardOutboxForCards(tx, leadCardIds);
     await tx.delete(inventoryItems).where(eq(inventoryItems.id, id)); // Cascade
     if (leadCardIds.length) await tx.delete(cards).where(inArray(cards.id, leadCardIds));
+    return { filePaths: paths, survivingLoanIds: survivingIds };
   });
 
   // Erst NACH dem Commit die Dateien entfernen: Rollt die Transaktion zurück,

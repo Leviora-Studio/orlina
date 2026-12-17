@@ -4,10 +4,10 @@
 import { activeRows } from "@/lib/trash-visibility";
 import { and as trashAnd } from "drizzle-orm";
 import { readFile, stat } from "node:fs/promises";
-import { asc, eq } from "drizzle-orm";
+import { asc, eq, inArray } from "drizzle-orm";
 import { db } from "@/lib/db";
 import { attachmentFolders, attachments, cards } from "@/lib/db/schema";
-import { getCurrentUser } from "@/lib/auth";
+import { getCurrentUser, reloadLiveUser } from "@/lib/auth";
 import { canAccessBoard, getBoardById } from "@/lib/authz";
 import { absPath, contentDisposition } from "@/lib/attachments";
 import { ZIP_MAX_TOTAL_BYTES } from "@/lib/constants";
@@ -81,6 +81,7 @@ export async function GET(
       return new Response("Die Dokumente sind zu groß für ein gemeinsames ZIP.", { status: 413 });
     }
     const files: { name: string; data: Buffer }[] = [];
+    const packedIds: number[] = [];
     for (const { attachment: a, name } of present) {
       let data: Buffer;
       try {
@@ -96,6 +97,7 @@ export async function GET(
         );
       }
       files.push({ name, data });
+      packedIds.push(a.id);
     }
     if (!files.length) {
       return new Response("Keine Dokumente vorhanden", { status: 404 });
@@ -116,13 +118,38 @@ export async function GET(
         status: 413,
       });
     }
-    return new Response(new Uint8Array(zipBuf), {
+    // Live-Prüfung nach dem langsamen Lesen/Packen: Deaktivierung, entzogener Board-Zugriff,
+    // verschobene/gelöschte Karte oder inzwischen ausgeblendete Anhangsfelder liefern kein ZIP mehr.
+    const noStoreHeaders = {
+      "Cache-Control": "private, no-store",
+      "Referrer-Policy": "no-referrer",
+      "X-Content-Type-Options": "nosniff",
+    };
+    const liveUser = await reloadLiveUser(user);
+    if (!liveUser) return new Response("Not found", { status: 404, headers: noStoreHeaders });
+    const [liveCard] = await db
+      .select({ id: cards.id, boardId: cards.boardId })
+      .from(cards)
+      .where(trashAnd(activeRows.cards, eq(cards.id, cardId)))
+      .limit(1);
+    const liveBoard = liveCard && liveCard.boardId === board.id ? await getBoardById(liveCard.boardId) : null;
+    if (!liveCard || !liveBoard || !(await canAccessBoard(liveUser, liveBoard))) {
+      return new Response("Not found", { status: 404, headers: noStoreHeaders });
+    }
+    const liveVisible = await getVisibleFieldKeys(liveBoard.id);
+    const livePacked = await db
+      .select({ id: attachments.id, kind: attachments.kind, uploadPurpose: attachments.uploadPurpose })
+      .from(attachments)
+      .where(trashAnd(activeRows.attachments, eq(attachments.cardId, cardId), inArray(attachments.id, packedIds)));
+    if (livePacked.length !== packedIds.length || livePacked.some((a) => !isCardAttachmentVisible(a, liveVisible))) {
+      return new Response("Not found", { status: 404, headers: noStoreHeaders });
+    }
+    return new Response(new Uint8Array(zipBuf.buffer as ArrayBuffer, zipBuf.byteOffset, zipBuf.byteLength), {
       headers: {
+        ...noStoreHeaders,
         "Content-Type": "application/zip",
         "Content-Disposition": contentDisposition(`${base}.zip`, "attachment"),
         "Content-Length": String(zipBuf.length),
-        "X-Content-Type-Options": "nosniff",
-        "Cache-Control": "private, no-store",
       },
     });
   } finally {

@@ -13,7 +13,7 @@ import {reportErrorMessage} from "@/lib/reports/errors";
 import {env} from "@/lib/env";
 import {createSlotLimiter} from "@/lib/concurrency";
 import {allowReport,REPORT_RATE_LIMIT_MESSAGE} from "@/lib/reports/limits";
-import {MeetingError,liveMeetingUser,lockAreaSettings,requireArea,requireMeeting,visibleTopics} from "./access";
+import {MeetingError,liveMeetingUser,lockAreaSettings,recheckFinanceSourceBoards,requireArea,requireMeeting,visibleTopics} from "./access";
 import {agendaTopics} from "./agenda";
 import {topicStates} from "./validation";
 import {buildWordFromTemplate,inspectWordTemplate,validateWordConfiguration,type WordExportTopic,type WordExportLine} from "./word-template";
@@ -85,7 +85,8 @@ export async function buildMeetingAgendaWord(user:User,id:number):Promise<Buffer
   const meeting=await requireMeeting(user,id,"manage"),area=await requireArea(user,meeting.areaId,"manage");
   if(!area.wordTemplatePath||!area.wordConfiguration)throw new MeetingError("Für diesen Sitzungsbereich ist keine Wordvorlage hinterlegt.");
   const template=await readFile(absPath(area.wordTemplatePath));
-  const visible=await visibleTopics(user,id),topics=agendaTopics(visible,meeting),items:WordExportTopic[]=[];
+  const accessedBoards=new Set<number>();
+  const visible=await visibleTopics(user,id,accessedBoards),topics=agendaTopics(visible,meeting),items:WordExportTopic[]=[];
   // Effective confidentiality: Unter-TOPs are also protected by a confidential parent (also when shown on their own).
   const confidentialIds=new Set(visible.filter(row=>row.confidential).map(row=>row.id));
   for(const topic of topics){
@@ -109,5 +110,6 @@ export async function buildMeetingAgendaWord(user:User,id:number):Promise<Buffer
   const output=await withWordSlot(user,async()=>{try{return buildWordFromTemplate(template,configuration,{topics:items,settings:meeting,values});}catch(error){throw new MeetingError(reportErrorMessage(error,"Der Wordexport konnte nicht erstellt werden.","word-export"));}},false);
   const live=await liveMeetingUser(user),current=await requireMeeting(live,id,"manage"),currentArea=await requireArea(live,meeting.areaId,"manage");
   if(current.revision!==meeting.revision||currentArea.wordTemplateRevision!==area.wordTemplateRevision)throw new MeetingError("Die Sitzung oder Vorlage wurde zwischenzeitlich geändert. Bitte den Export erneut starten.");
+  await recheckFinanceSourceBoards(live,accessedBoards);
   return output;
 }

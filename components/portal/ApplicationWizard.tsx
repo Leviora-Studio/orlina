@@ -427,14 +427,18 @@ export function ApplicationWizard(props: WizardProps) {
 
             <form action={cardAction} noValidate className="space-y-4 rounded-xl border border-dashed border-strong bg-sunken/30 p-5">
               <div>
-                <p className="text-sm font-medium text-primary">Studierendenausweis ersetzen</p>
-                <p className="mt-0.5 text-xs text-muted">Optional – lade nur eine neue Datei hoch, wenn du den bisherigen Nachweis austauschen möchtest (PDF, PNG oder JPG).</p>
+                <p className="text-sm font-medium text-primary">{studentCardName ? "Studierendenausweis ersetzen" : "Studierendenausweis hochladen"}</p>
+                <p className="mt-0.5 text-xs text-muted">
+                  {studentCardName
+                    ? "Optional – lade nur eine neue Datei hoch, wenn du den bisherigen Nachweis austauschen möchtest (PDF, PNG oder JPG)."
+                    : "Erforderlich – lade deinen Studierendenausweis neu hoch (PDF, PNG oder JPG)."}
+                </p>
               </div>
               <FileInput
                 key={replacementKey}
                 name="student_card"
                 accept="application/pdf,.pdf,image/png,image/jpeg,.png,.jpg,.jpeg"
-                label="Neue Datei auswählen"
+                label={studentCardName ? "Neue Datei auswählen" : "Datei auswählen"}
                 onSelect={() => setReplacementFileReady(true)}
               />
               {cardState.error && (
@@ -451,7 +455,7 @@ export function ApplicationWizard(props: WizardProps) {
               )}
               <div>
                 <button className="btn-secondary" disabled={cardPending || !replacementFileReady}>
-                  {cardPending ? "Wird hochgeladen …" : "Ausweis ersetzen"}
+                  {cardPending ? "Wird hochgeladen …" : studentCardName ? "Ausweis ersetzen" : "Ausweis hochladen"}
                 </button>
               </div>
             </form>

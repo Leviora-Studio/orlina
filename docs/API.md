@@ -383,7 +383,9 @@ erlaubt zusätzlich PNG/JPEG. Benannte Slots ersetzen vorhandene Dateien; die vo
 `other` fügt hinzu. Ein deaktiviertes Anhangfeld ergibt beim Upload 400, beim
 Download 404 und wird in Listen ausgelassen. Generierte Anweisungsdateien folgen
 der bestehenden Sichtbarkeitsausnahme. Antwort: 201 `{ attachment: … }` ohne
-Speicherpfad. Zu große Request-Bodies ergeben 413. Schreibende Aktionen auf
+Speicherpfad. Zu große Request-Bodies ergeben 413; parallele REST-Uploads sind
+auf zwei gleichzeitig (einer je Nutzer) und parallele Anhang-Downloads auf vier
+gleichzeitig (zwei je Nutzer) begrenzt (sonst `503` mit `Retry-After`). Schreibende Aktionen auf
 Inventar-Systemboards bleiben auch für Kommentare und Anhänge gesperrt (409).
 
 Kommentare sind interne Diskussionen, keine öffentlichen Antragstellerhinweise.

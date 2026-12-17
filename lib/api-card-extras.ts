@@ -31,6 +31,7 @@ import { getVisibleFieldKeys } from "@/lib/board-fields";
 import { apiHiddenActivityTypes, visibleActivityDetail, visibleCardNumber } from "@/lib/card-field-projection";
 import { pagination } from "@/lib/api-query";
 import { sanitizeMultiLine } from "@/lib/text";
+import { createSlotLimiter } from "@/lib/concurrency";
 import { readLimitedBody } from "@/lib/public-api";
 import {
   absPath,
@@ -389,6 +390,33 @@ export async function resolveApiAttachment(req: Request, id: string, attachmentI
   return { ...r, attachment };
 }
 
+/** Begrenzt gleichzeitige bis zu 25 MiB große REST-Anhänge im Speicher (MCP hat eigene Slots). */
+export const apiAttachmentUploadSlots = createSlotLimiter({ global: 2, perKey: 1 });
+export const apiAttachmentDownloadSlots = createSlotLimiter({ global: 4, perKey: 2 });
+
+/** Liest und parst multipart/form-data; der Rohpuffer wird danach freigegeben, bevor gespeichert wird. */
+async function readAttachmentForm(req: Request): Promise<FormData | NextResponse> {
+  const raw = await readLimitedBody(req, MAX_UPLOAD_BYTES + 65536, API_UPLOAD_READ_TIMEOUT_MS);
+  if (!raw.ok) {
+    return apiError(
+      raw.reason === "too_large" ? 413 : 400,
+      "Upload zu groß oder unlesbar.",
+    );
+  }
+  try {
+    return await new Request(req.url, {
+      method: "POST",
+      headers: { "content-type": req.headers.get("content-type") ?? "" },
+      body: raw.body,
+    }).formData();
+  } catch {
+    return apiError(
+      400,
+      "multipart/form-data mit file und kind erforderlich.",
+    );
+  }
+}
+
 export async function attachmentsApi(
   req: Request,
   id: string,
@@ -397,94 +425,102 @@ export async function attachmentsApi(
   if (req.method === "GET" && attachmentId) {
     const resolved = await resolveApiAttachment(req, id, attachmentId);
     if (resolved instanceof NextResponse) return resolved;
-    const a = resolved.attachment;
-    let data: Buffer;
-    try {
-      data = await readFile(absPath(a.path));
-    } catch {
-      return apiError(404, "Datei nicht gefunden.");
+    const release = apiAttachmentDownloadSlots.tryAcquire(`user:${resolved.ctx.user.id}`);
+    if (!release) {
+      return NextResponse.json(
+        { error: "Gerade werden zu viele Anhänge heruntergeladen. Bitte kurz warten und erneut versuchen." },
+        { status: 503, headers: { "Retry-After": "15" } },
+      );
     }
-    // Antragsportal: gesiegelte Antrags-PDFs und Bescheide wie im Web gegen ihre Prüfsumme prüfen.
-    if (!(await verifyStoredApplicationPdf(a.id, data)))
-      return apiError(409, STORED_FILE_MODIFIED_MESSAGE);
-    return new Response(new Uint8Array(data), {
-      headers: {
-        // Nur PDF/PNG/JPEG mit eigenem Typ, alles andere als Binärdaten; immer als Download.
-        "Content-Type": fileResponseHeaders(a.mime, a.filename)["Content-Type"],
-        "Content-Disposition": contentDisposition(a.filename),
-        "Content-Length": String(data.length),
-        "Cache-Control": "no-store",
-        "Referrer-Policy": "no-referrer",
-        "X-Content-Type-Options": "nosniff",
-      },
-    });
+    try {
+      const a = resolved.attachment;
+      let data: Buffer;
+      try {
+        data = await readFile(absPath(a.path));
+      } catch {
+        return apiError(404, "Datei nicht gefunden.");
+      }
+      // Antragsportal: gesiegelte Antrags-PDFs und Bescheide wie im Web gegen ihre Prüfsumme prüfen.
+      if (!(await verifyStoredApplicationPdf(a.id, data)))
+        return apiError(409, STORED_FILE_MODIFIED_MESSAGE);
+      // Zero-Copy-View statt zweiter 25-MiB-Kopie im Arbeitsspeicher.
+      const view = new Uint8Array(data.buffer as ArrayBuffer, data.byteOffset, data.byteLength);
+      return new Response(view, {
+        headers: {
+          // Nur PDF/PNG/JPEG mit eigenem Typ, alles andere als Binärdaten; immer als Download.
+          "Content-Type": fileResponseHeaders(a.mime, a.filename)["Content-Type"],
+          "Content-Disposition": contentDisposition(a.filename),
+          "Content-Length": String(data.length),
+          "Cache-Control": "no-store",
+          "Referrer-Policy": "no-referrer",
+          "X-Content-Type-Options": "nosniff",
+        },
+      });
+    } finally {
+      release();
+    }
   }
   const r = await resolveApiCard(req, id, req.method === "POST");
   if (r instanceof NextResponse) return r;
   const visible = await getVisibleFieldKeys(r.board.id);
   if (req.method === "POST") {
-    const raw = await readLimitedBody(req, MAX_UPLOAD_BYTES + 65536, API_UPLOAD_READ_TIMEOUT_MS);
-    if (!raw.ok)
-      return apiError(
-        raw.reason === "too_large" ? 413 : 400,
-        "Upload zu groß oder unlesbar.",
-      );
-    let data: FormData;
-    try {
-      data = await new Request(req.url, {
-        method: "POST",
-        headers: { "content-type": req.headers.get("content-type") ?? "" },
-        body: raw.body,
-      }).formData();
-    } catch {
-      return apiError(
-        400,
-        "multipart/form-data mit file und kind erforderlich.",
+    const internal = internalApiContext(req);
+    const release = internal ? null : apiAttachmentUploadSlots.tryAcquire(`user:${r.ctx.user.id}`);
+    if (!internal && !release) {
+      return NextResponse.json(
+        { error: "Gerade werden zu viele Anhänge hochgeladen. Bitte kurz warten und erneut versuchen." },
+        { status: 503, headers: { "Retry-After": "30" } },
       );
     }
-    if (
-      [...data.keys()].some((k) => k !== "file" && k !== "kind" && k !== "uploadPurpose") ||
-      data.getAll("file").length !== 1 ||
-      data.getAll("kind").length !== 1 ||
-      data.getAll("uploadPurpose").length > 1
-    )
-      return apiError(400, "file und kind sowie optional uploadPurpose=receipt erforderlich.");
-    const kind = z
-      .enum(["finance_request", "annex_a", "annex_b", "student_card", "other"])
-      .safeParse(data.get("kind"));
-    const purpose = data.get("uploadPurpose");
-    if (purpose != null && (purpose !== "receipt" || data.get("kind") !== "other"))
-      return apiError(400, "Quittungen benötigen kind=other und uploadPurpose=receipt.");
-    if (r.card.lockedAt && purpose !== "receipt") return apiError(409, new CardFrozenError().message);
-    const file = data.get("file");
-    if (!kind.success || !(file instanceof File))
-      return apiError(400, "Ungültige Datei oder Kategorie.");
-    if (!visible.has(purpose === "receipt" ? "receipts" : CARD_ATTACHMENT_FIELD[kind.data]))
-      return apiError(400, "Anhangfeld ist deaktiviert.");
-    const error = await validateUploadContent(
-      file,
-      kind.data === "student_card" ? AUSWEIS_MIME : PDF_MIME,
-    );
-    if (error) return apiError(400, error);
-    if (kind.data === "finance_request" && await isPortalCard(r.card.id)) return apiError(409, PORTAL_FINANCE_REQUEST_MESSAGE);
-    // Zugangsdaten nach dem (bis zu 25 MiB großen) Body erneut prüfen; Schreibrecht und
-    // Felder prüft storeApiAttachment zusätzlich unter der Kartensperre.
-    const ctx = await revalidateApiWrite(r.ctx, r.board.id, "Karte nicht gefunden.");
-    if (ctx instanceof NextResponse) return ctx;
     try {
-      return NextResponse.json(
-        {
-          attachment: attachmentMetadata(
-            await storeApiAttachment(r.card.id, ctx.user.id, kind.data, file, purpose === "receipt" ? "receipt" : undefined, internalApiContext(req) ? "mcp" : "api", r.board.id),
-          ),
-        },
-        { status: 201 },
+      const data = await readAttachmentForm(req);
+      if (data instanceof NextResponse) return data;
+      if (
+        [...data.keys()].some((k) => k !== "file" && k !== "kind" && k !== "uploadPurpose") ||
+        data.getAll("file").length !== 1 ||
+        data.getAll("kind").length !== 1 ||
+        data.getAll("uploadPurpose").length > 1
+      )
+        return apiError(400, "file und kind sowie optional uploadPurpose=receipt erforderlich.");
+      const kind = z
+        .enum(["finance_request", "annex_a", "annex_b", "student_card", "other"])
+        .safeParse(data.get("kind"));
+      const purpose = data.get("uploadPurpose");
+      if (purpose != null && (purpose !== "receipt" || data.get("kind") !== "other"))
+        return apiError(400, "Quittungen benötigen kind=other und uploadPurpose=receipt.");
+      if (r.card.lockedAt && purpose !== "receipt") return apiError(409, new CardFrozenError().message);
+      const file = data.get("file");
+      if (!kind.success || !(file instanceof File))
+        return apiError(400, "Ungültige Datei oder Kategorie.");
+      if (!visible.has(purpose === "receipt" ? "receipts" : CARD_ATTACHMENT_FIELD[kind.data]))
+        return apiError(400, "Anhangfeld ist deaktiviert.");
+      const error = await validateUploadContent(
+        file,
+        kind.data === "student_card" ? AUSWEIS_MIME : PDF_MIME,
       );
-    } catch (error) {
-      return apiError(
-        409,
-        error instanceof PortalFinanceRequestError || error instanceof AttachmentFieldHiddenError ? error.message : "Upload konnte nicht gespeichert werden. Karte erneut laden.",
-      );
+      if (error) return apiError(400, error);
+      if (kind.data === "finance_request" && await isPortalCard(r.card.id)) return apiError(409, PORTAL_FINANCE_REQUEST_MESSAGE);
+      // Zugangsdaten nach dem (bis zu 25 MiB großen) Body erneut prüfen; Schreibrecht und
+      // Felder prüft storeApiAttachment zusätzlich unter der Kartensperre.
+      const ctx = await revalidateApiWrite(r.ctx, r.board.id, "Karte nicht gefunden.");
+      if (ctx instanceof NextResponse) return ctx;
+      try {
+        return NextResponse.json(
+          {
+            attachment: attachmentMetadata(
+              await storeApiAttachment(r.card.id, ctx.user.id, kind.data, file, purpose === "receipt" ? "receipt" : undefined, internal ? "mcp" : "api", r.board.id),
+            ),
+          },
+          { status: 201 },
+        );
+      } catch (error) {
+        return apiError(
+          409,
+          error instanceof PortalFinanceRequestError || error instanceof AttachmentFieldHiddenError ? error.message : "Upload konnte nicht gespeichert werden. Karte erneut laden.",
+        );
+      }
+    } finally {
+      release?.();
     }
   }
   const p = pagination(req);

@@ -123,7 +123,9 @@ test("audit round 1 (fork E): application portal hardening", { timeout: 240_000 
     // ORL-034: Rückzug, Neu stellen und Änderung prüfen die Jahressperre des alten Boards.
     const version = (await currentVersion(submitted.cardId))!;
     const replacement = await createDraftFromCard(submitted.cardId, "replacement", draftFromVersion(version, await versionItems(version.id)), b.location.id);
+    assert.equal((await loadDraft(replacement))!.studentCardPath, null, "replacement draft must not clone source student_card across boards");
     await saveDraft(replacement, (await loadDraft(replacement))!.revision, draftData(), b.location.id);
+    await replaceDraftStudentCard(replacement, new File([Buffer.from("%PDF-1.4 replacement-b")], "ersatz.pdf", { type: "application/pdf" }));
     await db.update(s.boards).set({ closedAt: new Date() }).where(eq(s.boards.id, a.boardId));
     const cardsOnB = async () => (await db.select({ id: s.cards.id }).from(s.cards).where(eq(s.cards.boardId, b.boardId))).length;
     const countBefore = await cardsOnB();

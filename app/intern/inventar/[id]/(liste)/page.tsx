@@ -12,13 +12,14 @@ import {
   canEditInventoryBoard,
 } from "@/lib/inventory";
 import { getVisibleInventoryFieldKeys } from "@/lib/inventory-fields";
-import { maskHiddenInventoryFields } from "@/lib/inventory-field-projection";
+import { maskHiddenInventoryFields, projectDisplayAvailability } from "@/lib/inventory-field-projection";
 import {
   countInventoryItems,
   getInventoryNumbering,
   getInventoryOptions,
   listInventoryGroupNames,
   listInventoryItems,
+  type InventoryItemView,
 } from "@/lib/inventory-items";
 import {
   countUntrackedLoans,
@@ -35,15 +36,18 @@ import { CollapsibleSection } from "@/components/board/CollapsibleSection";
 import { CountPill } from "@/components/ui/Badge";
 
 /** Nach dem Maskieren nur die im Board angezeigten Felder an den Client geben. */
-function toBoardRow(it: BoardItemRow): BoardItemRow {
+function toBoardRow(it: InventoryItemView, visible: ReadonlySet<string>): BoardItemRow {
+  const masked = maskHiddenInventoryFields(it, visible);
   return {
-    id: it.id, name: it.name, groupName: it.groupName, number: it.number,
-    serialNumber: it.serialNumber, vendor: it.vendor, categoryIds: it.categoryIds,
-    categoryNames: it.categoryNames, locationId: it.locationId,
-    locationName: it.locationName, availability: it.availability,
-    quantity: it.quantity, availableQuantity: it.availableQuantity,
-    openDefects: it.openDefects, activeBorrower: it.activeBorrower,
-    activeUntil: it.activeUntil, price: it.price, purchaseDate: it.purchaseDate,
+    id: masked.id, name: masked.name, groupName: masked.groupName, number: masked.number,
+    serialNumber: masked.serialNumber, vendor: masked.vendor, categoryIds: masked.categoryIds,
+    categoryNames: masked.categoryNames, locationId: masked.locationId,
+    locationName: masked.locationName,
+    availability: projectDisplayAvailability(it, visible),
+    quantity: masked.quantity,
+    availableQuantity: visible.has("availability") ? masked.availableQuantity : null,
+    openDefects: masked.openDefects, activeBorrower: masked.activeBorrower,
+    activeUntil: masked.activeUntil, price: masked.price, purchaseDate: masked.purchaseDate,
   };
 }
 
@@ -221,7 +225,7 @@ export default async function InventoryBoardPage({
           loan_status: toOpts(options.loan_status),
         }}
         groupNames={visible.has("group") ? groupNames : []}
-        items={items.map((item) => toBoardRow(maskHiddenInventoryFields(item, visible)))}
+        items={items.map((item) => toBoardRow(item, visible))}
       />
     </div>
   );

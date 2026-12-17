@@ -46,6 +46,7 @@ const de = (iso: string | null) => (iso ? iso.split("-").reverse().join(".") : "
 // --- Einstellungen und Unterregister (nur Admin) ----------------------------
 
 export async function setResolutionsPublic(user: User, enabled: boolean, confirmation: unknown): Promise<void> {
+  if (typeof enabled !== "boolean") throw new ResolutionError("Ungültige Änderung.");
   const error = typedConfirmationError(confirmation, enabled ? "ÖFFENTLICH" : "VERBERGEN");
   if (error) throw new ResolutionError(error.error);
   await db.transaction(async (tx) => {
@@ -169,10 +170,25 @@ export async function addRegisterAccess(user: User, registerId: number, subject:
 
 export async function updateRegisterAccess(user: User, registerId: number, accessId: number, level: unknown): Promise<void> {
   const accessLevel = parseAccessLevel(level);
-  if (!accessLevel || !Number.isSafeInteger(accessId)) throw new ResolutionError("Ungültige Freigabe.");
+  if (!accessLevel || !Number.isSafeInteger(accessId) || accessId < 1 || accessId > 2147483647) throw new ResolutionError("Ungültige Freigabe.");
   await db.transaction(async (tx) => {
     await liveUser(tx, user, true);
     await lockRegister(tx, registerId);
+    const [grant] = await tx
+      .select({ id: resolutionRegisterAccess.id, userId: resolutionRegisterAccess.userId, groupId: resolutionRegisterAccess.groupId })
+      .from(resolutionRegisterAccess)
+      .where(and(eq(resolutionRegisterAccess.id, accessId), eq(resolutionRegisterAccess.registerId, registerId)))
+      .for("update");
+    if (!grant) return;
+    if (grant.userId != null) {
+      const [target] = await tx.select({ id: users.id }).from(users).where(and(eq(users.id, grant.userId), eq(users.isActive, true), eq(users.isSystem, false))).for("share");
+      if (!target) throw new ResolutionError("Die Person ist nicht verfügbar.");
+    } else if (grant.groupId != null) {
+      const [target] = await tx.select({ id: groups.id }).from(groups).where(and(activeRows.groups, eq(groups.id, grant.groupId))).for("share");
+      if (!target) throw new ResolutionError("Die Gruppe ist nicht verfügbar.");
+    } else {
+      return;
+    }
     await tx.update(resolutionRegisterAccess).set({ accessLevel }).where(and(eq(resolutionRegisterAccess.id, accessId), eq(resolutionRegisterAccess.registerId, registerId)));
   });
 }

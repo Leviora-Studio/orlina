@@ -103,7 +103,7 @@ export async function canViewAvatar(viewer: User, targetId: number): Promise<boo
         and (k.owner_id = ${v} or k.id in (select cashbook_id from cashbook_access where (k.closed_at is null or access_level <> 'office') and (user_id = ${v} or group_id in (select group_id from vg))))
         and (
           ((k.owner_id = ${sysId} or k.owner_id <> ${v}) and (k.owner_id = ${t} or k.id in (select cashbook_id from cashbook_access where (k.closed_at is null or access_level <> 'office') and (user_id = ${t} or group_id in (select group_id from tg)))))
-          or exists (select 1 from cashbook_entries ce where ce.cashbook_id = k.id and (ce.creator_id = ${t} or ce.second_signer_id = ${t}))
+          or exists (select 1 from cashbook_entries ce where ce.cashbook_id = k.id and (ce.creator_id = ${t} or (ce.second_signer_id = ${t} and ce.second_signed_at is not null)))
           or exists (select 1 from cashbook_activity ca where ca.cashbook_id = k.id and ca.user_id = ${t})
         ))
       or exists (select 1 from resolution_registers rr

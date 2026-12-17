@@ -6,6 +6,7 @@ import { getCurrentUser } from "@/lib/auth";
 import { getAccessibleBoards } from "@/lib/authz";
 import { consumePendingAuthorization, readPendingAuthorization, storePendingAuthorization, validateAuthorization } from "@/lib/mcp-oauth";
 import { MAX_LOGIN_NEXT_BYTES } from "@/lib/auth/session";
+import { clientKey, rateLimit } from "@/lib/rate-limit";
 import { consentAction } from "./actions";
 import { McpConsent } from "@/components/McpConsent";
 export const dynamic = "force-dynamic";
@@ -37,11 +38,28 @@ export default async function AuthorizePage({
   if (!user) {
     const query = new URLSearchParams(Object.entries(auth.request));
     const direct = `/oauth/authorize?${query}`;
-    const next = pendingKey
-      ? `/oauth/authorize?pending=${pendingKey}`
-      : Buffer.byteLength(direct, "utf8") <= MAX_LOGIN_NEXT_BYTES
-        ? direct
-        : `/oauth/authorize?pending=${storePendingAuthorization(auth.request)}`;
+    let next: string;
+    if (pendingKey) {
+      next = `/oauth/authorize?pending=${pendingKey}`;
+    } else if (Buffer.byteLength(direct, "utf8") <= MAX_LOGIN_NEXT_BYTES) {
+      next = direct;
+    } else {
+      const ipKey = await clientKey("mcp-pending-auth");
+      const stored = rateLimit(ipKey, 30, 60_000) ? storePendingAuthorization(auth.request, ipKey) : null;
+      if (!stored) {
+        return (
+          <main className="flex min-h-screen items-center justify-center bg-app px-4 py-12">
+            <div className="card w-full max-w-md rounded-2xl p-8 text-center shadow-lg">
+              <h1 className="text-xl font-bold text-primary">Zu viele Verbindungsanfragen</h1>
+              <p className="mt-3 text-sm text-secondary">
+                Bitte warte einen Moment und starte die Verbindung erneut aus deiner Anwendung.
+              </p>
+            </div>
+          </main>
+        );
+      }
+      next = `/oauth/authorize?pending=${stored}`;
+    }
     redirect(
       `/api/auth/login?next=${encodeURIComponent(next)}`,
     );

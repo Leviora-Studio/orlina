@@ -11,6 +11,7 @@ import { isDbId } from "@/lib/db-id";
 import {
   canEditInventoryBoard,
   getInventoryBoardById,
+  InventoryForbiddenError,
 } from "@/lib/inventory";
 import {
   getAvailableItemQuantity,
@@ -55,7 +56,7 @@ async function loanContext(loanId: unknown) {
   if (!isDbId(Number(loanId))) return null;
   const loan = await getLoanById(Number(loanId));
   const item = loan ? await editableItem(user, loan.itemId) : null;
-  return loan && item ? { userId: user.id, loan, item } : null;
+  return loan && item ? { userId: user.id, sessionVersion: user.sessionVersion, loan, item } : null;
 }
 
 async function defectContext(defectId: unknown) {
@@ -141,8 +142,14 @@ export async function deleteLoanConfirmedAction(loanId:number,confirmation?:unkn
   await requireUser();
   const invalid=deleteConfirmationError(confirmation);if(invalid)return invalid;
   const ctx=await loanContext(loanId);if(!ctx)denied();
-  const {loan,item,userId}=ctx;
-  await deleteLoan(loan.id,userId);revItem(item);redirect(`/intern/inventar/item/${item.id}`);
+  const {loan,item,userId,sessionVersion}=ctx;
+  try {
+    await deleteLoan(loan.id,userId,sessionVersion);
+  } catch (e) {
+    if (e instanceof InventoryForbiddenError) denied();
+    throw e;
+  }
+  revItem(item);redirect(`/intern/inventar/item/${item.id}`);
 }
 
 export async function approveLoanAction(fd: FormData): Promise<void> {
@@ -161,8 +168,13 @@ export async function approveLoanAction(fd: FormData): Promise<void> {
 export async function rejectLoanAction(fd: FormData): Promise<void> {
   const ctx = await loanContext(fd.get("loanId"));
   if (!ctx) denied();
-  const { loan, item } = ctx;
-  await rejectLoan(loan.id);
+  const { loan, item, userId, sessionVersion } = ctx;
+  try {
+    await rejectLoan(loan.id, userId, sessionVersion);
+  } catch (e) {
+    if (e instanceof InventoryForbiddenError) denied();
+    throw e;
+  }
   revItem(item);
 }
 

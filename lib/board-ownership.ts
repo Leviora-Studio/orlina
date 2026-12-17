@@ -54,7 +54,7 @@ export async function changeOwnership(actor:User,kind:OwnershipKind,id:number,ta
       const successor=[...owners].filter(x=>x!==targetId).sort((a,b)=>a-b)[0];
       await tx.update(t).set({ownerId:successor}).where(and(eq(t.id,id),isNull(t.deletedAt)));
       await tx.delete(m).where(and(eq(m.boardId,id),eq(m.userId,successor)));
-      if(kind==="inventory")await tx.update(boards).set({ownerId:successor}).where(eq(boards.inventoryBoardId,id));
+      if(kind==="inventory")await tx.update(boards).set({ownerId:successor}).where(and(eq(boards.inventoryBoardId,id),isNull(boards.deletedAt)));
     }
     await tx.delete(m).where(and(eq(m.boardId,id),eq(m.userId,targetId)));
   });

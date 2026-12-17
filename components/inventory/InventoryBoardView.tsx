@@ -9,6 +9,7 @@ import Link from "next/link";
 import { Fragment, memo, useCallback, useDeferredValue, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import type { InventoryItemView } from "@/lib/inventory-items";
+import type { DisplayAvailability } from "@/lib/inventory-field-projection";
 import { segmentClass, segmentedGroupClass } from "@/components/ui/Segmented";
 import { Select } from "@/components/Select";
 import { Badge, CountPill } from "@/components/ui/Badge";
@@ -25,13 +26,19 @@ type OptionKind = keyof GroupedOpts;
 
 /** Schlanke Zeilen-Projektion fürs Board: nur die hier angezeigten/gefilterten
  *  Felder gehen an den Client (Notizen, Zustandsnotiz usw. bleiben serverseitig). */
-export type BoardItemRow = Pick<
-  InventoryItemView,
-  | "id" | "name" | "groupName" | "number" | "serialNumber" | "vendor"
-  | "categoryIds" | "categoryNames" | "locationId" | "locationName"
-  | "availability" | "quantity" | "availableQuantity" | "openDefects"
-  | "activeBorrower" | "activeUntil" | "price" | "purchaseDate"
->;
+export type BoardItemRow = Omit<
+  Pick<
+    InventoryItemView,
+    | "id" | "name" | "groupName" | "number" | "serialNumber" | "vendor"
+    | "categoryIds" | "categoryNames" | "locationId" | "locationName"
+    | "availability" | "quantity" | "availableQuantity" | "openDefects"
+    | "activeBorrower" | "activeUntil" | "price" | "purchaseDate"
+  >,
+  "availability" | "availableQuantity"
+> & {
+  availability: DisplayAvailability | null;
+  availableQuantity: number | null;
+};
 
 type Col = { key: string; label: string; always?: boolean };
 
@@ -49,12 +56,16 @@ const COLUMNS: Col[] = [
   { key: "vendor", label: "Händler" },
 ];
 
-const AVAIL_OPTIONS = [
-  { value: "", label: "Verfügbarkeit: alle" },
-  { value: "available", label: "verfügbar" },
-  { value: "lent", label: "entliehen" },
-  { value: "not_lendable", label: "nicht entleihbar" },
-];
+function availOptions(showLendable: boolean) {
+  return [
+    { value: "", label: "Verfügbarkeit: alle" },
+    { value: "available", label: "verfügbar" },
+    { value: "lent", label: "entliehen" },
+    showLendable
+      ? { value: "not_lendable", label: "nicht entleihbar" }
+      : { value: "unavailable", label: "nicht verfügbar" },
+  ];
+}
 
 const itemHref = (id: number) => `/intern/inventar/item/${id}`;
 
@@ -174,14 +185,14 @@ export function InventoryBoardView({
       name,
       items: its,
       total: its.reduce((s, i) => s + i.quantity, 0),
-      available: its.reduce((s, i) => s + i.availableQuantity, 0),
+      available: its.reduce((s, i) => s + (i.availableQuantity ?? 0), 0),
     }));
     const single = singles.map((it) => ({
       key: `i:${it.id}`,
       name: null as string | null,
       items: [it],
       total: it.quantity,
-      available: it.availableQuantity,
+      available: it.availableQuantity ?? 0,
     }));
     return [...grouped, ...single].sort((a, b) =>
       (a.name ?? a.items[0].name).localeCompare(b.name ?? b.items[0].name),
@@ -216,6 +227,8 @@ export function InventoryBoardView({
   const showCat = visibleFields.includes("category") && options.category.length > 0;
   const showLoc = visibleFields.includes("location") && options.location.length > 0;
   const showAvail = visibleFields.includes("availability");
+  const showLendable = visibleFields.includes("lendable");
+  const availabilityFilterOptions = useMemo(() => availOptions(showLendable), [showLendable]);
   const stale = query !== deferredQuery;
 
   return (
@@ -259,7 +272,7 @@ export function InventoryBoardView({
             placeholder="Verfügbarkeit: alle"
             value={fAvail}
             onChange={setFAvail}
-            options={AVAIL_OPTIONS}
+            options={availabilityFilterOptions}
           />
         )}
         <div className="ml-auto flex flex-wrap items-center gap-2">
@@ -352,6 +365,7 @@ export function InventoryBoardView({
                             count={g.items.length}
                             total={g.total}
                             available={g.available}
+                            showAvail={showAvail}
                             open={isOpen}
                             colSpan={cols.length}
                             onToggle={toggleExpand}
@@ -419,6 +433,7 @@ const GroupRow = memo(function GroupRow({
   count,
   total,
   available,
+  showAvail,
   open,
   colSpan,
   onToggle,
@@ -428,6 +443,7 @@ const GroupRow = memo(function GroupRow({
   count: number;
   total: number;
   available: number;
+  showAvail: boolean;
   open: boolean;
   colSpan: number;
   onToggle: (key: string) => void;
@@ -450,9 +466,11 @@ const GroupRow = memo(function GroupRow({
             <span className="font-semibold text-primary">{name}</span>
             <CountPill label={`${count} Einträge`}>{count}</CountPill>
             <Badge tone="neutral" className="tabular-nums">{total} Stück</Badge>
-            <Badge tone={available > 0 ? "success" : "warning"} className="tabular-nums">
-              {available} verfügbar
-            </Badge>
+            {showAvail && (
+              <Badge tone={available > 0 ? "success" : "warning"} className="tabular-nums">
+                {available} verfügbar
+              </Badge>
+            )}
           </span>
         </button>
       </td>
@@ -525,7 +543,8 @@ function renderCell(key: string, it: BoardItemRow) {
     case "current_holder":
       return it.activeBorrower ?? DASH;
     case "availability":
-      if (it.quantity > 1)
+      if (it.availability == null) return DASH;
+      if (it.quantity > 1 && it.availableQuantity != null)
         return (
           <QuantityAvailabilityBadge
             available={it.availableQuantity}

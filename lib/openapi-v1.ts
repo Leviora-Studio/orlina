@@ -765,7 +765,7 @@ Der Token gilt nur im Rahmen der Rechte seines Nutzers. Die Anmeldung an dieser 
           visibleFields: {
             type: "array",
             description:
-              "Am Board aktivierte Kartenfelder (bei eingerichtetem Quittungsbereich auch `receipts`). Nicht enthaltene Felder werden weder gelesen noch geschrieben. Ausnahme: `event_date` ist ein reines UI-Feld und wird über REST/MCP weder ausgegeben noch geschrieben.",
+              "Am Board aktivierte Kartenfelder (bei eingerichtetem Quittungsbereich auch `receipts`). Nicht enthaltene Felder werden weder gelesen noch geschrieben. Ausnahmen: `event_date` und `submitter_email` sind reine UI-Felder und werden über REST/MCP weder ausgegeben noch geschrieben.",
             items: { type: "string", enum: FIELD_KEYS },
           },
         },

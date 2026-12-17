@@ -10,7 +10,7 @@ import { canManageArea, canManageMeeting, requireArea, lockAreaSettings, require
 import {getVisibleFieldKeys} from "@/lib/board-fields";
 import {sanitizeMultiLine} from "@/lib/text";
 import {financeMotionFields,validFinanceMotion} from "./finance-motion";
-import { touchMeeting } from "./service";
+import { requireMeetingRevision, touchMeeting } from "./service";
 import { scheduleFinancialCard,finishFinancialMove } from "./finance-status";
 
 export async function saveFinanceConfiguration(user:User,areaId:number,boardId:number|null,sourceIds:number[],targetId:number|null,motionTemplate?:string) {
@@ -34,12 +34,13 @@ export async function saveFinanceConfiguration(user:User,areaId:number,boardId:n
   });
 }
 export async function markFinanceTopic(user:User,topicId:number,enabled:boolean,revision:number) {
+  const validRevision=requireMeetingRevision(revision);
   const {topic,meeting}=await requireTopic(user,topicId,true);
   if(topic.isMiscellaneous)throw new MeetingError("Sonstiges bleibt der letzte öffentliche TOP und kann nicht als Finanzanträge-TOP markiert werden.");
   if(!meeting||topic.parentId!=null||topic.isFinanceItem)throw new MeetingError("Bitte einen Haupt-TOP dieser Sitzung auswählen.");
   if(enabled&&!["scheduled","treated"].includes(topic.state))throw new MeetingError("Bitte den Haupt-TOP zuerst einplanen.");
   await db.transaction(async tx=>{
-    const {live,area}=await touchMeeting(tx,meeting.id,revision,true,{user,mode:"write"});
+    const {live,area}=await touchMeeting(tx,meeting.id,validRevision,true,{user,mode:"write"});
     const rows=await tx.select().from(meetingTopics).where(trashAnd(activeRows.meetingTopics, eq(meetingTopics.meetingId,meeting.id)));
     // Vertrauliche TOPs bleiben für Personen ohne Verwaltungsrecht unerwähnt (Meldung wie bei fehlendem Zugriff).
     const manage=canManageArea(live!,area!);
@@ -69,11 +70,12 @@ export async function financeCandidates(user:User,topicId:number) {
 }
 /** Meeting revision, duplicate check, TOP and card status/date are committed together. */
 export async function planFinanceCard(user:User,topicId:number,cardId:number,revision:number) {
+  const validRevision=requireMeetingRevision(revision);
   const {topic,meeting}=await requireTopic(user,topicId,true);
   if(!meeting||!topic.isFinanceTopic||!["scheduled","treated"].includes(topic.state))throw new MeetingError("Bitte einen eingeplanten Finanzanträge-TOP wählen.");
   if(!meeting.startsAt)throw new MeetingError("Bitte zuerst das Sitzungsdatum festlegen.");
   const result=await db.transaction(async tx=>{
-    const {live,area}=await touchMeeting(tx,meeting.id,revision,true,{user,mode:"write"});
+    const {live,area,meeting:liveMeeting}=await touchMeeting(tx,meeting.id,validRevision,true,{user,mode:"write"});
     const [parent]=await tx.select().from(meetingTopics).where(trashAnd(activeRows.meetingTopics, eq(meetingTopics.id,topicId)));
     if(!parent?.isFinanceTopic||parent.parentId!=null||!["scheduled","treated"].includes(parent.state))throw new MeetingError("Der Finanzanträge-TOP wurde geändert. Bitte neu laden.");
     if(parent.confidential&&!canManageArea(live!,area!))throw new MeetingError("Kein Zugriff.");
@@ -93,7 +95,7 @@ export async function planFinanceCard(user:User,topicId:number,cardId:number,rev
     const [max]=await tx.select({position:sql<number>`coalesce(max(${meetingTopics.position}),-1)+1`}).from(meetingTopics).where(trashAnd(activeRows.meetingTopics, eq(meetingTopics.meetingId,meeting.id)));
     const [created]=await tx.insert(meetingTopics).values({meetingId:meeting.id,parentId:topicId,section:parent.section,confidential:parent.confidential,title:"Finanzantrag",motion:area!.financeMotionTemplate,isFinanceItem:true,financeCardId:card.id,state:"scheduled",kind:"decision",createdBy:live!.id,position:max.position}).returning({id:meetingTopics.id});
     await tx.insert(meetingTopicCards).values({topicId:created.id,cardId:card.id});
-    const move=await scheduleFinancialCard(tx,live!,card.id,meeting,topicId);
+    const move=await scheduleFinancialCard(tx,live!,card.id,liveMeeting,topicId);
     return {id:created.id,...move};
   });
   await finishFinancialMove(result);

@@ -239,6 +239,23 @@ export async function updateInventoryAccessLevelAction(boardId: number, accessId
   await requireInventorySettingsAccess(boardId);
   const accessLevel = parseAccessLevel(formData.get("accessLevel"));
   if (!accessLevel || !isDbId(accessId)) return;
-  await db.update(inventoryBoardAccess).set({ accessLevel }).where(and(eq(inventoryBoardAccess.id, accessId), eq(inventoryBoardAccess.boardId, boardId)));
+  await db.transaction(async (tx) => {
+    const [grant] = await tx
+      .select({ id: inventoryBoardAccess.id, userId: inventoryBoardAccess.userId, groupId: inventoryBoardAccess.groupId })
+      .from(inventoryBoardAccess)
+      .where(and(eq(inventoryBoardAccess.id, accessId), eq(inventoryBoardAccess.boardId, boardId)))
+      .for("update");
+    if (!grant) return;
+    if (grant.userId != null) {
+      const [target] = await tx.select({ id: users.id }).from(users).where(and(eq(users.id, grant.userId), eq(users.isActive, true), eq(users.isSystem, false))).for("share");
+      if (!target) return;
+    } else if (grant.groupId != null) {
+      const [target] = await tx.select({ id: groups.id }).from(groups).where(trashAnd(activeRows.groups, eq(groups.id, grant.groupId))).for("share");
+      if (!target) return;
+    } else {
+      return;
+    }
+    await tx.update(inventoryBoardAccess).set({ accessLevel }).where(and(eq(inventoryBoardAccess.id, accessId), eq(inventoryBoardAccess.boardId, boardId)));
+  });
   revAccess(boardId);
 }

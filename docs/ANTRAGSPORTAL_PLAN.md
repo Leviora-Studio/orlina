@@ -36,7 +36,7 @@ mitzupflegen. Migrationen beginnen bei `0121`.
 | Öffentliche Sicht | Eingereichte Angaben sind immer sichtbar (IBAN gekürzt). Genehmigte Beträge und Bescheid erst **nach der Sperre**. |
 | Änderungen | In ausdrücklich gewählten **Änderungsspalten** (0..n) als neue Fassung, höchstens **10** Fassungen. Kartendaten wechseln auf den neuen Stand, das alte PDF bleibt als „veraltet“. |
 | Rückzug | Von der Einreichung bis zur Kartensperre. Begründung freiwillig. Keine Reaktivierung. Offene, unbehandelte Finanz-TOPs werden automatisch „Zurückgezogen“. |
-| Neu stellen | „Zurückziehen und neuen Antrag mit diesen Daten anlegen“: Der alte Antrag wird erst **bei verbindlicher Einreichung des neuen** zurückgezogen. Der Ausweis wird übernommen. |
+| Neu stellen | „Zurückziehen und neuen Antrag mit diesen Daten anlegen“: Der alte Antrag wird erst **bei verbindlicher Einreichung des neuen** zurückgezogen. E-Mail, IBAN und Studierendenausweis werden neu eingegeben/hochgeladen (kein Board-Übergang fremder Ausweise). |
 | Pflichtspalten | Sperrspalte(n), Abgelehnt (muss Sperrspalte sein), Zurückgezogen, Verfallen, Zahlungen abgeschlossen, Quittungsquellen und -ziel (bei aktivem Quittungsbereich). |
 | Kassenbuch | Bescheid wird mitkopiert. Button „Überweisungsdaten aus Anlage B übernehmen“ füllt **nur** Kontoinhaber, IBAN und Bank. |
 | Exporte und Reports | Reihenfolge: Antragsdeckblatt → Bescheid → eingereichter Antrag. Im Kassenbuch-Report steht der Buchungsbeleg davor. Ungesperrte Bescheide sind als Entwurf gekennzeichnet. |

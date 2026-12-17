@@ -115,7 +115,7 @@ const budgetPlan = {
     correction: { type:"object", additionalProperties:false, required:["reason","confirmation"], properties:{reason:{type:"string",minLength:1,maxLength:4000},confirmation:{type:"string",const:"BESTÄTIGEN"}} },
     allocations: { type: "array", maxItems: 100, items: {
       type: "object", additionalProperties: false, required: ["amountCents", "budgetTitle"],
-      properties: { accountId: { type:"integer", minimum:1, maximum:2147483647, description:"Optional; fehlt es, gilt das gespeicherte Konto der Zeile bzw. das Standardkonto des Boards." }, amountCents: { type: "integer", minimum: 0, maximum: MAX_AMOUNT_CENTS }, budgetTitle: { type: "string", minLength: 1, maxLength: 200 } },
+      properties: { accountId: { type:"integer", minimum:1, maximum:2147483647, description:"Optional; fehlt es, gilt das Standardkonto des Boards (bei Altboards ersatzweise das sichtbare Kartenkonto) — nicht das zuvor gespeicherte Konto der Zeile." }, amountCents: { type: "integer", minimum: 0, maximum: MAX_AMOUNT_CENTS }, budgetTitle: { type: "string", minLength: 1, maxLength: 200 } },
     } },
   },
 };
@@ -237,7 +237,7 @@ export const extraPaths = {
   "/api/v1/cards/{id}/lock": {
     post: {
       tags: ["Karten"], operationId: "lockApplicationCard", summary: "Antrag dauerhaft sperren",
-      description: "Irreversible. Requires write scope, live board write access, active application board and the current lock column. No unlock operation exists. A configured Nextcloud archive trigger runs only once the status is published, after the lock transaction commits. After locking, only column/position changes and new receipts are allowed. Cashbook functions are not exposed.",
+      description: "Irreversible. Requires write scope, live board write access, active application board and the current lock column. No unlock operation exists. A configured Nextcloud archive trigger runs only once the status is published, after the lock transaction commits. After locking, only column/position changes, new receipts, and reasoned append-only budget-plan corrections (PATCH /api/v1/cards/{id}/budget-plan) are allowed. Cashbook functions are not exposed.",
       parameters: [pathId()], requestBody: body({ type: "object", additionalProperties: false, required: ["confirm", "expectedStatusId"], properties: { confirm: { const: true }, expectedStatusId: integerId, acknowledgeUnsigned: { const: true, description: "Antragsportal: Sperren trotz noch nicht signiertem Antragsbescheid ausdrücklich bestätigen." } } }),
       responses: { ...responses({ type: "object", required: ["ok"], properties: { ok: { const: true } } }), 413: payloadTooLarge },
     },

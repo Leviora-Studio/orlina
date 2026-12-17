@@ -15,7 +15,7 @@ import { db, pool } from "../lib/db";
 import * as s from "../lib/db/schema";
 import { createBoardFromTemplate } from "../lib/boards";
 import { generateSealCertificate } from "../lib/seal";
-import { createDraft, createDraftFromCard, loadDraft, purgeExpiredDrafts, saveDraft } from "../lib/application-portal/drafts";
+import { createDraft, createDraftFromCard, loadDraft, purgeExpiredDrafts, replaceDraftStudentCard, saveDraft } from "../lib/application-portal/drafts";
 import { amendmentGateTx, draftState, previewDraftPdf, submitDraft } from "../lib/application-portal/submission";
 import { withdrawApplication } from "../lib/application-portal/withdrawal";
 import { currentVersion, draftFromVersion, versionItems, versionPayload } from "../lib/application-portal/versions";
@@ -171,10 +171,14 @@ test("application portal: draft, sealed submission, immutability, amendment, rep
     assert.equal(gate.allowed, false);
 
     // Zurückziehen und neu stellen: Rückzug erst mit der Einreichung des neuen Antrags.
+    // Ersatzentwürfe übernehmen nie den gespeicherten Studierendenausweis (kein Board-Übergang fremder Ausweise).
     const replacementToken = await createDraftFromCard(card.id, "replacement", draftFromVersion(v2, await versionItems(v2.id)), location.id);
     let replacement = (await loadDraft(replacementToken))!;
+    assert.equal(replacement.studentCardPath, null);
+    assert.equal(replacement.studentCardSha256, null);
     assert.equal((await db.select().from(s.cards).where(eq(s.cards.id, card.id)))[0].withdrawnAt, null);
     await saveDraft(replacementToken, replacement.revision, draftData(), location.id);
+    await replaceDraftStudentCard(replacementToken, new File([Buffer.from("%PDF-1.4 replacement-card")], "ersatz-ausweis.pdf", { type: "application/pdf" }));
     replacement = (await loadDraft(replacementToken))!;
     const replacementState = await draftState(replacementToken);
     const replaced = await submitDraft(replacementToken, { revision: replacement.revision, dataHash: replacementState.hash, declarationVersion: settings.declarationVersion, accepted: true });

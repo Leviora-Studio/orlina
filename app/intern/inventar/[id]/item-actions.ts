@@ -12,6 +12,7 @@ import { activeRows } from "@/lib/trash-visibility";
 import {
   canEditInventoryBoard,
   getInventoryBoardById,
+  InventoryForbiddenError,
   lockLiveInventoryWriter,
 } from "@/lib/inventory";
 import { getVisibleInventoryFieldKeys } from "@/lib/inventory-fields";
@@ -209,7 +210,12 @@ export async function deleteInventoryItemAction(
   const itemId = Number(formData.get("itemId"));
   const item = await getInventoryItemById(itemId);
   if (!item || !(await editableBoard(user, item.boardId))) return NO_ACCESS;
-  await deleteInventoryItem(itemId, user.id);
+  try {
+    await deleteInventoryItem(itemId, user.id, user.sessionVersion);
+  } catch (e) {
+    if (e instanceof InventoryForbiddenError) return NO_ACCESS;
+    throw e;
+  }
   revalidatePath(`/intern/inventar/${item.boardId}`);
   return { ok: true };
 }

@@ -13,13 +13,14 @@ import { formatCents } from "@/lib/money";
 
 export type FinanceDetails = { cardId:number; applicant:string; account:string; budgetTitle:string; amount:string };
 /** Never copy source data into shared TOP content. Re-evaluate board and field visibility on every read/export. */
-export async function projectFinanceTopics<T extends {title:string;isFinanceItem:boolean;financeCardId:number|null;motion?:string}>(user:User,topics:T[]):Promise<(T&{financeDetails?:FinanceDetails})[]> {
+export async function projectFinanceTopics<T extends {title:string;isFinanceItem:boolean;financeCardId:number|null;motion?:string}>(user:User,topics:T[],accessedBoards?:Set<number>):Promise<(T&{financeDetails?:FinanceDetails})[]> {
   const ids=topics.flatMap(t=>t.isFinanceItem&&t.financeCardId!=null?[t.financeCardId]:[]);
   if(!ids.length)return topics.map(t=>t.isFinanceItem?{...t,title:"Finanzantrag (nicht mehr verfügbar)",...(t.motion!==undefined?{motion:renderFinanceMotion(t.motion,{})}:{})}:t);
   const rows=await db.select({card:cards,board:boards}).from(cards).innerJoin(boards,trashAnd(activeRows.boards, eq(boards.id,cards.boardId))).where(trashAnd(activeRows.cards, inArray(cards.id,ids)));
   const result=new Map<number,{title:string;financeDetails:FinanceDetails;values:Record<string,string>}>();
   for(const board of [...new Map(rows.map(r=>[r.board.id,r.board])).values()]) {
     if(!await canAccessBoard(user,board))continue;
+    accessedBoards?.add(board.id);
     const fields=await getVisibleFieldKeys(board.id);
     if (board.isApplicationBoard) fields.add("planned_budget");
     for(const {card} of rows.filter(r=>r.board.id===board.id)) {

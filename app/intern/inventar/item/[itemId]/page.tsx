@@ -6,7 +6,7 @@ import { requireUser } from "@/lib/auth";
 import { isDbId } from "@/lib/db-id";
 import { canEditInventoryBoard, requireInventoryBoardAccess } from "@/lib/inventory";
 import { getVisibleInventoryFieldKeys } from "@/lib/inventory-fields";
-import { maskHiddenInventoryFields } from "@/lib/inventory-field-projection";
+import { maskInventoryItemDetail } from "@/lib/inventory-field-projection";
 import {
   getInventoryItemById,
   getInventoryItemView,
@@ -65,7 +65,7 @@ export default async function InventoryItemPage({
     <>
       <ItemDetail
         canEdit={canEdit}
-        item={maskHiddenInventoryFields(view, visible)}
+        item={maskInventoryItemDetail(view, visible, canEdit)}
       boardName={board.name}
       visibleFields={Array.from(visible)}
       options={{

@@ -57,9 +57,10 @@ function uploadExtension(originalName: string, mime?: string): string {
  * des Namens erhalten („bericht.html" → „bericht.html.pdf").
  */
 export function canonicalUploadName(name: string, mime: string): string {
+  const safe = displayFileName(name);
   const allowed = UPLOAD_EXTENSIONS[mime];
-  if (!allowed || allowed.includes(extensionOf(name))) return name;
-  return displayFileName(`${name}${allowed[0]}`);
+  if (!allowed || allowed.includes(extensionOf(safe))) return safe;
+  return displayFileName(`${safe}${allowed[0]}`);
 }
 
 /**

@@ -35,6 +35,7 @@ export function visibleDefaultTopics(defaults:DefaultTopic[],fullManager:boolean
  return defaults.filter(root=>!root.confidential).map(root=>({...root,children:root.children.filter(child=>!child.confidential)}));
 }
 const hasConfidentialDefault=(defaults:DefaultTopic[])=>defaults.some(root=>root.confidential||root.children.some(child=>child.confidential));
+const hasConfidentialMiscellaneous=(defaults:DefaultTopic[])=>defaults.some(root=>root.section==="public"&&root.confidential&&root.title.trim().toLocaleLowerCase("de")==="sonstiges");
 /**
  * Confidential default TOPs become TOPs that only the area management can see. Delegated settings
  * managers never see them in the UI and may not submit `confidential: true`; existing confidential
@@ -42,7 +43,7 @@ const hasConfidentialDefault=(defaults:DefaultTopic[])=>defaults.some(root=>root
  * "Sonstiges" TOP is never confidential.
  */
 export function mergeConfidentialDefaults(defaults:DefaultTopic[],stored:unknown,fullManager:boolean,includeMiscellaneous:boolean):DefaultTopic[]{
- if(includeMiscellaneous&&defaults.some(root=>root.section==="public"&&root.confidential&&root.title.trim().toLocaleLowerCase("de")==="sonstiges"))throw new MeetingError("Der Sonstiges-TOP kann nicht vertraulich sein.");
+ if(includeMiscellaneous&&hasConfidentialMiscellaneous(defaults))throw new MeetingError("Der Sonstiges-TOP kann nicht vertraulich sein.");
  if(fullManager)return defaults;
  if(hasConfidentialDefault(defaults))throw new MeetingError("Vertrauliche Standard-TOPs kann nur die Bereichsverwaltung festlegen, ändern oder entfernen.");
  const parsed=defaultTopicsInput.safeParse(stored);
@@ -73,6 +74,7 @@ export function mergeConfidentialDefaults(defaults:DefaultTopic[],stored:unknown
  }
  const checked=defaultTopicsInput.safeParse(merged);
  if(!checked.success)throw new MeetingError("Bitte Titel, Dauer und maximal 200 Standard-TOPs prüfen.");
+ if(includeMiscellaneous&&hasConfidentialMiscellaneous(checked.data))throw new MeetingError("Der Sonstiges-TOP kann nicht vertraulich sein.");
  return checked.data;
 }
 export function checkConfidentialDefaults(defaults:DefaultTopic[],stored:unknown,fullManager:boolean,includeMiscellaneous:boolean){

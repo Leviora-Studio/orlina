@@ -17,6 +17,7 @@ import { deriveKey } from "@/lib/crypto";
 import { generateToken } from "@/lib/token";
 import { rateLimit } from "@/lib/rate-limit";
 import { activeRows } from "@/lib/trash-visibility";
+import { getVisibleFieldKeys } from "@/lib/board-fields";
 import { DRAFT_RETENTION_DAYS, MAX_DRAFTS_PER_DAY, emptyDraft, normalizeDraft, type DraftData } from "@/lib/application-portal/model";
 import { listPortalLocations, type PortalLocation } from "@/lib/application-portal/settings";
 
@@ -210,7 +211,9 @@ export async function purgeExpiredDrafts(now = new Date()): Promise<number> {
 /**
  * Vorausgefüllter Entwurf aus der aktuellen Fassung eines Antrags: als neue Fassung
  * (Änderung) oder als komplett neuer Antrag (Zurückziehen und neu stellen).
- * Der Studierendenausweis wird als eigene Kopie übernommen.
+ * Nur eine Änderung (bleibt auf demselben Board) übernimmt bei sichtbarem Ausweisfeld
+ * eine eigene Kopie des Studierendenausweises; ein Ersatzantrag kann ein anderes
+ * Zielboard wählen und verlangt deshalb immer einen neuen Upload (wie E-Mail/IBAN).
  */
 export async function createDraftFromCard(cardId: number, mode: "amendment" | "replacement", data: DraftData, locationId: number | null): Promise<string> {
   const [card] = await db.select({ id: cards.id, boardId: cards.boardId }).from(cards).where(and(activeRows.cards, eq(cards.id, cardId)));
@@ -225,17 +228,19 @@ export async function createDraftFromCard(cardId: number, mode: "amendment" | "r
   const safeLocationId = locationId != null && allowedLocations.some((loc) => loc.id === locationId) ? locationId : null;
   const clientHash = await draftClientHash();
   takeDraftQuota(clientHash);
-  const [studentCard] = await db.select().from(attachments).where(and(eq(attachments.cardId, cardId), eq(attachments.kind, "student_card")));
   let prepared: PreparedCard | null = null;
-  if (studentCard) {
-    // Neutraler Anzeigename statt des gespeicherten Dateinamens: Dieser kann eine (inzwischen)
-    // ausgeblendete Antragsnummer enthalten und erscheint im Entwurf, in der Vorschau und im Antrags-PDF.
-    const name = slotFileName("student_card", studentCard.filename, null, studentCard.mime);
-    const rel = join("drafts", randomUUID(), draftDiskName(name));
-    await mkdir(dirname(absPath(rel)), { recursive: true });
-    await copyFile(absPath(studentCard.path), absPath(rel));
-    const bytes = await readFile(absPath(rel));
-    prepared = { path: rel, name, mime: studentCard.mime, size: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex") };
+  if (mode === "amendment" && (await getVisibleFieldKeys(card.boardId)).has("student_card")) {
+    const [studentCard] = await db.select().from(attachments).where(and(activeRows.attachments, eq(attachments.cardId, cardId), eq(attachments.kind, "student_card")));
+    if (studentCard) {
+      // Neutraler Anzeigename statt des gespeicherten Dateinamens: Dieser kann eine (inzwischen)
+      // ausgeblendete Antragsnummer enthalten und erscheint im Entwurf, in der Vorschau und im Antrags-PDF.
+      const name = slotFileName("student_card", studentCard.filename, null, studentCard.mime);
+      const rel = join("drafts", randomUUID(), draftDiskName(name));
+      await mkdir(dirname(absPath(rel)), { recursive: true });
+      await copyFile(absPath(studentCard.path), absPath(rel));
+      const bytes = await readFile(absPath(rel));
+      prepared = { path: rel, name, mime: studentCard.mime, size: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex") };
+    }
   }
   return insertDraft({ mode, sourceCardId: cardId, locationId: safeLocationId, data: { ...data, invoiceChosen: true, receiptConfirmed: true }, card: prepared }, clientHash);
 }

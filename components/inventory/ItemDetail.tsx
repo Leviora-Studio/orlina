@@ -12,6 +12,17 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import type { ClientInventoryAttachment } from "@/lib/inventory-attachment-kinds";
 import type { InventoryItemView } from "@/lib/inventory-items";
+import type { DisplayAvailability } from "@/lib/inventory-field-projection";
+
+export type ClientInventoryItemDetail = Omit<
+  InventoryItemView,
+  "condition" | "lendable" | "availability" | "availableQuantity"
+> & {
+  condition: InventoryItemView["condition"] | null;
+  lendable: boolean | null;
+  availability: DisplayAvailability | null;
+  availableQuantity: number | null;
+};
 import type { DefectView, InternalInventoryLoan } from "@/lib/inventory-loans";
 import {
   LOAN_STAGE_LABEL,
@@ -82,7 +93,7 @@ export function ItemDetail({
   canEdit = true,
 }: {
   canEdit?: boolean;
-  item: InventoryItemView;
+  item: ClientInventoryItemDetail;
   boardName: string;
   visibleFields: string[];
   options: GroupedOpts;
@@ -114,7 +125,7 @@ export function ItemDetail({
     stamm.push({ label: "Inventarnummer", value: item.number ? <span className="tabular-nums">{item.number}</span> : "—" });
   if (show("serial_number"))
     stamm.push({ label: "Seriennummer", value: item.serialNumber ? <span className="tabular-nums">{item.serialNumber}</span> : "—" });
-  if (show("condition"))
+  if (show("condition") && item.condition)
     stamm.push({
       label: "Zustand",
       value: (
@@ -150,18 +161,18 @@ export function ItemDetail({
     });
   if (show("location"))
     stamm.push({ label: "Standort", value: item.locationName || "—" });
-  if (show("lendable"))
+  if (show("lendable") && item.lendable != null)
     stamm.push({
       label: "Entleihbar",
       value: item.lendable ? "ja" : "nein",
     });
   if (item.quantity > 1)
     stamm.push({ label: "Stückzahl", value: <span className="tabular-nums">{item.quantity} Stück</span> });
-  if (show("availability") && item.condition === "active")
+  if (show("availability") && item.availability != null)
     stamm.push({
       label: "Verfügbarkeit",
       value:
-        item.quantity > 1 ? (
+        item.quantity > 1 && item.availableQuantity != null ? (
           <QuantityAvailabilityBadge
             available={item.availableQuantity}
             total={item.quantity}
@@ -373,12 +384,12 @@ export function ItemDetail({
                   name="quantity"
                   type="number"
                   min={1}
-                  max={item.availableQuantity}
+                  max={item.availableQuantity ?? 0}
                   defaultValue={1}
                   className="input tabular-nums"
                 />
                 <p className="mt-1.5 text-xs text-muted">
-                  {item.availableQuantity} von {item.quantity} verfügbar.
+                  {item.availableQuantity ?? 0} von {item.quantity} verfügbar.
                 </p>
               </div>
             )}
@@ -386,7 +397,7 @@ export function ItemDetail({
           <div className="flex justify-end">
             <SubmitButton
               className="btn-primary"
-              disabled={item.quantity > 1 && item.availableQuantity <= 0}
+              disabled={item.quantity > 1 && (item.availableQuantity ?? 0) <= 0}
             >
               Entleihen
             </SubmitButton>

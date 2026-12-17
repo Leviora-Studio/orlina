@@ -7,7 +7,7 @@ import { formatDateTime } from "@/lib/dates";
 import { FileAuditList } from "@/components/FileAuditList";
 import type { FileAuditView } from "@/lib/file-audit-display";
 
-type Activity = { id: number; type: string; detail: string | null; createdAt: Date; userId: number | null; username: string | null; avatarPath: string | null };
+type Activity = { id: number; type: string; detail: string | null; createdAt: Date; userId: number | null; username: string | null; hasAvatar: boolean };
 
 function PlanningSnapshot({ lines, label }: { lines: string[]; label: string }) {
   return <div className="min-w-0 space-y-2">
@@ -25,7 +25,7 @@ export function CardActivity({ activity, visibleFields, applicationBoard, fileLo
         const display = cardActivityDisplay(event.type, visibleActivityDetail(event, visibleFields, applicationBoard));
         return <li key={event.id} className="py-5 first:pt-0 last:pb-0">
           <div className="flex items-start gap-3">
-            <Avatar username={event.username??"System"} src={event.userId&&event.avatarPath?`/api/avatar/${event.userId}`:null} size={28} className="mt-0.5 shrink-0"/>
+            <Avatar username={event.username??"System"} src={event.userId&&event.hasAvatar?`/api/avatar/${event.userId}`:null} size={28} className="mt-0.5 shrink-0"/>
             <div className="min-w-0 flex-1 space-y-2">
               <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1"><h3 className="text-sm font-semibold text-primary">{display.title}</h3><time dateTime={event.createdAt.toISOString()} className="shrink-0 text-xs text-muted">{formatDateTime(event.createdAt,"medium")}</time></div>
               <p className="text-xs text-muted">{event.username??"System"}</p>

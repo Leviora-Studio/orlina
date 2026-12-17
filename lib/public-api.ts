@@ -95,18 +95,21 @@ export type LimitedBody =
  */
 /** Kleine JSON-/Formular-Bodies (öffentliche API, OAuth) müssen in dieser Zeit vollständig ankommen. */
 export const PUBLIC_JSON_READ_TIMEOUT_MS = 30_000;
+/** Maximale Pause ohne neue Daten-Chunks (verhindert Slow-POST-Slot-Blockierung ohne Puffer-Proxy). */
+export const DEFAULT_READ_IDLE_TIMEOUT_MS = 15_000;
 
 export async function readLimitedBody(
   req: Request,
   maxBytes: number,
   timeoutMs?: number,
+  idleTimeoutMs?: number,
 ): Promise<LimitedBody> {
   const reader = req.body?.getReader();
   if (!reader) return { ok: true, body: new ArrayBuffer(0) };
   const chunks: Uint8Array[] = [];
   let total = 0;
-  // Optionale Gesamtfrist: Ein langsam tröpfelnder Client hält sonst begrenzte
-  // Plätze (z. B. für große MCP-Uploads) beliebig lange.
+  // Optionale Gesamtfrist + Inaktivitätsfrist je Chunk: Ein langsam tröpfelnder oder
+  // pausierender Client hält sonst begrenzte Plätze (z. B. für Uploads) beliebig lange.
   let timer: ReturnType<typeof setTimeout> | undefined;
   const expired =
     timeoutMs != null
@@ -114,10 +117,27 @@ export async function readLimitedBody(
           timer = setTimeout(() => resolve("timeout"), timeoutMs);
         })
       : null;
+  const effectiveIdleMs =
+    idleTimeoutMs ?? (timeoutMs != null ? Math.min(DEFAULT_READ_IDLE_TIMEOUT_MS, timeoutMs) : undefined);
   try {
     for (;;) {
-      const next = reader.read();
-      const result = expired ? await Promise.race([next, expired]) : await next;
+      const next: Promise<ReadableStreamReadResult<Uint8Array>> = reader.read();
+      let idleTimer: ReturnType<typeof setTimeout> | undefined;
+      const idleExpired =
+        effectiveIdleMs != null
+          ? new Promise<"timeout">((resolve) => {
+              idleTimer = setTimeout(() => resolve("timeout"), effectiveIdleMs);
+            })
+          : null;
+      let result: ReadableStreamReadResult<Uint8Array> | "timeout";
+      try {
+        const racers: Promise<ReadableStreamReadResult<Uint8Array> | "timeout">[] = [next];
+        if (expired) racers.push(expired);
+        if (idleExpired) racers.push(idleExpired);
+        result = racers.length > 1 ? await Promise.race(racers) : await next;
+      } finally {
+        if (idleTimer) clearTimeout(idleTimer);
+      }
       if (result === "timeout") {
         next.catch(() => {});
         await reader.cancel().catch(() => {});

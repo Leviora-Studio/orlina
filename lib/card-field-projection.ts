@@ -74,16 +74,21 @@ export function apiBudgetPlanDetail(detail: string | null): string | null {
   return out.join("\n");
 }
 
+/** Aktivitätsarten ausgeblendeter Kartenfelder (entfallen in Web-UI und API vollständig). */
+export function hiddenFieldActivityTypes(visible: ReadonlySet<string>): string[] {
+  const hidden: string[] = [];
+  if (!visible.has("assignee")) hidden.push("assignee");
+  if (!visible.has("deadline")) hidden.push("deadline");
+  return hidden;
+}
+
 /**
  * Ereignisarten, die die externe API nicht ausgibt: Antragsportal (Bescheid, genehmigte Beträge,
  * Fassungen, Rückzug, Quittungszuordnung) und sessiongebundene Sitzungsverknüpfungen gehören nicht
  * zum Vertrag; Zuständigen-/Deadline-Ereignisse entfallen bei ausgeblendetem Feld vollständig.
  */
 export function apiHiddenActivityTypes(visible: ReadonlySet<string>): string[] {
-  const hidden = ["decision", "approved_amounts", "amendment", "withdrawn", "receipt_items", "meeting"];
-  if (!visible.has("assignee")) hidden.push("assignee");
-  if (!visible.has("deadline")) hidden.push("deadline");
-  return hidden;
+  return ["decision", "approved_amounts", "amendment", "withdrawn", "receipt_items", "meeting", ...hiddenFieldActivityTypes(visible)];
 }
 
 /** Historical free-form details can retain disabled values and private paths. */

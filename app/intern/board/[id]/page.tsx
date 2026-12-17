@@ -27,6 +27,7 @@ import { canConfigureInventorySettings, getInventoryBoardById } from "@/lib/inve
 import { getPriorities } from "@/lib/priorities";
 import { getAccounts } from "@/lib/accounts";
 import { getAssigneesForCards } from "@/lib/assignees";
+import { viewableAvatarIds } from "@/lib/avatar-visibility";
 import { formatCents } from "@/lib/money";
 import { KanbanBoard, type KanbanCard } from "@/components/kanban/KanbanBoard";
 import { NewCardButton } from "@/components/kanban/NewCardButton";
@@ -111,12 +112,20 @@ export default async function BoardPage({
   const visible = fieldRows.map((r) => r.k);
   const visibleSet = new Set(visible);
 
+  // hasAvatar nur freigeben, wenn canViewAvatar das Bild erlaubt (kein Existenzorakel).
+  const viewableAvatars = visibleSet.has("assignee")
+    ? await viewableAvatarIds(
+        user,
+        [...assigneeMap.values()].flatMap((list) => list.filter((a) => a.hasAvatar).map((a) => a.id)),
+      )
+    : new Set<number>();
+
   const kanbanCards: KanbanCard[] = cardRows.map((row) => {
     const r = maskHiddenCardFields(row, visibleSet);
     const assignees = (visibleSet.has("assignee") ? assigneeMap.get(r.id) ?? [] : []).map((a) => ({
       id: a.id,
       name: a.name || a.username,
-      hasAvatar: a.hasAvatar,
+      hasAvatar: a.hasAvatar && viewableAvatars.has(a.id),
     }));
     // Search text must obey the same visibility rules as displayed fields.
     const searchText = [

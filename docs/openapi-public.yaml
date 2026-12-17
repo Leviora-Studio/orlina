@@ -449,11 +449,12 @@ paths:
                       - field: feedback
                         message: Bitte Feedback eingeben.
         "404":
-          description: Der gewählte Bereich existiert nicht, ist deaktiviert oder nicht vollständig geroutet.
+          description: Der gewählte Bereich existiert nicht, ist deaktiviert oder nicht vollständig geroutet
+            (enthält optional `issues`).
           content:
             application/json:
               schema:
-                $ref: "#/components/schemas/ErrorResponse"
+                $ref: "#/components/schemas/ValidationError"
         "409":
           description: "Der `Idempotency-Key` wurde bereits für eine andere Einreichung verwendet — entweder
             mit abweichenden Daten oder von einem anderen Client. Ein Replay gibt den geheimen

@@ -7,7 +7,7 @@ import { env } from "@/lib/env";
 import { eq } from "drizzle-orm";
 import { db } from "@/lib/db";
 import { meetingDocuments, type User } from "@/lib/db/schema";
-import { liveMeetingUser, requireMeeting, visibleTopics } from "./access";
+import { liveMeetingUser, MeetingError, recheckFinanceSourceBoards, requireMeeting, visibleTopics } from "./access";
 import { agendaTopics, agendaSections, agendaSectionLabels } from "./agenda";
 import { topicKinds,topicStates } from "./validation";
 import { formatDateTime } from "@/lib/dates";
@@ -18,9 +18,13 @@ import { esc, escLines, factsHtml, footerTemplate, formatDateTimeDe, headerTempl
 
 export async function buildMeetingAgendaListPdf(user:User,id:number):Promise<Uint8Array>{
   const meeting=await requireMeeting(user,id,"manage");
-  const topics=agendaTopics(await visibleTopics(user,id),meeting);
+  const accessedBoards=new Set<number>();
+  const topics=agendaTopics(await visibleTopics(user,id,accessedBoards),meeting);
   const output=await renderAgendaListPdf(topics);
-  await requireMeeting(await liveMeetingUser(user),id,"manage");
+  const live=await liveMeetingUser(user);
+  const current=await requireMeeting(live,id,"manage");
+  if(current.revision!==meeting.revision)throw new MeetingError("Die Sitzung wurde zwischenzeitlich geändert. Bitte den Export erneut starten.");
+  await recheckFinanceSourceBoards(live,accessedBoards);
   return output;
 }
 /** Owner/admin export includes confidential TOPs; financial fields still use live board permissions. */
@@ -31,7 +35,8 @@ export async function buildMeetingAgendaPdf(user: User, id: number): Promise<Uin
 /** DESIGN.md §9.9: Protokollvorlage mit Bereichsüberschriften, TOP-Karten, Status-Chips und Abstimmungszeile. */
 async function chromiumMeetingAgendaPdf(user: User, id: number): Promise<Uint8Array> {
   const meeting = await requireMeeting(user,id,"manage");
-  const topics = agendaTopics(await visibleTopics(user,id),meeting);
+  const accessedBoards = new Set<number>();
+  const topics = agendaTopics(await visibleTopics(user,id,accessedBoards),meeting);
   const fmtTime = (date: Date) => date.toLocaleTimeString("de-DE",{timeZone:"Europe/Berlin",hour:"2-digit",minute:"2-digit"});
   const facts: [string,string][] = [
     ...(meeting.committee ? [["Gremium", meeting.committee] as [string,string]] : []),
@@ -115,13 +120,17 @@ async function chromiumMeetingAgendaPdf(user: User, id: number): Promise<Uint8Ar
     footerTemplate: footerTemplate({ title: meeting.title, createdAt: formatDateTimeDe() }),
     metadata: { title: `Protokollvorlage ${meeting.title}` },
   });
-  await requireMeeting(await liveMeetingUser(user),id,"manage");
+  const live = await liveMeetingUser(user);
+  const current = await requireMeeting(live,id,"manage");
+  if (current.revision !== meeting.revision) throw new MeetingError("Die Sitzung wurde zwischenzeitlich geändert. Bitte den Export erneut starten.");
+  await recheckFinanceSourceBoards(live, accessedBoards);
   return output;
 }
 
 async function legacyBuildMeetingAgendaPdf(user: User, id: number): Promise<Uint8Array> {
   const meeting = await requireMeeting(user,id,"manage");
-  const topics = agendaTopics(await visibleTopics(user,id),meeting);
+  const accessedBoards = new Set<number>();
+  const topics = agendaTopics(await visibleTopics(user,id,accessedBoards),meeting);
   const pdf = await PDFDocument.create();
   const regular = await pdf.embedFont(StandardFonts.Helvetica), bold = await pdf.embedFont(StandardFonts.HelveticaBold);
   // Gemeinsame Ausweich-Geometrie: 18 mm Rand, laufende Kopf- und Fußzeile wie in den übrigen pdf-lib-Dokumenten.
@@ -194,6 +203,9 @@ async function legacyBuildMeetingAgendaPdf(user: User, id: number): Promise<Uint
     p.drawText(createdAt,{x:(W-regular.widthOfTextAtSize(createdAt,8))/2,y:30,size:8,font:regular,color:muted});
     const label=`Seite ${i+1} von ${pages.length}`;p.drawText(label,{x:W-M-regular.widthOfTextAtSize(label,8),y:30,size:8,font:regular,color:muted});
   });
-  await requireMeeting(await liveMeetingUser(user),id,"manage");
+  const live=await liveMeetingUser(user);
+  const current=await requireMeeting(live,id,"manage");
+  if(current.revision!==meeting.revision)throw new MeetingError("Die Sitzung wurde zwischenzeitlich geändert. Bitte den Export erneut starten.");
+  await recheckFinanceSourceBoards(live,accessedBoards);
   return pdf.save();
 }

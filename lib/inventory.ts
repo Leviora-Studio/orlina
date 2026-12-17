@@ -184,6 +184,8 @@ export async function canEditInventoryBoard(user: User, board: InventoryBoard, r
   return canAccessInventoryBoard(user, board, "write", reader);
 }
 
+export class InventoryForbiddenError extends Error {}
+
 /**
  * Liest Person und Inventar in einer schreibenden Transaktion neu (FOR SHARE) und prüft das
  * Schreibrecht live: Eine Deaktivierung oder entzogene Freigabe während langsamer Vorarbeit
@@ -193,9 +195,10 @@ export async function lockLiveInventoryWriter(
   tx: Pick<typeof db, "select">,
   userId: number,
   boardId: number,
+  sessionVersion?: number,
 ): Promise<{ user: User; board: InventoryBoard } | null> {
   const [user] = await tx.select().from(users).where(eq(users.id, userId)).for("share");
   const [board] = await tx.select().from(inventoryBoards).where(trashAnd(activeRows.inventoryBoards, eq(inventoryBoards.id, boardId))).for("share");
-  if (!user?.isActive || !board || !(await canEditInventoryBoard(user, board, tx))) return null;
+  if (!user?.isActive || user.isSystem || (sessionVersion !== undefined && user.sessionVersion !== sessionVersion) || !board || !(await canEditInventoryBoard(user, board, tx))) return null;
   return { user, board };
 }

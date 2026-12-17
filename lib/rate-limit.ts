@@ -68,6 +68,7 @@ const FAMILY_CAPS: Record<string, number> = {
   "mcp-revoke": 5_000,
   "mcp-requests": 5_000,
   "mcp-attachment-download": 5_000,
+  "mcp-pending-auth": 5_000,
 };
 /** Interne, meist pro Nutzer gezählte Familien (pdf-save, cert-upload, …). */
 const DEFAULT_FAMILY_CAP = 2_000;
