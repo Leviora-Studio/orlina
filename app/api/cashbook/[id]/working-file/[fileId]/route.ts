@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Leviora Studio
 // Download einer Bearbeitungshilfe (inoffizielle Arbeitsdatei) eines Kassenbuchvorgangs.
 // Immer als Download mit der aus der Endung abgeleiteten MIME, nie inline.
+import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { and, eq } from "drizzle-orm";
 import { db } from "@/lib/db";
@@ -30,6 +31,8 @@ export async function GET(_request: Request, { params }: { params: Promise<{ id:
       : [];
     if (!file?.path || !file.mime) return new Response("Datei nicht verfügbar.", { status: 404, headers });
     const bytes = await readFile(absPath(file.path));
+    // Stored checksum (like official cashbook files): a modified file on disk is not delivered.
+    if (!file.sha256 || createHash("sha256").update(bytes).digest("hex") !== file.sha256) return new Response("Die gespeicherte Datei wurde verändert.", { status: 409, headers });
     return new Response(new Uint8Array(bytes), { headers: { ...headers, "Content-Type": file.mime, "Content-Disposition": contentDisposition(file.filename, "attachment") } });
   } catch {
     return new Response("Datei nicht verfügbar.", { status: 404, headers });

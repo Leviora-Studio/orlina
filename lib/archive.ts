@@ -225,15 +225,16 @@ async function archiveLocked(cardId: number, connection: ArchiveDb): Promise<voi
       await tx.insert(cardActivity).values({ cardId, userId: null, type: "archive", detail: `Nach Nextcloud archiviert: ${folder}` });
       await tx.delete(nextcloudArchiveJobs).where(eq(nextcloudArchiveJobs.cardId, cardId));
     });
-    console.log(`[archive] Karte #${cardId} nach Nextcloud archiviert: ${folder}`);
+    // Only the card ID: the folder name is built from card fields (title, applicant …).
+    console.log(`[archive] Karte #${cardId} nach Nextcloud archiviert.`);
   } catch (e) {
     // Erster Fehlschlag (vorher nicht „pending")? → Aktivitäts-Zeile schreiben.
     // Bei Folge-Retrys nur Zeitstempel aktualisieren (kein Feed-Spam).
     const firstFailure = !card.archivePending;
-    // Rohen WebDAV-/Nextcloud-Fehler NUR ins Server-Log (kann interne URLs/
-    // Pfade/Servicedetails enthalten). In DB/UI nur eine generische Meldung;
-    // Manager bekommen Details über „Verbindung testen" in den Board-Einstellungen.
-    console.error(`[archive] Karte #${cardId} fehlgeschlagen:`, e);
+    // Ins Server-Log nur Fehlerklasse, HTTP-Status und Fehlercode: WebDAV-Fehler tragen die
+    // Antwort (URL mit Karten-/Personennamen, Header), Datenbankfehler die Query-Parameter.
+    // In DB/UI nur eine generische Meldung; Manager prüfen über „Verbindung testen".
+    console.error(`[archive] Karte #${cardId} fehlgeschlagen: ${logSafeError(e)}`);
     const generic =
       "Nextcloud-Archivierung fehlgeschlagen (wird automatisch erneut versucht) — bitte Verbindung und Zugangsdaten prüfen.";
     await connection.transaction(async tx => {
@@ -245,6 +246,18 @@ async function archiveLocked(cardId: number, connection: ArchiveDb): Promise<voi
       if (failed && firstFailure) await tx.insert(cardActivity).values({ cardId, userId: null, type: "archive_failed", detail: generic });
     });
   }
+}
+
+/**
+ * Log-safe summary of an archive/worker error: class, HTTP status (WebDAV) and error code only.
+ * Messages and attached responses can contain remote URLs, card/person names or query parameters.
+ */
+export function logSafeError(error: unknown): string {
+  if (!(error instanceof Error)) return typeof error;
+  const { status, code, cause } = error as { status?: unknown; code?: unknown; cause?: { code?: unknown } };
+  // SQLSTATE (pg, also wrapped by Drizzle in `cause`) or a Node/fetch system code such as ECONNRESET.
+  const errorCode = [code, cause?.code].find((value): value is string => typeof value === "string" && /^[A-Z0-9_]{1,40}$/.test(value));
+  return `${error.name}${typeof status === "number" ? ` (HTTP ${status})` : ""}${errorCode ? ` (code ${errorCode})` : ""}`;
 }
 
 /**
@@ -261,7 +274,7 @@ export async function retryPendingArchives(): Promise<number> {
     .orderBy(asc(nextcloudArchiveJobs.requestedAt), asc(cards.id));
   for (const c of pending) {
     await maybeArchive(c.id).catch((e) =>
-      console.error(`[archive-retry] Karte #${c.id}:`, e),
+      console.error(`[archive-retry] Karte #${c.id}: ${logSafeError(e)}`),
     );
   }
   if (pending.length > 0) {
@@ -282,7 +295,7 @@ export function startArchiveRetryScheduler(): void {
   const tick = () => {
     retryCashbookDocuments().then(()=>retryCashbookArchives()).catch(error=>console.error("[cashbook-archive] Worker failed",error instanceof Error?error.name:"Error"));
     retryPendingArchives().catch((e) =>
-      console.error("[archive-retry] Lauf fehlgeschlagen:", e),
+      console.error(`[archive-retry] Lauf fehlgeschlagen: ${logSafeError(e)}`),
     );
   };
   // Kurz nach Start einmal laufen (offene Fälle nach Neustart), dann alle 10 min.

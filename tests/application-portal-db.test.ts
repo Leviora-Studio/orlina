@@ -182,7 +182,8 @@ test("application portal: draft, sealed submission, immutability, amendment, rep
     const [withdrawn] = await db.select().from(s.cards).where(eq(s.cards.id, card.id));
     assert.ok(withdrawn.withdrawnAt);
     assert.equal(withdrawn.withdrawalSource, "replacement");
-    assert.match(withdrawn.withdrawalReason ?? "", /Ersetzt durch Antrag/);
+    assert.match(withdrawn.withdrawalReason ?? "", /^Ersetzt durch (Antrag \S+|einen neuen Antrag)$/);
+    assert.doesNotMatch(withdrawn.withdrawalReason ?? "", new RegExp(`#${replaced.cardId}\\b`), "never the internal card id");
     assert.equal((await db.select().from(s.applicationReplacements).where(and(eq(s.applicationReplacements.oldCardId, card.id), eq(s.applicationReplacements.newCardId, replaced.cardId)))).length, 1);
 
     // Rückzug über den Status-Link; gesperrte Karten können nicht zurückgezogen werden.

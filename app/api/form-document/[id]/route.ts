@@ -7,6 +7,7 @@ import { db } from "@/lib/db";
 import { formDocuments } from "@/lib/db/schema";
 import { absPath, contentDisposition } from "@/lib/attachments";
 import { parseApiId } from "@/lib/api";
+import { rateLimit, requestClientKey } from "@/lib/rate-limit";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -17,9 +18,13 @@ export const runtime = "nodejs";
  * inline angezeigt, alles andere als Download (+ nosniff gegen MIME-Sniffing).
  */
 export async function GET(
-  _request: Request,
+  request: Request,
   { params }: { params: Promise<{ id: string }> },
 ) {
+  // Öffentlich: Lesen großer Dateien je Client-IP begrenzen (wie Status-Anhänge).
+  if (!rateLimit(requestClientKey("form-document", request), 60, 60_000)) {
+    return new Response("Zu viele Abrufe. Bitte kurz warten.", { status: 429, headers: { "Retry-After": "60" } });
+  }
   const { id } = await params;
   const docId = parseApiId(id);
   if (docId == null) return new Response("Not found", { status: 404 });

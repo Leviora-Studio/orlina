@@ -9,7 +9,8 @@ export type AssigneeUser = {
   id: number;
   username: string;
   name: string | null;
-  avatarPath: string | null;
+  /** Nur das Kennzeichen, nie der Speicherpfad (Client-Props). */
+  hasAvatar: boolean;
 };
 
 /** User-IDs der Zugewiesenen einer Karte. */
@@ -23,7 +24,7 @@ export async function getAssigneeIds(cardId: number): Promise<number[]> {
 
 /** Zugewiesene Nutzer (mit Anzeige-Infos) einer Karte, alphabetisch. */
 export async function getCardAssignees(cardId: number): Promise<AssigneeUser[]> {
-  return db
+  const rows = await db
     .select({
       id: users.id,
       username: users.username,
@@ -34,6 +35,7 @@ export async function getCardAssignees(cardId: number): Promise<AssigneeUser[]> 
     .innerJoin(users, eq(users.id, cardAssignees.userId))
     .where(eq(cardAssignees.cardId, cardId))
     .orderBy(asc(users.username));
+  return rows.map(({ avatarPath, ...row }) => ({ ...row, hasAvatar: !!avatarPath }));
 }
 
 /** cardId → Zugewiesene (mit Infos), für mehrere Karten in EINER Query. */
@@ -56,7 +58,7 @@ export async function getAssigneesForCards(
     .orderBy(asc(users.username));
   for (const r of rows) {
     const list = map.get(r.cardId) ?? [];
-    list.push({ id: r.id, username: r.username, name: r.name, avatarPath: r.avatarPath });
+    list.push({ id: r.id, username: r.username, name: r.name, hasAvatar: !!r.avatarPath });
     map.set(r.cardId, list);
   }
   return map;

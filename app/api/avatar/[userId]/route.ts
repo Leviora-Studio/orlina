@@ -8,6 +8,7 @@ import { users } from "@/lib/db/schema";
 import { getCurrentUser } from "@/lib/auth";
 import { avatarAbsPath } from "@/lib/avatar";
 import { parseApiId } from "@/lib/api";
+import { rateLimit } from "@/lib/rate-limit";
 
 export const dynamic = "force-dynamic";
 
@@ -17,6 +18,8 @@ export async function GET(
 ) {
   const me = await getCurrentUser();
   if (!me) return new Response("Unauthorized", { status: 401 });
+  // Boards zeigen viele Profilbilder auf einmal; ein Durchprobieren aller IDs wird gebremst.
+  if (!rateLimit(`avatar:${me.id}`, 600, 60_000)) return new Response("Zu viele Abrufe.", { status: 429, headers: { "Retry-After": "60" } });
 
   const { userId } = await params;
   const uid = parseApiId(userId);

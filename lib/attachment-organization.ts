@@ -15,10 +15,15 @@ export function organizationName(raw: unknown): string | null {
   return name;
 }
 
+/** The WebDAV client turns these literal placeholders into real `/` or `\\` separators (see lib/nextcloud-config.ts). */
+const WEBDAV_SENTINELS = /__PATH_SEPARATOR_(?:POSIX|WINDOWS)__/gi;
+
 export function sanitizeSegment(s: string): string {
-  const cleaned = s.replace(/[\\/:*?"<>|\x00-\x1f\x7f]+/g, "_")
+  let cleaned = s.replace(/[\\/:*?"<>|\x00-\x1f\x7f]+/g, "_")
     .replace(/\.{2,}/g, "_").replace(/^\.+/, "")
     .replace(/\s+/g, " ").trim();
+  // Last, and until stable: the replacements above or a removed placeholder can join a new one.
+  for (let next = cleaned.replace(WEBDAV_SENTINELS, "_"); next !== cleaned; next = cleaned.replace(WEBDAV_SENTINELS, "_")) cleaned = next;
   let result = "";
   for (const char of cleaned) {
     if (result.length + char.length > 120 || Buffer.byteLength(result + char, "utf8") > 255) break;

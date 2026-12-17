@@ -25,6 +25,7 @@ export async function setOverviewMinPriceAction(
 }
 
 export async function toggleBoardOverviewAction(formData:FormData){
+  await requireAdmin();
   const value=formData.get("include");if(value!=="0"&&value!=="1")return {error:"Ungültige Änderung."};
   return setBoardOverviewConfirmedAction(Number(formData.get("boardId")),value==="1",formData.get("confirmation"));
 }

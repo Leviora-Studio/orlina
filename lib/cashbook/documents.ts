@@ -17,7 +17,8 @@ import { formatDateTime } from "@/lib/dates";
 import { formatCents } from "@/lib/money";
 import type { CashbookFile, CashbookMeetingSnapshot } from "@/lib/cashbook-types";
 import { copyAttachment, publishCopy, verifyCashbookFiles } from "./source-files";
-import { requireCashbook, requireCashbookEntry } from "./access";
+import { lockEntryInBook, requireCashbook, requireCashbookEntry } from "./access";
+import { isAccountYearArchived, isFiscalYearArchived } from "@/lib/archive-access";
 import { ReportPdf } from "@/lib/reports/pdf";
 const digest=(bytes:Buffer|string)=>createHash("sha256").update(bytes).digest("hex");
 /** Layout version of the generated Buchungsbeleg. Raising it lets every posted, dated entry receive a newly rendered voucher; earlier vouchers remain as former versions. */
@@ -34,10 +35,12 @@ export async function setCashbookMeeting(user:User,entryId:number,meetingId:numb
   const {entry,book}=await requireCashbookEntry(user,entryId);await requireCashbook(user,book.id,"write");
   const meeting=meetingId==null?null:await requireMeeting(user,meetingId);
   await db.transaction(async tx=>{
-    if(meeting){await tx.select().from(meetingAreas).where(eq(meetingAreas.id,meeting.areaId)).for("share");await tx.select().from(meetings).where(and(activeRows.meetings,eq(meetings.id,meeting.id))).for("share");await requireMeeting(user,meeting.id);}
+    // The live person (not the session snapshot) must still read the meeting and write the book.
+    const [actor]=await tx.select().from(users).where(eq(users.id,user.id)).for("share");if(!actor?.isActive)throw new Error("Kein aktiver Schreibzugriff.");
+    if(meeting){await tx.select().from(meetingAreas).where(eq(meetingAreas.id,meeting.areaId)).for("share");await tx.select().from(meetings).where(and(activeRows.meetings,eq(meetings.id,meeting.id))).for("share");await requireMeeting(actor,meeting.id);}
     await tx.select().from(cashbooks).where(and(activeRows.cashbooks,eq(cashbooks.id,book.id))).for("share");
-    const [actor]=await tx.select().from(users).where(eq(users.id,user.id)).for("share");if(!actor?.isActive)throw new Error("Kein aktiver Schreibzugriff.");await requireCashbook(actor,book.id,"write");
-    await tx.select().from(cashbookEntries).where(eq(cashbookEntries.id,entryId)).for("update");
+    await requireCashbook(actor,book.id,"write");
+    await lockEntryInBook(tx,entryId,book.id);
     await tx.execute(sql`select queue_cashbook_documents(${entryId})`);
     const [current]=await tx.select().from(cashbookSupplements).where(eq(cashbookSupplements.entryId,entryId)).for("update");
     if((current?.revision??-1)!==revision)throw new Error("Die Sitzungszuordnung wurde geändert. Bitte neu laden.");
@@ -74,7 +77,10 @@ export async function syncCashbookDocuments(entryId:number) {
       // Retroactive annex copies use the book owner's current board + field rights.
       if(entry.data.cardId!=null){
         const [source]=await db.select({card:cards,board:boards}).from(cards).innerJoin(boards,eq(boards.id,cards.boardId)).where(and(activeRows.cards,eq(cards.id,entry.data.cardId)));
-        if(source&&owner&&await canAccessBoard(asResourceViewer(owner),source.board)){
+        // Archive boundary: an open book never copies from a board of an archived fiscal year, even
+        // when its owner (system, admin) may read the archive.
+        const archiveAllowed=!!source&&(await isAccountYearArchived(book.accountId,book.year)||!await isFiscalYearArchived(source.board.fiscalYearId));
+        if(source&&owner&&archiveAllowed&&await canAccessBoard(asResourceViewer(owner),source.board)){
           const visible=await getVisibleFieldKeys(source.board.id);
           for(const attachment of await db.select().from(attachments).where(and(activeRows.attachments,eq(attachments.cardId,source.card.id)))){
             if(!["annex_a","annex_b"].includes(attachment.kind)||attachment.mime!=="application/pdf"||!isCardAttachmentVisible(attachment,visible))continue;
@@ -108,7 +114,9 @@ export async function syncCashbookDocuments(entryId:number) {
       const merged=[...state.files.filter(f=>!files.some(n=>n.id===f.id)).map(f=>({...f,obsolete:true})),...files];
       await db.transaction(async tx=>{
         const [liveBook]=await tx.select().from(cashbooks).where(and(activeRows.cashbooks,eq(cashbooks.id,book.id))).for("share");if(!liveBook)throw new Error("Kassenbuch nicht verfügbar.");
-        const [liveEntry]=await tx.select().from(cashbookEntries).where(eq(cashbookEntries.id,entryId)).for("share");
+        // The entry may have been carried into another year's book meanwhile (files were copied into this book's area).
+        const [liveEntry]=await tx.select().from(cashbookEntries).where(and(eq(cashbookEntries.id,entryId),eq(cashbookEntries.cashbookId,book.id))).for("share");
+        if(!liveEntry)throw new Error("Unterlagen wurden zwischenzeitlich geändert. Die Ergänzung wird erneut versucht.");
         const [liveJob]=await tx.select().from(cashbookDocumentJobs).where(eq(cashbookDocumentJobs.entryId,entryId)).for("update");
         const [liveState]=await tx.select().from(cashbookSupplements).where(eq(cashbookSupplements.entryId,entryId)).for("update");
         if(liveJob.revision!==job.revision||liveEntry.revision!==entry.revision||(liveState?.revision??-1)!==state.revision)throw new Error("Unterlagen wurden zwischenzeitlich geändert. Die Ergänzung wird erneut versucht.");

@@ -57,7 +57,9 @@ export function planResolutionHostRedirect(host: string | null, pathname: string
   const own = origin(process.env.RESOLUTIONS_BASE_URL);
   const portal = origin(process.env.PUBLIC_BASE_URL ?? process.env.APP_BASE_URL);
   if (!own || !host) return null;
-  const requestHost = host.split(",")[0].trim().toLowerCase();
+  // Ein anhängender Proxy ergänzt seinen Wert rechts: nur den letzten (vom vertrauenswürdigen
+  // Proxy gesetzten) Eintrag verwenden, nie einen vom Client vorangestellten.
+  const requestHost = (host.split(",").at(-1) ?? "").trim().toLowerCase();
   if (requestHost === own.host.toLowerCase()) {
     if (pathname === "/") return `${own.origin}${RESOLUTIONS_PATH}`;
     if (portal && portal.host.toLowerCase() !== requestHost && isPortalPath(pathname)) return `${portal.origin}${pathname}${search}`;

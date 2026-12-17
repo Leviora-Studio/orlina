@@ -15,7 +15,7 @@ import { deleteStoredFile, validateUploadContent, receiptFileName } from "@/lib/
 import { PDF_MIME } from "@/lib/constants";
 import { reportErrorMessage } from "@/lib/reports/errors";
 import type { CashbookConfig, CashbookRole } from "@/lib/cashbook-types";
-import { liveCashbookActor, requireCashbook, requireCashbookEntry } from "@/lib/cashbook/access";
+import { liveCashbookActor, lockEntryInBook, requireCashbook, requireCashbookEntry } from "@/lib/cashbook/access";
 import { cashbookCandidates } from "@/lib/cashbook/projection";
 import { currentVersion, versionPayload } from "@/lib/application-portal/versions";
 import { saveCashbookConfig, saveCashbookDraft, saveCashbookGrant, transitionCashbook, correctCashbookEntry, markCashbookInstructionIncorrect, activity } from "@/lib/cashbook/service";
@@ -69,7 +69,7 @@ catch (error) {
 export async function uploadBusinessReceiptAction(id: number, revision: number, _previous: CashbookActionState, data: FormData) { const user = await requireUser(); const { entry, book } = await requireCashbookEntry(user, id); await requireCashbook(user, book.id, "write"); if (entry.creatorId !== user.id || entry.state !== "draft" || !entry.data.business || entry.revision !== revision)
     return { error: "Der Geschäftsbedarfsentwurf ist nicht bearbeitbar." }; const file = data.get("file"); if (!(file instanceof File))
     return { error: "Bitte eine Quittung auswählen." }; const invalid = await validateUploadContent(file, PDF_MIME); if (invalid)
-    return { error: invalid }; const stored = await storeCashbookFile(book.id, id, Buffer.from(await file.arrayBuffer()), receiptFileName(entry.data.number, entry.files.filter(f => f.kind === "receipt").length + 1, file.name, "application/pdf"), "receipt"); const result = await run(async () => { await db.transaction(async (tx) => { await tx.select({id:cashbooks.id}).from(cashbooks).where(trashAnd(activeRows.cashbooks, eq(cashbooks.id,book.id))).for("share");await requireCashbook(await liveCashbookActor(tx,user),book.id,"write");const [fresh] = await tx.select().from(cashbookEntries).where(trashAnd(activeRows.cashbookEntries, eq(cashbookEntries.id, id))).for("update"); if (fresh.state !== "draft" || fresh.revision !== revision)
+    return { error: invalid }; const stored = await storeCashbookFile(book.id, id, Buffer.from(await file.arrayBuffer()), receiptFileName(entry.data.number, entry.files.filter(f => f.kind === "receipt").length + 1, file.name, "application/pdf"), "receipt"); const result = await run(async () => { await db.transaction(async (tx) => { await tx.select({id:cashbooks.id}).from(cashbooks).where(trashAnd(activeRows.cashbooks, eq(cashbooks.id,book.id))).for("share");await requireCashbook(await liveCashbookActor(tx,user),book.id,"write");const fresh = await lockEntryInBook(tx, id, book.id); if (fresh.state !== "draft" || fresh.revision !== revision)
     throw new Error("Der Vorgang wurde geändert."); await tx.update(cashbookEntries).set({ files: [...replaceInstructionFiles(fresh.files), stored], firstSignedAt: null, secondSignedAt: null, revision: revision + 1 }).where(eq(cashbookEntries.id, id)); await activity(tx, user, book.id, id, "receipt_uploaded", { filename: stored.filename, sha256: stored.sha256 }); }); }); if (result.error)
     await deleteStoredFile(stored.path); else await removeReplacedInstructions(entry.files); return result; }
 
@@ -82,7 +82,7 @@ export async function removeBusinessReceiptAction(id: number, revision: number, 
     await db.transaction(async tx => {
       await tx.select({id:cashbooks.id}).from(cashbooks).where(trashAnd(activeRows.cashbooks, eq(cashbooks.id,book.id))).for("share");
       await requireCashbook(await liveCashbookActor(tx,user),book.id,"write");
-      const [current] = await tx.select().from(cashbookEntries).where(trashAnd(activeRows.cashbookEntries, eq(cashbookEntries.id, id))).for("update");
+      const current = await lockEntryInBook(tx, id, book.id);
       if (current.state !== "draft" || current.revision !== revision) throw new Error("Der Vorgang wurde geändert oder bereits vorgelegt.");
       const receipt = current.files.find(file => file.id === fileId && file.kind === "receipt" && !file.obsolete);
       if (!receipt) throw new Error("Die Quittung ist nicht mehr verfügbar.");

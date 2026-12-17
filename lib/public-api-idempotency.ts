@@ -311,7 +311,8 @@ export function startIdempotencySweeper(): void {
   g.__idempotencySweeperStarted = true;
   const tick = () => {
     pruneExpiredIdempotencyKeys().catch((e) =>
-      console.error("[idempotency] Aufräumen fehlgeschlagen:", e),
+      // Class and SQLSTATE only: Drizzle messages carry query parameters.
+      console.error("[idempotency] Aufräumen fehlgeschlagen:", e instanceof Error ? e.name : "Error", (e as { cause?: { code?: unknown } })?.cause?.code ?? ""),
     );
   };
   tick();

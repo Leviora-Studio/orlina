@@ -43,6 +43,8 @@ test("application boards are admin-created with immutable attachment areas; publ
  await db.update(s.boardCardFields).set({visible:false}).where(and(eq(s.boardCardFields.boardId,appId),eq(s.boardCardFields.fieldKey,"other_pdfs")));
  assert.equal(isCardAttachmentVisible({kind:"other",uploadPurpose:"receipt"},await getVisibleFieldKeys(appId)),true,"receipts are independent of general files");
  const [normalStatus,appStatus]=await db.insert(s.boardStatuses).values([{boardId:normalId,name:"Inbox"},{boardId:appId,name:"Inbox"}]).returning();
+ // Pflichtspalten des Antragsportals; zugeordnet erst unten, damit die unvollständige Einrichtung geprüft wird.
+ const [lockStatus,rejectedStatus,withdrawnStatus,expiredStatus,completedStatus]=await db.insert(s.boardStatuses).values(["Gesperrt","Abgelehnt","Zurückgezogen","Verfallen","Abgeschlossen"].map((name,index)=>({boardId:appId,name,position:index+1,isLockColumn:index<2,isReceiptTrigger:index===0}))).returning();
  const [oldBoard]=await db.insert(s.boards).values({name:"Legacy",ownerId:admin.id,legacyFinanceFields:true}).returning();
  const [oldStatus]=await db.insert(s.boardStatuses).values({boardId:oldBoard.id,name:"Inbox"}).returning();
  await db.insert(s.boardCardFields).values(["applicant","submitter_email","finance_request","student_card"].map(fieldKey=>({boardId:oldBoard.id,fieldKey,visible:true})));
@@ -68,6 +70,10 @@ test("application boards are admin-created with immutable attachment areas; publ
    await assert.rejects(setApplicationModule(admin,"finance",true,state.revision,confirmation));
    assert.deepEqual(await getApplicationModuleState(),state);
   }
+  await assert.rejects(setApplicationModule(admin,"finance",true,state.revision,"BESTÄTIGEN"),/Standort/,"incomplete mandatory columns block activation");
+  assert.deepEqual(await getApplicationModuleState(),state);
+  assert.ok(lockStatus);
+  await db.update(s.boards).set({rejectedStatusId:rejectedStatus.id,withdrawnStatusId:withdrawnStatus.id,expiredStatusId:expiredStatus.id,completedStatusId:completedStatus.id,receiptToStatusId:completedStatus.id}).where(eq(s.boards.id,appId));
   await setApplicationModule(admin,"finance",true,state.revision,"BESTÄTIGEN");
   // Antragsportal: Das Finanzmodul erscheint nicht im bisherigen Formular und nicht in der öffentlichen API.
   assert.deepEqual(await listPublicLocations(),[]);

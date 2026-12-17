@@ -4,7 +4,8 @@
 import { readFile, stat } from "node:fs/promises";
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { resolveApiAttachment } from "@/lib/api-card-extras";
+import { resolveApiAttachment, STORED_FILE_MODIFIED_MESSAGE } from "@/lib/api-card-extras";
+import { verifyStoredApplicationPdf } from "@/lib/application-portal/verify";
 import { apiError } from "@/lib/api";
 import { absPath } from "@/lib/attachments";
 import { acquirePdfTextSlot, extractPdfText, PdfTextError } from "@/lib/pdf-text";
@@ -60,6 +61,9 @@ export async function attachmentTextApi(
     } catch {
       return apiError(404, "Datei nicht gefunden.");
     }
+    // Wie beim Download: veränderte gesiegelte Antrags-PDFs/Bescheide nicht auslesen.
+    if (!(await verifyStoredApplicationPdf(resolved.attachment.id, bytes)))
+      return apiError(409, STORED_FILE_MODIFIED_MESSAGE);
     const result = await extractPdfText(
       bytes,
       query.data.startPage,

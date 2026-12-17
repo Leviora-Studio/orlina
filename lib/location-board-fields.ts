@@ -5,6 +5,7 @@ import { and as trashAnd } from "drizzle-orm";
 import { and, eq } from "drizzle-orm";
 import { db } from "@/lib/db";
 import { boardCardFields, boards, boardStatuses, locations, feedbackAreas, type Board } from "@/lib/db/schema";
+import { boardRoleIssues } from "@/lib/application-board-roles";
 import { APPLICATION_BOARD_CARD_FIELD_KEYS, APPLICATION_REQUIRED_CARD_FIELD_KEYS, FEEDBACK_REQUIRED_CARD_FIELD_KEYS, INVENTORY_REQUIRED_CARD_FIELD_KEYS, CARD_FIELD_LABELS, type CardFieldKey } from "@/lib/constants";
 type Transaction = Parameters<Parameters<typeof db.transaction>[0]>[0];
 /** Routing and field settings serialize on the same board, including inactive routes. */
@@ -26,7 +27,13 @@ export async function lockRoutingTarget(tx: Transaction, boardId: number, status
  if(opts.applicationBoard&&!board.isApplicationBoard)return {error:"Im Finanzanträge-Formular sind nur Antragsboards als Ziel erlaubt."};
  const [status]=await tx.select({id:boardStatuses.id}).from(boardStatuses).where(trashAnd(activeRows.boardStatuses, and(eq(boardStatuses.id,statusId),eq(boardStatuses.boardId,boardId)))).limit(1);
  if(!status)return {error:"Die Spalte gehört nicht zum gewählten Board."};
+ // Das Antragsportal braucht vollständige Pflichtspalten (Sperre, Abgelehnt, Zurückgezogen, …).
+ if(opts.applicationBoard){const issues=await boardRoleIssues(board,tx);if(issues.length)return {error:`Für dieses Antragsboard fehlen Pflichtspalten: ${issues.join(" ")}`};}
  return {board};
+}
+/** Pflichtfelder eines Standort-Ziels: im Finanzanträge-Modul nur eingerichtete Dateibereiche. */
+export function requiredLocationFieldKeys(module:string,board:Pick<Board,"attachmentFields">):readonly string[]{
+ return module==="finance"?APPLICATION_REQUIRED_CARD_FIELD_KEYS.filter(key=>!["finance_request","student_card"].includes(key)||board.attachmentFields==null||board.attachmentFields.includes(key)):APPLICATION_REQUIRED_CARD_FIELD_KEYS;
 }
 /** Felder, die auf diesem Board nicht abschaltbar sind: Antragsboards und zugeordnete Standorte, Umfragen oder Inventare. */
 export async function getLocationRequiredFieldKeys(boardId:number,reader:Transaction|typeof db=db):Promise<readonly string[]>{

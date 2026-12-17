@@ -11,6 +11,7 @@ import { db } from "@/lib/db";
 import { accounts, boards, cardBudgetPlans, cardBudgetPositions, cards, financePlanItems, type User } from "@/lib/db/schema";
 import { activeRows } from "@/lib/trash-visibility";
 import { canEditBoard } from "@/lib/authz";
+import { getVisibleFieldKeys } from "@/lib/board-fields";
 import { noForecastStatusIds } from "@/lib/application-board-roles";
 import { parseBudgetPlan, type BudgetPlanAllocation } from "@/lib/card-budget-plan";
 import { currentVersion, versionItems } from "@/lib/application-portal/versions";
@@ -74,16 +75,24 @@ export async function budgetPlanWarnings(user: User, cardId: number, input: unkn
 
   const [current] = await db.select().from(cardBudgetPlans).where(trashAnd(activeRows.cardBudgetPlans, eq(cardBudgetPlans.cardId, cardId)));
   const before = current?.allocations ?? [];
-  const defaultAccountId = board.defaultAccountId ?? (board.legacyFinanceFields ? card.accountId : null);
+  // Hidden legacy card fields never feed the check (like writeBudgetPlan): otherwise the warning
+  // (account name, threshold) would reveal the hidden account or amounts.
+  const visible = await getVisibleFieldKeys(board.id);
+  const defaultAccountId = board.defaultAccountId ?? (board.legacyFinanceFields && visible.has("account") ? card.accountId : null);
   const version = await currentVersion(cardId);
   const items = version ? await versionItems(version.id) : [];
   let next: BudgetPlanAllocation[];
   try { next = normalizeItemAllocations(parseBudgetPlan(input, defaultAccountId), items, before, options.explicitItems === true); }
   catch { return []; } // Ungültige Eingaben meldet erst das Speichern.
   // Ohne bisherige Einplanung zählen in der Finanzübersicht noch Altwerte (Positionen bzw. Einzelwerte).
+  const legacy = (row: { approvedAmount: number | null; budgetTitle: string | null; accountId: number | null }): Row => ({
+    amount: visible.has("approved_amount") ? row.approvedAmount ?? 0 : 0,
+    budgetTitle: visible.has("budget_title") ? row.budgetTitle ?? "" : "",
+    accountId: visible.has("account") ? row.accountId : null,
+  });
   const old: Row[] = current ? before
-    : card.budgetMode === "positions" ? (await db.select().from(cardBudgetPositions).where(trashAnd(activeRows.cardBudgetPositions, eq(cardBudgetPositions.cardId, cardId)))).map(row => ({ amount: row.approvedAmount ?? 0, budgetTitle: row.budgetTitle ?? "", accountId: row.accountId }))
-    : [{ amount: card.approvedAmount ?? 0, budgetTitle: card.budgetTitle ?? "", accountId: card.accountId }];
+    : card.budgetMode === "positions" ? (await db.select().from(cardBudgetPositions).where(trashAnd(activeRows.cardBudgetPositions, eq(cardBudgetPositions.cardId, cardId)))).map(legacy)
+    : [legacy(card)];
 
   const year = await cardPlanYear(cardId);
   // Only accounts the shared writer would accept for this board (writeBudgetPlan): board selection,

@@ -162,8 +162,9 @@ export default async function StatusPage({
       </div>
 
       {/* Datei nachreichen (nur hinzufügen, nichts überschreiben/löschen).
-          Entfällt, sobald der Antrag archiviert ist. */}
-      <div className="card mt-6 space-y-3 p-6">
+          Entfällt, sobald der Antrag archiviert ist, und ganz, wenn das Board
+          den Bereich „Dateien (PDF)“ ausgeblendet hat. */}
+      {antrag.acceptsGeneralFiles && <div className="card mt-6 space-y-3 p-6">
         <h2 className="text-lg font-semibold">Dateien einreichen</h2>
         {isArchived && (
           <p className="text-sm text-slate-500">
@@ -177,13 +178,13 @@ export default async function StatusPage({
             </p>
             <PublicUploadForm token={token} />
           </PublicGate>
-      </div>
+      </div>}
 
       {/* Einreichen — nur wenn die aktuelle Spalte ein Gate aktiviert hat */}
       <PublicGate allowed={canResubmit} className="card mt-6 space-y-4 p-6">
         <h2 className="text-lg font-semibold">Unterlagen nachreichen</h2>
-        <p className="text-sm text-slate-500">Lade die nachgeforderten Unterlagen als PDF hoch und reiche sie anschließend ein. Dein Antrag wird dann als nachgereicht markiert.</p>
-        <PublicUploadForm token={token} purpose="resubmission" />
+        <p className="text-sm text-slate-500">{antrag.acceptsGeneralFiles ? "Lade die nachgeforderten Unterlagen als PDF hoch und reiche sie anschließend ein." : "Reiche die Nachreichung hier ein."} Dein Antrag wird dann als nachgereicht markiert.</p>
+        {antrag.acceptsGeneralFiles && <PublicUploadForm token={token} purpose="resubmission" />}
         <PublicSubmitForm token={token} purpose="resubmission" label="Nachreichung einreichen" />
       </PublicGate>
       <PublicGate allowed={canReceipt} className="card mt-6 space-y-4 border-brand-100 p-6">

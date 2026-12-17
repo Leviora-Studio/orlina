@@ -56,6 +56,7 @@ const FAMILY_CAPS: Record<string, number> = {
   // Live-Streams öffentlicher Statusseiten/Inventare (Verbindungsversuche je IP)
   "sse-public": 10_000,
   "status-attachment": 5_000,
+  "form-document": 5_000,
   // Bearer-API: Vorab-Limit je IP vor der Token-Abfrage, danach je Token
   "api-v1-ip": 5_000,
   "api-v1-token": 5_000,

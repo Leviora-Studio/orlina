@@ -671,7 +671,8 @@ components:
     PublicStatusDocument:
       type: object
       description: Ein öffentlich sichtbares Dokument des Vorgangs — exakt die Dateien, die auch die
-        Webansicht anbietet. Der Studierendenausweis ist NIE enthalten.
+        Webansicht anbietet. Der Studierendenausweis ist NIE enthalten, ebenso wenig Dateien aus
+        Bereichen, die das Board ausgeblendet hat.
       required:
         - kind
         - label
@@ -721,8 +722,8 @@ components:
         canUploadDocuments:
           type: boolean
           description: Dürfen allgemeine Dateien hinzugefügt werden? Bei archivierten oder dauerhaft
-            gesperrten Vorgängen `false`. Quittungen getrennt über canReceipt prüfen. Für Feedback
-            immer `false`.
+            gesperrten Vorgängen sowie bei am Board ausgeblendetem Bereich „Dateien (PDF)“ `false`.
+            Quittungen getrennt über canReceipt prüfen. Für Feedback immer `false`.
         submitMode:
           type:
             - string
@@ -792,9 +793,9 @@ components:
                 - integer
                 - "null"
               minimum: 0
-              description: Genehmigter Gesamtbetrag in Cent; null = nicht eingetragen, Feld am Board ausgeblendet
-                oder Antrag auf einem Antragsboard mit Sperrspalten noch nicht gesperrt; 0 =
-                ausdrücklich null Euro. Keine Konten oder Einzelpositionen.
+              description: Genehmigter Gesamtbetrag in Cent; null = nicht eingetragen, Feld am Board ausgeblendet,
+                Antrag abgelehnt oder Antrag auf einem Antragsboard mit Sperrspalten noch nicht
+                gesperrt; 0 = ausdrücklich null Euro. Keine Konten oder Einzelpositionen.
         status:
           type: object
           required:

@@ -7,6 +7,7 @@ import {
   authApi,
   readApiJson,
   requireWriteScope,
+  revalidateApiWrite,
   parseApiId,
   tokenAllowsBoard,
   type ApiContext,
@@ -90,9 +91,13 @@ export async function PATCH(
     });
   }
 
+  // Zugangsdaten nach dem Body erneut prüfen; Person und Board prüft updateCardViaApi
+  // zusätzlich unter der Kartensperre.
+  const ctx = await revalidateApiWrite(r.ctx, r.board.id, "Karte nicht gefunden.");
+  if (ctx instanceof NextResponse) return ctx;
   const statusOnly = Object.keys(parsed.data).length === 1 && typeof parsed.data.statusId === "number";
-  if (!fullWrite && (!statusOnly || !(await canMoveBoardCard(r.ctx.user, r.board, r.card, parsed.data.statusId!)))) return apiError(403, "Nur ausdrücklich erlaubte Statuswechsel sind zulässig.");
-  const result = await updateCardViaApi(r.ctx.user, r.board, r.card, parsed.data);
+  if (!fullWrite && (!statusOnly || !(await canMoveBoardCard(ctx.user, r.board, r.card, parsed.data.statusId!)))) return apiError(403, "Nur ausdrücklich erlaubte Statuswechsel sind zulässig.");
+  const result = await updateCardViaApi(ctx.user, r.board, r.card, parsed.data);
   if (!result.ok) return apiError(result.status, result.error);
   const visible = await getVisibleFieldKeys(r.board.id);
   const detail = await serializeApiCardDetail(result.value.id, visible, undefined, r.board.id);
@@ -119,7 +124,10 @@ export async function DELETE(
   const body=await readApiJson(req);
   if(!body.ok)return body.response;
   const parsed=deleteCardSchema.safeParse(body.body);if(!parsed.success)return apiError(400,"Bitte zum Bestätigen LÖSCHEN im Feld confirmation übergeben.");
-  try { await deleteCardViaApi(r.ctx.user,r.card.id,parsed.data.confirmation,r.board.id); }
+  // Zugangsdaten nach dem Body erneut prüfen; Person und Board prüft der Papierkorb unter Sperre.
+  const ctx = await revalidateApiWrite(r.ctx, r.board.id, "Karte nicht gefunden.");
+  if (ctx instanceof NextResponse) return ctx;
+  try { await deleteCardViaApi(ctx.user,r.card.id,parsed.data.confirmation,r.board.id); }
   catch (error) {
     if (error instanceof CardFrozenError || error instanceof TrashError) return apiError(409, error.message);
     throw error;

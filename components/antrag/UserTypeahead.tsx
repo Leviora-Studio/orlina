@@ -15,13 +15,12 @@ type U = {
   id: number;
   username: string;
   name?: string | null;
-  avatarPath?: string | null;
   /** Aus `/api/board/{id}/users` (ohne Speicherpfad). */
   hasAvatar?: boolean;
 };
 
 function avatarSrc(u: U): string | null {
-  return u.avatarPath || u.hasAvatar ? `/api/avatar/${u.id}` : null;
+  return u.hasAvatar ? `/api/avatar/${u.id}` : null;
 }
 
 function label(u: U): string {

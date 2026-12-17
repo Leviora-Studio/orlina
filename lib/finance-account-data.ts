@@ -89,8 +89,11 @@ export async function accountFinanceProjection(fb: FinanceBoard): Promise<Accoun
   for (const id of new Set([...cardIds, ...paidYear.keys()])) {
     const card = cardList.find(row => row.id === id), board = card ? boardRows.find(row => row.id === card.boardId) : undefined;
     if (card && (!board || board.inventoryBoardId != null)) continue;
+    // Planned values only from boards the overview's owner may currently read (archive boundary,
+    // deactivated or unauthorized owner): otherwise the card counts only with its bookings.
+    const visible = !!card && readableBoards.has(card.boardId);
     const plan = plans.find(row => row.cardId === id);
-    const budgetRows: Row[] = !card ? [] : plan ? plan.allocations
+    const budgetRows: Row[] = !card || !visible ? [] : plan ? plan.allocations
       : card.budgetMode === "positions" ? positions.filter(row => row.cardId === id).map(row => ({ amount: row.approvedAmount ?? 0, budgetTitle: row.budgetTitle ?? "", accountId: row.accountId }))
       : [{ amount: card.approvedAmount ?? 0, budgetTitle: card.budgetTitle ?? "", accountId: card.accountId }];
     const onAccount = budgetRows.filter(row => row.accountId === accountId && row.budgetTitle);
@@ -108,11 +111,11 @@ export async function accountFinanceProjection(fb: FinanceBoard): Promise<Accoun
     }
     const titles = [...new Set([...planned.keys(), ...paid.keys()])];
     const breakdown = titles.map(title => ({ title, approved: planned.get(title) ?? 0, paid: paid.get(title) ?? 0, outstanding: Math.max(0, (planned.get(title) ?? 0) - (paid.get(title) ?? 0)) }));
-    const visible = !!card && readableBoards.has(card.boardId);
     const sourceEntry = entries.find(entry => entry.data.cardId === id);
     // Disabled card fields stay hidden, also in finance views (the number too, unless the card is gone).
+    // Unreadable cards show only the number archived with the booking.
     const fields = card ? await fieldsOf(card.boardId) : null;
-    const number = fields && !fields.has("number") ? null : card?.number ?? sourceEntry?.data.number ?? String(id);
+    const number = fields && !fields.has("number") ? null : visible ? card!.number : sourceEntry?.data.number ?? String(id);
     cardRows.push(maskHiddenFinanceCardFields({
       id, number, title: visible ? card!.title : number ? `Antrag ${number}` : "Antrag", applicant: visible ? card!.applicant : "",
       budgetTitle: titles.join(", "), decisionRef: visible ? card!.decisionRef : null,

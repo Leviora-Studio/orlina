@@ -66,3 +66,12 @@ export function sanitizeMultiLine(raw: unknown): string {
       .trim()
   );
 }
+
+/**
+ * Automatisch gespeicherte Eingabefelder: nur Steuerzeichen (NUL, Tabulator, Umbrüche)
+ * entfernen. Leerzeichen bleiben beim Tippen erhalten (kein Trimmen, kein Zusammenziehen).
+ */
+export function stripControlChars(raw: unknown): string {
+  if (typeof raw !== "string") return "";
+  return raw.replace(ZERO_WIDTH, "").replace(/[\u0000-\u001F\u007F]/g, "");
+}

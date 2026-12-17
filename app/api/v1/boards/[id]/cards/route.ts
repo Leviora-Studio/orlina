@@ -11,6 +11,7 @@ import {
   parseApiId,
   readApiJson,
   requireWriteScope,
+  revalidateApiWrite,
   tokenAllowsBoard,
 } from "@/lib/api";
 import { cardWriteSchema, createCardViaApi } from "@/lib/api-cards";
@@ -70,7 +71,11 @@ export async function POST(
     });
   }
 
-  const result = await createCardViaApi(ctx.user, board, parsed.data);
+  // Zugangsdaten nach dem Body erneut prüfen (Widerruf/Deaktivierung während des Lesens);
+  // Person und Board prüft createCardViaApi zusätzlich unter Sperre.
+  const live = await revalidateApiWrite(ctx, board.id, "Board nicht gefunden.");
+  if (live instanceof NextResponse) return live;
+  const result = await createCardViaApi(live.user, board, parsed.data);
   if (!result.ok) return apiError(result.status, result.error);
   const visible = await getVisibleFieldKeys(board.id);
   const detail = await serializeApiCardDetail(result.value.id, visible);

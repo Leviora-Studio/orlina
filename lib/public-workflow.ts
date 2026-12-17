@@ -51,13 +51,17 @@ async function lockedWorkflow(tx: Tx, cardId: number) {
   return { card, board, gates, inReceiptSource: !!status?.isReceiptTrigger, pendingLock, finalColumn };
 }
 
+async function visibleFieldTx(tx: Tx, boardId: number, fieldKey: string) {
+  const [row] = await tx.select({ key: boardCardFields.fieldKey }).from(boardCardFields)
+    .where(and(eq(boardCardFields.boardId, boardId), eq(boardCardFields.fieldKey, fieldKey), eq(boardCardFields.visible, true)));
+  return !!row;
+}
+
 /** Antragsnummer nur, wenn das Feld am Board sichtbar ist (sonst verriete der
  * Quittungsname die ausgeblendete Nummer an interne Lesende und Antragstellende). */
 async function visibleNumberTx(tx: Tx, boardId: number, number: string | null) {
   if (!number) return null;
-  const [row] = await tx.select({ key: boardCardFields.fieldKey }).from(boardCardFields)
-    .where(and(eq(boardCardFields.boardId, boardId), eq(boardCardFields.fieldKey, "number"), eq(boardCardFields.visible, true)));
-  return row ? number : null;
+  return await visibleFieldTx(tx, boardId, "number") ? number : null;
 }
 
 /** `itemIds`: Antragsgegenstände einer Quittung (Pflicht bei Portal-Anträgen, nur für Quittungen). */
@@ -69,6 +73,9 @@ export async function insertPublicAttachment(cardId: number, purpose: UploadPurp
     if (card.lockedAt && purpose !== "receipt") throw new PublicWorkflowError("Dieser Antrag ist gesperrt. Nur Quittungen können ergänzt werden.");
     if (finalColumn && purpose !== "receipt") throw new PublicWorkflowError("Dieser Antrag ist abgeschlossen. Es können keine Dateien mehr eingereicht werden.");
     if ((purpose === "receipt" && !gates.canReceipt) || (purpose === "resubmission" && !gates.canResubmit)) throw new PublicWorkflowError("Dieser Einreichungsbereich ist aktuell nicht freigeschaltet.");
+    // Allgemeine Dateien und Nachreichungen landen im Bereich „Dateien (PDF)“; ist er am Board
+    // ausgeblendet, nimmt der Status-Link keine solchen Dateien an (Quittungen: eigener Bereich).
+    if (purpose !== "receipt" && !(await visibleFieldTx(tx, card.boardId, "other_pdfs"))) throw new PublicWorkflowError("Für diesen Antrag können keine weiteren Dateien eingereicht werden.");
     const existing = await tx.select({ filename: attachments.filename }).from(attachments).where(trashAnd(activeRows.attachments, and(eq(attachments.cardId, cardId), eq(attachments.kind, "other"))));
     if (existing.length >= MAX_PUBLIC_OTHER_FILES) throw new PublicWorkflowError("Maximale Anzahl an Dateien erreicht.");
     const number = purpose === "receipt" ? await visibleNumberTx(tx, card.boardId, card.number) : null;

@@ -8,7 +8,7 @@ import { z } from "zod";
 import { db } from "@/lib/db";
 import { cardBudgetPlans, cards } from "@/lib/db/schema";
 import { resolveApiCard } from "@/lib/api-access";
-import { apiError, readApiJson } from "@/lib/api";
+import { apiError, readApiJson, revalidateApiWrite } from "@/lib/api";
 import { lockApplicationCard, LockGateError } from "@/lib/card-lock";
 import { CardFrozenError } from "@/lib/card-freeze";
 import { writeBudgetPlan } from "@/lib/card-budget-plan-db";
@@ -33,8 +33,12 @@ export async function lockCardApi(req: Request, id: string) {
   if (!body.ok) return body.response;
   const parsed = lockCardSchema.safeParse(body.body);
   if (!parsed.success) return apiError(400, "Die dauerhafte Sperre muss ausdrücklich bestätigt werden; expectedStatusId ist erforderlich.");
+  // Unwiderruflich: Zugangsdaten nach dem Body erneut prüfen; Person und Board prüft
+  // lockApplicationCard zusätzlich unter Sperre.
+  const ctx = await revalidateApiWrite(r.ctx, r.board.id, "Karte nicht gefunden.");
+  if (ctx instanceof NextResponse) return ctx;
   try {
-    await lockApplicationCard(r.ctx.user, r.card.id, parsed.data.expectedStatusId, { acknowledgeUnsigned: parsed.data.acknowledgeUnsigned === true, expectedBoardId: r.board.id });
+    await lockApplicationCard(ctx.user, r.card.id, parsed.data.expectedStatusId, { acknowledgeUnsigned: parsed.data.acknowledgeUnsigned === true, expectedBoardId: r.board.id });
     return NextResponse.json({ ok: true });
   } catch (error) {
     if (error instanceof LockGateError) return apiError(409, error.message);
@@ -51,8 +55,10 @@ export async function budgetPlanApi(req: Request, id: string) {
     if (!body.ok) return body.response;
     const parsed = budgetPlanWriteSchema.safeParse(body.body);
     if (!parsed.success) return apiError(400, "Ungültige Einplanung; revision und vollständige allocations erforderlich.");
+    const ctx = await revalidateApiWrite(r.ctx, r.board.id, "Karte nicht gefunden.");
+    if (ctx instanceof NextResponse) return ctx;
     try {
-      await writeBudgetPlan(r.ctx.user, r.card.id, parsed.data.revision, parsed.data.allocations.map(row => ({ amount: (row.amountCents / 100).toFixed(2), budgetTitle: row.budgetTitle, ...(row.accountId!==undefined?{accountId:row.accountId}:{}) })), {confirmAccountChange:parsed.data.confirmAccountChange,correction:parsed.data.correction},{fromApi:true,expectedBoardId:r.board.id});
+      await writeBudgetPlan(ctx.user, r.card.id, parsed.data.revision, parsed.data.allocations.map(row => ({ amount: (row.amountCents / 100).toFixed(2), budgetTitle: row.budgetTitle, ...(row.accountId!==undefined?{accountId:row.accountId}:{}) })), {confirmAccountChange:parsed.data.confirmAccountChange,correction:parsed.data.correction},{fromApi:true,expectedBoardId:r.board.id});
     } catch (error) {
       if (error instanceof CardFrozenError || error instanceof BudgetPlanError) return apiError(409, error.message);
       throw error;

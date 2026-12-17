@@ -21,6 +21,17 @@ export async function liveCashbookActor(tx: Tx, user: User): Promise<User> {
         throw new Error("Sie haben nicht die nötigen Rechte für dieses Kassenbuch.");
     return live;
 }
+/**
+ * Locks an entry (FOR UPDATE, or FOR SHARE) only while it still belongs to the cashbook whose
+ * rights were checked: moveCashbookEntries may have carried an undated entry into another
+ * year's cashbook meanwhile. Throws instead of acting on the moved entry.
+ */
+export async function lockEntryInBook(tx: Tx, entryId: number, bookId: number, mode: "update" | "share" = "update") {
+    const [entry] = await tx.select().from(cashbookEntries).where(trashAnd(activeRows.cashbookEntries, and(eq(cashbookEntries.id, entryId), eq(cashbookEntries.cashbookId, bookId)))).for(mode);
+    if (!entry)
+        throw new Error("Der Vorgang wurde zwischenzeitlich geändert. Bitte neu laden.");
+    return entry;
+}
 export async function cashbookPermission(user: User, book: Cashbook): Promise<"manage" | "write" | "read" | "office" | null> {
     if (!user.isActive || book.deletedAt)
         return null;

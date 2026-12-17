@@ -92,6 +92,10 @@ const HYPERLINK_TYPE="http://schemas.openxmlformats.org/officeDocument/2006/rela
 const RELATIONSHIP_NS=new Set(["http://schemas.openxmlformats.org/officeDocument/2006/relationships","http://purl.oclc.org/ooxml/officeDocument/relationships"]);
 /** External hyperlinks are only followed on click from these content parts; elsewhere (settings, root, styles …) they can feed auto-loading references. */
 const HYPERLINK_SOURCES=/^word\/(?:glossary\/)?_rels\/(?:document|header\d+|footer\d+|footnotes|endnotes|comments)\.xml\.rels$/;
+const MC_NS="http://schemas.openxmlformats.org/markup-compatibility/2006";
+const FIELD_MARKUP=new Set(["fldChar","fldSimple","instrText","delInstrText"]);
+/** Any complex/simple field marker or instruction below this element. */
+const containsFieldMarkup=(node:Node):boolean=>children(node).some(child=>FIELD_MARKUP.has(local(tag(child)))||containsFieldMarkup(child));
 /** Elements that load or run external/embedded content (templates, subdocuments, frames, ActiveX/OLE, HTML imports, mail-merge queries). */
 const ACTIVE_ELEMENTS=new Set(["altChunk","attachedTemplate","subDoc","frameset","control","object","OLEObject","mailMerge","webVideoPr"]);
 /** Passive field allowlist; everything else (DDE, INCLUDETEXT, LINK, IMPORT, RD, DATA, MACROBUTTON, EMBED, PRINT, nested-built keywords …) is rejected. */
@@ -127,7 +131,9 @@ function validatePassivePart(part:Part,key:string,externalIds:ReadonlySet<string
   const unsafe=()=>{throw new Error("Bitte eine Wordvorlage ohne aktive Inhalte, eingebettete Objekte oder externe Ressourcen verwenden. Bilder müssen eingebettet sein; normale Weblinks sind erlaubt.");};
   // text: instruction after accepting tracked changes; base: after rejecting them; all: with both
   // insertions and deletions (markup view). Every variant must be a passive field.
-  type Field={text:string;base:string;all:string;nested:boolean;separated:boolean};
+  // leadingNested: a nested field appeared before the keyword was complete, so Word would build the
+  // keyword (or its first characters) from a field result the literal text check never sees.
+  type Field={text:string;base:string;all:string;nested:boolean;separated:boolean;leadingNested:boolean};
   const check=(raw:string,nested:boolean)=>{
     const instruction=raw.trim();
     if(!instruction){if(nested)unsafe();return;}
@@ -137,10 +143,19 @@ function validatePassivePart(part:Part,key:string,externalIds:ReadonlySet<string
     // A link target built from nested field results cannot be checked.
     if(keyword==="HYPERLINK"&&(nested||!safeHyperlinkField(instruction)))unsafe();
   };
-  const field=(entry:Field)=>{check(entry.text,entry.nested);check(entry.base,entry.nested);check(entry.all,entry.nested);};
+  const field=(entry:Field)=>{if(entry.leadingNested)unsafe();check(entry.text,entry.nested);check(entry.base,entry.nested);check(entry.all,entry.nested);};
+  // The literal keyword is complete only once whitespace follows it (or for a "=" formula).
+  const keywordComplete=(literal:string)=>/^\s*(?:=|[^\s\\"]+\s)/.test(literal);
   // A field inside the instruction of an unseparated complex field builds part of that instruction.
-  const nestInParent=()=>{const parent=fields.at(-1);if(parent&&!parent.separated)parent.nested=true;};
+  const nestInParent=()=>{
+    const parent=fields.at(-1);
+    if(!parent||parent.separated)return;
+    parent.nested=true;
+    if(![parent.text,parent.base,parent.all].every(keywordComplete))parent.leadingNested=true;
+  };
   const fields:Field[]=[];
+  // mc:Ignorable namespaces: Word skips such elements (with their content) unless it understands them.
+  const ignorable=new Set<string>();
   function visit(node:Node,scope:Map<string,string>,inserted:boolean,deleted:boolean){
     const name=local(tag(node)),qualified=tag(node),attributes=Object.entries((node[":@"]??{}) as Record<string,unknown>).map(([key,value])=>[key.replace(/^@_/,""),String(value)] as const);
     let namespaces=scope;
@@ -148,6 +163,10 @@ function validatePassivePart(part:Part,key:string,externalIds:ReadonlySet<string
     const elementNs=namespaces.get(qualified.includes(":")?qualified.slice(0,qualified.indexOf(":")):"")??"";
     const content=!customData||WORD_VOCABULARY_NS.has(elementNs);
     if(content&&ACTIVE_ELEMENTS.has(name))unsafe();
+    for(const [key,value] of attributes)if(local(key)==="Ignorable"&&namespaces.get(key.includes(":")?key.slice(0,key.indexOf(":")):"")===MC_NS)for(const prefix of value.trim().split(/\s+/))if(namespaces.has(prefix))ignorable.add(namespaces.get(prefix)!);
+    // Field markup Word might skip (ignorable or tracked change) would desynchronize the field stack below.
+    if(ignorable.has(elementNs)&&!WORD_VOCABULARY_NS.has(elementNs)&&containsFieldMarkup(node))unsafe();
+    if(content&&FIELD_MARKUP.has(name)&&(inserted||deleted))unsafe();
     for(const [key,value] of attributes){
       const colon=key.indexOf(":"),prefix=colon>0?key.slice(0,colon):"",attribute=colon>0?key.slice(colon+1):key;
       if(prefix==="xmlns"||key==="xmlns")continue;
@@ -162,10 +181,10 @@ function validatePassivePart(part:Part,key:string,externalIds:ReadonlySet<string
       if(VML_NS.has(elementNs)&&["src","href","althref"].includes(attribute))unsafe();
     }
     if(content){
-      if(name==="fldSimple"){nestInParent();const instr=attr(node,"instr");field({text:instr,base:instr,all:instr,nested:false,separated:true});}
+      if(name==="fldSimple"){nestInParent();const instr=attr(node,"instr");field({text:instr,base:instr,all:instr,nested:false,separated:true,leadingNested:false});}
       if(name==="fldChar"){
         const type=attr(node,"fldCharType");
-        if(type==="begin"){nestInParent();fields.push({text:"",base:"",all:"",nested:false,separated:false});}
+        if(type==="begin"){nestInParent();fields.push({text:"",base:"",all:"",nested:false,separated:false,leadingNested:false});}
         else if(type==="separate"){const current=fields.at(-1);if(current){current.separated=true;field(current);}}
         else if(type==="end"){if(fields.length)field(fields.pop()!);}
       }
@@ -177,12 +196,27 @@ function validatePassivePart(part:Part,key:string,externalIds:ReadonlySet<string
     if(!customData&&name==="Relationship"){
       const type=attr(node,"Type").trim(),target=attr(node,"Target").trim();
       // Embedded objects/macros and Office web add-ins (task panes load remote code when the document opens).
-      if(/\/(?:oleObject|package|control|activeXControlBinary|aFChunk|vbaProject|vbaData|webextension|webextensiontaskpanes)$/i.test(type))unsafe();
+      // Also RibbonX (ui/extensibility), toolbars, key maps and VBA data/signatures, which customize or hijack Word commands.
+      if(/\/(?:oleObject|package|control|activeXControlBinary|aFChunk|vbaProject|vbaData|wordVbaData|vbaProjectSignature\w*|attachedToolbars|keyMapCustomizations|extensibility|webextension|webextensiontaskpanes)$/i.test(type))unsafe();
       if(attr(node,"TargetMode").trim().toLowerCase()==="external"||/^[a-z][a-z0-9+.-]*:|^[\\/]{2}/i.test(target)){
         if(type!==HYPERLINK_TYPE||!HYPERLINK_SOURCES.test(key)||!safeLinkTarget(target))unsafe();
       }
     }
     const insertedChildren=inserted||name==="ins"||name==="moveTo",deletedChildren=deleted||name==="del"||name==="moveFrom";
+    if(name==="AlternateContent"&&elementNs===MC_NS){
+      // Word evaluates exactly one branch (first understood Choice, else Fallback): check each branch
+      // on its own copy of the field stack; branches that leave different stacks are ambiguous.
+      const before=JSON.stringify(fields);
+      let after:string|undefined;
+      for(const branch of children(node).filter(child=>tag(child)!=="")){
+        fields.splice(0,fields.length,...(JSON.parse(before) as Field[]));
+        visit(branch,namespaces,insertedChildren,deletedChildren);
+        const state=JSON.stringify(fields);
+        if(after!==undefined&&state!==after)unsafe();
+        after=state;
+      }
+      return;
+    }
     for(const child of children(node))visit(child,namespaces,insertedChildren,deletedChildren);
   }
   for(const node of part.nodes)visit(node,new Map(),false,false);
@@ -219,11 +253,11 @@ function incomingRelationshipTypes(files:{name:string;data:Buffer}[]){
 function load(buffer:Buffer){
   const files=unzipOffice(buffer);
   if(new Set(files.map(file=>partKey(file.name))).size!==files.length)throw new Error("Invalid or unsupported Office ZIP.");
-  if(files.some(file=>/vbaProject|_xmlsignatures\//i.test(partKey(file.name))))throw new Error("Bitte eine unsignierte Wordvorlage ohne Makros verwenden.");
+  if(files.some(file=>/vbaProject|vbaData|_xmlsignatures\//i.test(partKey(file.name))))throw new Error("Bitte eine unsignierte Wordvorlage ohne Makros verwenden.");
   const types=partText(files,"[content_types].xml"),typePart=parse(types),contentTypes=children(root(typePart,"Types")??{});
   const override=(key:string)=>contentTypes.filter(node=>local(tag(node))==="Override"&&partKey(attr(node,"PartName"))===key);
   const mainTypes=override("word/document.xml");
-  if(files.some(file=>/^word\/(?:activex|embeddings)\/|(?:^|\/)webextensions\//.test(partKey(file.name)))||contentTypes.some(node=>/macroEnabled|vbaProject|activeX|oleObject|webextension/i.test(attr(node,"ContentType"))))throw new Error("Bitte eine Wordvorlage ohne Makros, ActiveX, Add-ins oder eingebettete Objekte verwenden.");
+  if(files.some(file=>/^word\/(?:activex|embeddings)\/|(?:^|\/)(?:webextensions|customui)\/|attachedtoolbars/.test(partKey(file.name)))||contentTypes.some(node=>/macroEnabled|vbaProject|vbaData|activeX|oleObject|webextension|attachedToolbars|keyMapCustomizations|customUI/i.test(attr(node,"ContentType"))))throw new Error("Bitte eine Wordvorlage ohne Makros, ActiveX, Add-ins oder eingebettete Objekte verwenden.");
   if(mainTypes.length!==1||![DOCX_TYPE,DOTX_TYPE].includes(attr(mainTypes[0],"ContentType").trim()))throw new Error("Bitte eine DOCX- oder DOTX-Vorlage verwenden.");
   // Word opens the parts the relationships name, not fixed paths: the processed parts must be the ones Word uses.
   const relationships=(source:string,rels:string,type:string)=>{const file=named(files,rels);return file?children(root(parse(file.data.toString("utf8")),"Relationships")??{}).filter(node=>local(tag(node))==="Relationship"&&attr(node,"Type").trim().endsWith("/"+type)).map(node=>relationshipTarget(source,attr(node,"Target"))):[];};

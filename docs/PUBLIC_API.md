@@ -8,8 +8,14 @@ Cent, unabhängig von der Quittungsfreigabe. `null` bedeutet „Noch nicht einge
 `0` bedeutet ausdrücklich 0,00 €. Bei mehreren Haushaltspositionen ist dies die
 vollständige genehmigte Kartensumme. Konten und Einzelpositionen bleiben intern.
 Der Wert ist auch `null`, wenn das Board das Kartenfeld „Genehmigter Betrag“
-ausgeblendet hat oder ein Antragsboard mit Sperrspalten den Antrag noch nicht
+ausgeblendet hat, der Antrag abgelehnt wurde (Bescheid oder bestätigte Spalte
+„Abgelehnt“) oder ein Antragsboard mit Sperrspalten den Antrag noch nicht
 dauerhaft gesperrt hat (keine unbestätigten Entscheidungen).
+
+`documents` und die Download-Links enthalten nur Dateien aus Bereichen, die das
+Board sichtbar geschaltet hat (wie intern). Ist der Bereich „Dateien (PDF)“
+ausgeblendet, ist `canUploadDocuments` `false` und der Status-Link nimmt keine
+allgemeinen Dateien oder Nachreichungsdateien an.
 
 `availableActions.canResubmit` und `availableActions.canReceipt` bilden die zwei
 unabhängigen Freigaben ab und können gleichzeitig wahr sein. Das bestehende

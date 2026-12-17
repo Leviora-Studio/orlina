@@ -9,7 +9,7 @@ import { activeRows } from "@/lib/trash-visibility";
 import { and as trashAnd } from "drizzle-orm";
 import { readFile } from "node:fs/promises";
 import { NextResponse } from "next/server";
-import { and, asc, desc, eq } from "drizzle-orm";
+import { and, asc, desc, eq, inArray } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "@/lib/db";
 import {
@@ -22,9 +22,11 @@ import {
   boards,
   cards,
 } from "@/lib/db/schema";
-import { apiError, parseApiId, readApiJson } from "@/lib/api";
+import { API_JSON_READ_TIMEOUT_MS, API_UPLOAD_READ_TIMEOUT_MS, apiError, parseApiId, readApiJson, revalidateApiWrite } from "@/lib/api";
 import { resolveApiBoard, resolveApiCard } from "@/lib/api-access";
-import { canEditBoard, canManageBoard, getBoardMemberUsers } from "@/lib/authz";
+import { canEditBoard, canManageBoard, getBoardMemberUsers, lockLiveBoardWriter } from "@/lib/authz";
+import { boardAllowedAccountIds } from "@/lib/fiscal-years";
+import { verifyStoredApplicationPdf } from "@/lib/application-portal/verify";
 import { getVisibleFieldKeys } from "@/lib/board-fields";
 import { visibleActivityDetail, visibleCardNumber } from "@/lib/card-field-projection";
 import { pagination } from "@/lib/api-query";
@@ -34,6 +36,7 @@ import {
   absPath,
   contentDisposition,
   deleteStoredFile,
+  fileResponseHeaders,
   saveAntragFile,
   validateUploadContent,
   nextReceiptIndex,
@@ -50,11 +53,11 @@ import {
   type AttachmentKind,
 } from "@/lib/constants";
 
-import { CardFrozenError, requireMutableCard } from "@/lib/card-freeze";
+import { CardFrozenError } from "@/lib/card-freeze";
 import { isPortalCard, PORTAL_FINANCE_REQUEST_MESSAGE, PortalFinanceRequestError } from "@/lib/application-portal/locked-fields";
 
 export async function apiJson(req: Request, max = 1000000): Promise<unknown> {
-  const result = await readLimitedBody(req, max);
+  const result = await readLimitedBody(req, max, API_JSON_READ_TIMEOUT_MS);
   if (!result.ok) return undefined;
   try {
     return JSON.parse(new TextDecoder().decode(result.body));
@@ -95,16 +98,19 @@ export async function boardCatalog(
   }
   if (!visible.has(kind === "accounts" ? "account" : "priority"))
     return apiError(400, "Dieses Feld ist auf dem Board deaktiviert.");
+  // Nur die Konten, die Schreibaufrufe auf diesem Board annehmen (Kontoauswahl des
+  // Boards, sonst Konten seines Haushaltsjahres; null = keine Einschränkung).
+  const allowedAccounts = kind === "accounts" ? await boardAllowedAccountIds(r.board) : null;
   return NextResponse.json(
     kind === "accounts"
       ? {
-          accounts: await db
+          accounts: allowedAccounts?.length === 0 ? [] : await db
             .select({
               id: accounts.id,
               name: accounts.name,
               position: accounts.position,
             })
-            .from(accounts).where(activeRows.accounts)
+            .from(accounts).where(trashAnd(activeRows.accounts, allowedAccounts ? inArray(accounts.id, allowedAccounts) : undefined))
             .orderBy(asc(accounts.position), asc(accounts.id)),
         }
       : {
@@ -169,16 +175,24 @@ export async function commentsApi(
   }
   if (parsed && !parsed.success)
     return apiError(400, "Kommentar muss 1 bis 5000 Zeichen enthalten.");
+  // Zugangsdaten nach dem Body erneut prüfen (Widerruf/Deaktivierung während des Uploads).
+  const ctx = await revalidateApiWrite(r.ctx, r.board.id, "Karte nicht gefunden.");
+  if (ctx instanceof NextResponse) return ctx;
   try { return await db.transaction(async tx => {
-    const locked = await requireMutableCard(tx, r.card.id);
+    const [locked] = await tx.select().from(cards).where(trashAnd(activeRows.cards, eq(cards.id, r.card.id))).for("update");
+    if (!locked) return apiError(404, "Karte nicht gefunden.");
     // Rechte und Token-Board gelten für das geprüfte Board, nicht für ein Ziel eines Jahresübertrags.
     if (locked.boardId !== r.board.id) return apiError(409, "Die Karte wurde zwischenzeitlich verschoben. Bitte neu laden.");
+    // Person und Board unter Sperre live: Deaktivierung, Herabstufung oder entzogene Freigabe wirken sofort.
+    const live = await lockLiveBoardWriter(tx, ctx.user.id, locked.boardId, r.board.id);
+    if (!live) return apiError(403, "Nur lesender Board-Zugriff.");
+    if (locked.lockedAt) throw new CardFrozenError();
     if (req.method === "POST" && parsed?.success) {
       const [comment] = await tx
         .insert(cardComments)
         .values({
           cardId: r.card.id,
-          userId: r.ctx.user.id,
+          userId: live.user.id,
           body: parsed.data.body,
         })
         .returning();
@@ -193,8 +207,8 @@ export async function commentsApi(
     if (!comment) return apiError(404, "Kommentar nicht gefunden.");
     // Editing is author-only; deletion follows the existing author/board-manager rule.
     if (
-      comment.userId !== r.ctx.user.id &&
-      (req.method !== "DELETE" || !(await canManageBoard(r.ctx.user, r.board)))
+      comment.userId !== live.user.id &&
+      (req.method !== "DELETE" || !(await canManageBoard(live.user, live.board)))
     )
       return apiError(403, "Keine Berechtigung für diesen Kommentar.");
     if (req.method === "DELETE") {
@@ -208,7 +222,7 @@ export async function commentsApi(
       .update(cardComments)
       .set({ body: parsed.data.body })
       .where(
-        and(eq(cardComments.id, cid), eq(cardComments.userId, r.ctx.user.id)),
+        and(eq(cardComments.id, cid), eq(cardComments.userId, live.user.id)),
       )
       .returning();
     return updated
@@ -359,6 +373,7 @@ export async function storeApiAttachment(
 }
 
 /** Antragsportal: Bescheid und frühere Fassungen gehören nicht zum externen API-Vertrag. */
+export const STORED_FILE_MODIFIED_MESSAGE = "Die Datei ist beschädigt oder wurde verändert. Bitte die Administration informieren.";
 const PORTAL_ONLY_KINDS = new Set<string>(["decision", "previous_version"]);
 
 export async function resolveApiAttachment(req: Request, id: string, attachmentId: string) {
@@ -383,27 +398,32 @@ export async function attachmentsApi(
     const resolved = await resolveApiAttachment(req, id, attachmentId);
     if (resolved instanceof NextResponse) return resolved;
     const a = resolved.attachment;
+    let data: Buffer;
     try {
-      const data = await readFile(absPath(a.path));
-      return new Response(new Uint8Array(data), {
-        headers: {
-          "Content-Type": a.mime,
-          "Content-Disposition": contentDisposition(a.filename),
-          "Content-Length": String(data.length),
-          "Cache-Control": "no-store",
-          "Referrer-Policy": "no-referrer",
-          "X-Content-Type-Options": "nosniff",
-        },
-      });
+      data = await readFile(absPath(a.path));
     } catch {
       return apiError(404, "Datei nicht gefunden.");
     }
+    // Antragsportal: gesiegelte Antrags-PDFs und Bescheide wie im Web gegen ihre Prüfsumme prüfen.
+    if (!(await verifyStoredApplicationPdf(a.id, data)))
+      return apiError(409, STORED_FILE_MODIFIED_MESSAGE);
+    return new Response(new Uint8Array(data), {
+      headers: {
+        // Nur PDF/PNG/JPEG mit eigenem Typ, alles andere als Binärdaten; immer als Download.
+        "Content-Type": fileResponseHeaders(a.mime, a.filename)["Content-Type"],
+        "Content-Disposition": contentDisposition(a.filename),
+        "Content-Length": String(data.length),
+        "Cache-Control": "no-store",
+        "Referrer-Policy": "no-referrer",
+        "X-Content-Type-Options": "nosniff",
+      },
+    });
   }
   const r = await resolveApiCard(req, id, req.method === "POST");
   if (r instanceof NextResponse) return r;
   const visible = await getVisibleFieldKeys(r.board.id);
   if (req.method === "POST") {
-    const raw = await readLimitedBody(req, MAX_UPLOAD_BYTES + 65536);
+    const raw = await readLimitedBody(req, MAX_UPLOAD_BYTES + 65536, API_UPLOAD_READ_TIMEOUT_MS);
     if (!raw.ok)
       return apiError(
         raw.reason === "too_large" ? 413 : 400,
@@ -447,11 +467,15 @@ export async function attachmentsApi(
     );
     if (error) return apiError(400, error);
     if (kind.data === "finance_request" && await isPortalCard(r.card.id)) return apiError(409, PORTAL_FINANCE_REQUEST_MESSAGE);
+    // Zugangsdaten nach dem (bis zu 25 MiB großen) Body erneut prüfen; Schreibrecht und
+    // Felder prüft storeApiAttachment zusätzlich unter der Kartensperre.
+    const ctx = await revalidateApiWrite(r.ctx, r.board.id, "Karte nicht gefunden.");
+    if (ctx instanceof NextResponse) return ctx;
     try {
       return NextResponse.json(
         {
           attachment: attachmentMetadata(
-            await storeApiAttachment(r.card.id, r.ctx.user.id, kind.data, file, purpose === "receipt" ? "receipt" : undefined, internalApiContext(req) ? "mcp" : "api", r.board.id),
+            await storeApiAttachment(r.card.id, ctx.user.id, kind.data, file, purpose === "receipt" ? "receipt" : undefined, internalApiContext(req) ? "mcp" : "api", r.board.id),
           ),
         },
         { status: 201 },

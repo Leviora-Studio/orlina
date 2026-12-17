@@ -20,6 +20,7 @@ import { canAccessBoard, getBoardById } from "@/lib/authz";
 import { normalizeOrderIds } from "@/lib/board-order";
 import { canEditFinanceBoard, getAccessibleFinanceBoards, getFinanceBoardById, requireFinanceManage, requireFinanceWrite, resolveSourceBoards } from "@/lib/finance";
 import { isDbId } from "@/lib/db-id";
+import { sanitizeMultiLine, sanitizeSingleLine, stripControlChars } from "@/lib/text";
 import { isFiscalYearArchived } from "@/lib/archive-access";
 import { parseEuroToCents } from "@/lib/money";
 import { canCarryYearEndReserve, davonSum, davonSumWithinLimit, parseYearEndReserveInput } from "@/lib/finance-plan";
@@ -69,10 +70,9 @@ export async function renameFinanceBoardAction(
   formData: FormData,
 ): Promise<State> {
   await requireFinanceManage(id);
-  const name = String(formData.get("name") ?? "").trim();
+  const name = sanitizeSingleLine(formData.get("name"));
   if (!name) return { error: "Name erforderlich." };
-  const description =
-    String(formData.get("description") ?? "").trim().slice(0, 500) || null;
+  const description = sanitizeMultiLine(formData.get("description")).slice(0, 500) || null;
   await db
     .update(financeBoards)
     .set({ name: name.slice(0, 120), description })
@@ -95,7 +95,7 @@ export async function addFinanceAccountAction(
 ): Promise<void> {
   await requireFinanceManage(id);
   const accountId = Number(formData.get("accountId"));
-  if (!accountId) return;
+  if (!isDbId(accountId)) return;
   const [acc] = await db
     .select({ id: accounts.id })
     .from(accounts)
@@ -114,6 +114,7 @@ export async function removeFinanceAccountAction(
   accountId: number,
 ): Promise<void> {
   await requireFinanceManage(id);
+  if (!isDbId(accountId)) return;
   await db.transaction(async (tx) => {
     await tx
       .delete(financeBoardAccounts)
@@ -147,7 +148,7 @@ export async function addFinanceExpenseAccountAction(
 ): Promise<void> {
   await requireFinanceManage(id);
   const accountId = Number(formData.get("accountId"));
-  if (!accountId) return;
+  if (!isDbId(accountId)) return;
   const [belongs] = await db
     .select({ accountId: financeBoardAccounts.accountId })
     .from(financeBoardAccounts)
@@ -171,6 +172,7 @@ export async function removeFinanceExpenseAccountAction(
   accountId: number,
 ): Promise<void> {
   await requireFinanceManage(id);
+  if (!isDbId(accountId)) return;
   await db
     .delete(financeBoardExpenseAccounts)
     .where(
@@ -188,12 +190,13 @@ export async function addFinanceSourceAction(
 ): Promise<void> {
   const { user, fb } = await requireFinanceManage(id);
   const boardId = Number(formData.get("boardId"));
-  if (!boardId) return;
+  if (!isDbId(boardId)) return;
   const board = await getBoardById(boardId);
   if (!board || !(await canAccessBoard(user, board))) return; // nur eigene Boards
   // Archivierte Antragsboards sind Archivinhalt und keine Quelle offener Übersichten.
   if (await isFiscalYearArchived(board.fiscalYearId)) throw new Error("Antragsboards archivierter Haushaltsjahre können nicht als Quelle verwendet werden.");
   const accountId = Number(formData.get("accountId")) || null;
+  if (accountId !== null && !isDbId(accountId)) return;
   if (fb.cashbookId && (!board.isApplicationBoard || !accountId)) throw new Error("Bitte ein Antragsboard und ein zugehöriges Konto auswählen.");
   if (accountId && !(await db.select({id:accounts.id}).from(accounts).where(trashAnd(activeRows.accounts, eq(accounts.id,accountId)))).length) throw new Error("Das Konto ist nicht verfügbar.");
   await db
@@ -208,6 +211,7 @@ export async function removeFinanceSourceAction(
   boardId: number,
 ): Promise<void> {
   await requireFinanceManage(id);
+  if (!isDbId(boardId)) return;
   await db
     .delete(financeBoardSources)
     .where(
@@ -266,10 +270,11 @@ export async function addFinanceAccessUserAction(
   if (!accessLevel) return;
   const userId = Number(formData.get("userId"));
   if (!Number.isSafeInteger(userId) || userId < 1 || userId > 2147483647) return;
+  // Freigaben nur an aktive Konten, nie an das Systemkonto (wie Sitzungen/Kassenbücher).
   const [u] = await db
     .select({ id: users.id })
     .from(users)
-    .where(eq(users.id, userId))
+    .where(and(eq(users.id, userId), eq(users.isActive, true), eq(users.isSystem, false)))
     .limit(1);
   if (!u) return; // ungültige userId (manipuliert) → No-op statt FK-500
   await db.insert(financeBoardAccess).values({ financeBoardId: id, userId, accessLevel }).onConflictDoUpdate({ target: [financeBoardAccess.financeBoardId, financeBoardAccess.userId], set: { accessLevel } });
@@ -300,6 +305,7 @@ export async function removeFinanceAccessAction(
   accessId: number,
 ): Promise<void> {
   await requireFinanceManage(id);
+  if (!isDbId(accessId)) return;
   await db
     .delete(financeBoardAccess)
     .where(
@@ -318,6 +324,7 @@ export async function addPlanItemAction(
   kind: "income" | "expense" = "expense",
 ): Promise<void> {
   await requireFinanceWrite(id);
+  if (parentId != null && !isDbId(parentId)) return;
   // davon-Positionen erben die Art (Einnahme/Ausgabe) ihres Haushaltstitels und
   // erhalten nie eine eigene Titelnummer.
   let effectiveKind: "income" | "expense" = kind === "income" ? "income" : "expense";
@@ -399,7 +406,7 @@ export async function editPlanItemAction(
 ): Promise<State> {
   const fbId = await editablePlanItemBoardId(itemId);
   if (!fbId) return { error: "Position nicht gefunden." };
-  const title = String(formData.get("title") ?? "").slice(0, 200);
+  const title = stripControlChars(formData.get("title")).slice(0, 200);
   const rawAmount = String(formData.get("plannedAmount") ?? "").trim();
   const parsedAmount = parseEuroToCents(rawAmount);
   const invalidAmount = rawAmount !== "" && parsedAmount === null;
@@ -424,7 +431,7 @@ export async function editPlanItemAction(
         if (error) throw new PlanItemError(error);
         return;
       }
-      const haushaltstitel = String(formData.get("haushaltstitel") ?? "").slice(0, 60);
+      const haushaltstitel = stripControlChars(formData.get("haushaltstitel")).slice(0, 60);
       const sum = await planDavonSum(tx, item.id);
       if (sum != null) {
         // Ansatz = Summe der davon-Beträge; eine manuelle Eingabe wird ignoriert.
@@ -508,7 +515,7 @@ export async function saveYearEndReserveAction(
 /** Entfernt den Restbetrag zum Jahresende eines Haushaltstitels (der Titel bleibt). */
 export async function removeYearEndReserveAction(fbId: number, itemId: number): Promise<void> {
   await requireFinanceWrite(fbId);
-  if (!Number.isSafeInteger(itemId) || itemId < 1) return;
+  if (!isDbId(itemId)) return;
   await db
     .update(financePlanItems)
     .set({ yearEndReserve: null })
@@ -519,7 +526,7 @@ export async function removeYearEndReserveAction(fbId: number, itemId: number): 
 export async function updateFinanceAccessLevelAction(id: number, accessId: number, formData: FormData): Promise<void> {
   await requireFinanceManage(id);
   const accessLevel = parseAccessLevel(formData.get("accessLevel"));
-  if (!accessLevel || !Number.isSafeInteger(accessId)) return;
+  if (!accessLevel || !isDbId(accessId)) return;
   await db.update(financeBoardAccess).set({ accessLevel }).where(and(eq(financeBoardAccess.id, accessId), eq(financeBoardAccess.financeBoardId, id)));
   rev(id);
 }

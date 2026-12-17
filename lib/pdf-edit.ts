@@ -340,14 +340,15 @@ async function applyPdfEditsToDocument(doc: PDFDocument, edits: PdfEdits): Promi
       try {
         field = form.getField(fe.name);
       } catch {
-        console.warn("[pdf-edit] Feld nicht gefunden:", fe.name);
+        // Field names come from the request and the PDF (CR/LF, private form labels): never logged.
+        console.warn("[pdf-edit] Feld nicht gefunden.");
         failed.push(fe.name);
         continue;
       }
       if (field.isReadOnly()) {
         // Schreibgeschützte Felder serverseitig NICHT überschreiben (die UI blendet
         // sie ohnehin aus) — sonst täte das RPC mehr als die Oberfläche zulässt.
-        console.warn("[pdf-edit] Schreibgeschütztes Feld übersprungen:", fe.name);
+        console.warn("[pdf-edit] Schreibgeschütztes Feld übersprungen.");
         continue;
       }
       try {
@@ -448,10 +449,7 @@ async function applyPdfEditsToDocument(doc: PDFDocument, edits: PdfEdits): Promi
         // Nur EIGENE Freitextfelder (mit Marker) dürfen verschoben/überschrieben
         // werden — ein manipuliertes `name` darf kein echtes Formularfeld kapern.
         if (!(existing instanceof PDFTextField) || !isAppText(existing)) {
-          console.warn(
-            "[pdf-edit] Freitext-Update auf fremdes Feld ignoriert:",
-            t.name,
-          );
+          console.warn("[pdf-edit] Freitext-Update auf fremdes Feld ignoriert.");
           continue;
         }
         if (!value.trim()) {

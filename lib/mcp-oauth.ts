@@ -346,6 +346,8 @@ export async function authenticateMcpTokenHash(hash: string): Promise<McpContext
     boardIds: first.grant.restricted
       ? new Set(rows.flatMap((r) => (r.boardId == null ? [] : [r.boardId])))
       : null,
+    // Schreibende Handler prüfen Token, Freigabe, Person und Boards nach dem Body erneut.
+    revalidate: () => authenticateMcpTokenHash(hash),
   };
 }
 export async function editMcpGrant(

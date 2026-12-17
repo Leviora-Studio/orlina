@@ -12,6 +12,8 @@ import { isPublicStatusAttachment, resolveApplicationCardId } from "@/lib/public
 import { verifyStoredApplicationPdf } from "@/lib/application-portal/verify";
 import { parseApiId } from "@/lib/api";
 import { isValidStatusToken } from "@/lib/public-status-url";
+import { getVisibleFieldKeys } from "@/lib/board-fields";
+import { isCardAttachmentVisible } from "@/lib/card-attachment-visibility";
 import { rateLimit, requestClientKey } from "@/lib/rate-limit";
 
 export const dynamic = "force-dynamic";
@@ -38,7 +40,7 @@ export async function GET(
   }
 
   const [row] = await db
-    .select({ att: attachments, cardToken: cards.token, lockedAt: cards.lockedAt })
+    .select({ att: attachments, cardToken: cards.token, boardId: cards.boardId, lockedAt: cards.lockedAt })
     .from(attachments)
     .innerJoin(cards, trashAnd(activeRows.cards, eq(cards.id, attachments.cardId)))
     .where(trashAnd(activeRows.attachments, eq(attachments.id, attId)))
@@ -53,6 +55,11 @@ export async function GET(
   // normale Karte, an die intern Dateien gehängt werden können — die
   // öffentliche Feedback-Fläche ist aber als reiner Text spezifiziert.
   if ((await resolveApplicationCardId(token)) == null) {
+    return new Response("Not found", { status: 404 });
+  }
+  // Am Board ausgeblendete Dateibereiche (z. B. Anlage A, Dateien (PDF), Quittungen; Bescheid und
+  // frühere Fassungen folgen dem Finanzantrag) sind auch über den Status-Link nicht abrufbar.
+  if (!isCardAttachmentVisible(row.att, await getVisibleFieldKeys(row.boardId))) {
     return new Response("Not found", { status: 404 });
   }
 

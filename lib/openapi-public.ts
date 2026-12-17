@@ -694,7 +694,7 @@ Bereits ausgegebene Links unter dem bisherigen \`APP_BASE_URL\`-Origin bleiben g
       PublicStatusDocument: {
         type: "object",
         description:
-          "Ein öffentlich sichtbares Dokument des Vorgangs — exakt die Dateien, die auch die Webansicht anbietet. Der Studierendenausweis ist NIE enthalten.",
+          "Ein öffentlich sichtbares Dokument des Vorgangs — exakt die Dateien, die auch die Webansicht anbietet. Der Studierendenausweis ist NIE enthalten, ebenso wenig Dateien aus Bereichen, die das Board ausgeblendet hat.",
         required: ["kind", "label", "filename", "mimeType", "downloadUrl"],
         properties: {
           kind: {
@@ -728,7 +728,7 @@ Bereits ausgegebene Links unter dem bisherigen \`APP_BASE_URL\`-Origin bleiben g
           canUploadDocuments: {
             type: "boolean",
             description:
-              "Dürfen allgemeine Dateien hinzugefügt werden? Bei archivierten oder dauerhaft gesperrten Vorgängen `false`. Quittungen getrennt über canReceipt prüfen. Für Feedback immer `false`.",
+              "Dürfen allgemeine Dateien hinzugefügt werden? Bei archivierten oder dauerhaft gesperrten Vorgängen sowie bei am Board ausgeblendetem Bereich „Dateien (PDF)“ `false`. Quittungen getrennt über canReceipt prüfen. Für Feedback immer `false`.",
           },
           submitMode: {
             type: ["string", "null"],
@@ -775,7 +775,7 @@ Bereits ausgegebene Links unter dem bisherigen \`APP_BASE_URL\`-Origin bleiben g
             properties: {
               title: { type: "string", description: "Antragsgegenstand." },
               applicant: { type: ["string", "null"] },
-              approvedAmountCents: { type: ["integer", "null"], minimum: 0, description: "Genehmigter Gesamtbetrag in Cent; null = nicht eingetragen, Feld am Board ausgeblendet oder Antrag auf einem Antragsboard mit Sperrspalten noch nicht gesperrt; 0 = ausdrücklich null Euro. Keine Konten oder Einzelpositionen." },
+              approvedAmountCents: { type: ["integer", "null"], minimum: 0, description: "Genehmigter Gesamtbetrag in Cent; null = nicht eingetragen, Feld am Board ausgeblendet, Antrag abgelehnt oder Antrag auf einem Antragsboard mit Sperrspalten noch nicht gesperrt; 0 = ausdrücklich null Euro. Keine Konten oder Einzelpositionen." },
             },
           },
           status: {

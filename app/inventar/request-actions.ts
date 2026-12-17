@@ -51,8 +51,14 @@ export type RequestState = {
   guard?: { ts: string; sig: string };
 };
 
-// Datum + Uhrzeit (datetime-local) — Pflicht.
-const isDateTime = (s: string) => /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(s);
+// Datum + Uhrzeit (datetime-local) — Pflicht, als echtes Kalenderdatum.
+const isDateTime = (s: string) => {
+  const match = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})$/.exec(s);
+  if (!match) return false;
+  const [year, month, day, hour, minute] = match.slice(1).map(Number);
+  const date = new Date(Date.UTC(year, month - 1, day));
+  return year >= 1900 && date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day && hour < 24 && minute < 60;
+};
 
 /** Öffentliche Entleih-Anfrage zu einem Gegenstand. Leitet zur Statusseite weiter. */
 export async function createInventoryLoanRequestAction(
@@ -116,6 +122,10 @@ export async function createInventoryLoanRequestAction(
   if (!isDateTime(values.endDate)) missing.push("Bis (Datum + Uhrzeit)");
   if (missing.length) {
     return { error: `Bitte ergänze: ${missing.join(", ")}.`, values };
+  }
+  // Gleiches Format: Der Textvergleich entspricht der zeitlichen Reihenfolge.
+  if (values.endDate < values.startDate) {
+    return { error: "„Bis“ darf nicht vor „Von“ liegen.", values };
   }
   // Längengrenzen wie beim internen Vorgang — vor jedem Datei-/DB-Zugriff.
   if (values.borrower.length > LOAN_BORROWER_MAX) {

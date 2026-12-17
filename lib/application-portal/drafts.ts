@@ -11,7 +11,7 @@ import { and, eq, gte, lte, sql } from "drizzle-orm";
 import { db } from "@/lib/db";
 import { applicationDrafts, attachments, cards, type ApplicationDraft, type ApplicationDraftMode } from "@/lib/db/schema";
 import { AUSWEIS_MIME, MAX_UPLOAD_BYTES } from "@/lib/constants";
-import { absPath, canonicalUploadName, displayFileName, resolveMime, uploadContentError, validateUpload } from "@/lib/attachments";
+import { absPath, canonicalUploadName, displayFileName, resolveMime, slotFileName, uploadContentError, validateUpload } from "@/lib/attachments";
 import { clientIpHmac } from "@/lib/client-ip";
 import { deriveKey } from "@/lib/crypto";
 import { generateToken } from "@/lib/token";
@@ -220,11 +220,14 @@ export async function createDraftFromCard(cardId: number, mode: "amendment" | "r
   const [studentCard] = await db.select().from(attachments).where(and(eq(attachments.cardId, cardId), eq(attachments.kind, "student_card")));
   let prepared: PreparedCard | null = null;
   if (studentCard) {
-    const rel = join("drafts", randomUUID(), draftDiskName(studentCard.filename));
+    // Neutraler Anzeigename statt des gespeicherten Dateinamens: Dieser kann eine (inzwischen)
+    // ausgeblendete Antragsnummer enthalten und erscheint im Entwurf, in der Vorschau und im Antrags-PDF.
+    const name = slotFileName("student_card", studentCard.filename, null, studentCard.mime);
+    const rel = join("drafts", randomUUID(), draftDiskName(name));
     await mkdir(dirname(absPath(rel)), { recursive: true });
     await copyFile(absPath(studentCard.path), absPath(rel));
     const bytes = await readFile(absPath(rel));
-    prepared = { path: rel, name: studentCard.filename, mime: studentCard.mime, size: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex") };
+    prepared = { path: rel, name, mime: studentCard.mime, size: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex") };
   }
   return insertDraft({ mode, sourceCardId: cardId, locationId, data: { ...data, invoiceChosen: true, receiptConfirmed: true }, card: prepared }, clientHash);
 }

@@ -12,7 +12,7 @@ import {
 } from "@/lib/inventory-items";
 import { conditionLabel } from "@/lib/inventory-condition";
 import { getVisibleInventoryFieldKeys } from "@/lib/inventory-fields";
-import { maskHiddenInventoryFields } from "@/lib/inventory-field-projection";
+import { inventoryAvailabilityText, maskHiddenInventoryFields } from "@/lib/inventory-field-projection";
 import { contentDisposition } from "@/lib/attachments";
 import { buildCsv } from "@/lib/csv";
 import { rateLimit } from "@/lib/rate-limit";
@@ -23,12 +23,6 @@ export const runtime = "nodejs";
 
 function euro(cents: number | null): string {
   return cents == null ? "" : (cents / 100).toFixed(2).replace(".", ",");
-}
-
-function availabilityText(it: InventoryItemView): string {
-  if (it.condition !== "active") return conditionLabel(it.condition);
-  if (!it.lendable) return "nicht entleihbar";
-  return it.activeBorrower != null ? "entliehen" : "verfügbar";
 }
 
 type Row = InventoryItemView & { availabilityText: string };
@@ -100,7 +94,7 @@ export async function GET(
   // Verfügbarkeit ist operativ und wird vor dem Maskieren abgeleitet; danach
   // enthält jede Zeile nur noch Werte aktivierter Felder.
   const items: Row[] = (await listInventoryItems(board.id))
-    .map((it) => maskHiddenInventoryFields({ ...it, availabilityText: availabilityText(it) }, visible))
+    .map((it) => maskHiddenInventoryFields({ ...it, availabilityText: inventoryAvailabilityText(it, visible) }, visible))
     .sort(COMPARATORS[sort].cmp);
 
   const columns = COLUMNS.filter((c) => isShown(c.field));

@@ -8,7 +8,7 @@ import { TrashError } from "@/lib/trash-error";
 import { activeRows } from "@/lib/trash-visibility";
 import { and as trashAnd } from "drizzle-orm";
 
-import { missingBoardFields, missingBoardFieldsMessage, lockRoutingTarget } from "@/lib/location-board-fields";
+import { missingBoardFields, missingBoardFieldsMessage, lockRoutingTarget, requiredLocationFieldKeys } from "@/lib/location-board-fields";
 import { revalidatePath } from "next/cache";
 import { and, eq, max } from "drizzle-orm";
 import { z } from "zod";
@@ -16,7 +16,6 @@ import { db } from "@/lib/db";
 import { locations } from "@/lib/db/schema";
 import { requireAdmin } from "@/lib/auth";
 import { isForeignKeyViolation, isUniqueViolation } from "@/lib/db-errors";
-import { APPLICATION_REQUIRED_CARD_FIELD_KEYS } from "@/lib/constants";
 import { sanitizeSingleLine } from "@/lib/text";
 
 export type State = { error?: string; success?: string };
@@ -160,7 +159,7 @@ export async function setLocationTargetAction(
       const target=await lockRoutingTarget(tx, boardId, statusId, { applicationBoard: sourceLocation.module==="finance" });
       if("error" in target)return target;
       const zielBoard=target.board;
-      const missing=await missingBoardFields(boardId,sourceLocation.module==="finance"?APPLICATION_REQUIRED_CARD_FIELD_KEYS.filter(key=>!["finance_request","student_card"].includes(key)||zielBoard.attachmentFields==null||zielBoard.attachmentFields.includes(key)):APPLICATION_REQUIRED_CARD_FIELD_KEYS,tx);
+      const missing=await missingBoardFields(boardId,requiredLocationFieldKeys(sourceLocation.module,zielBoard),tx);
       if(missing.length)return {error:missingBoardFieldsMessage(missing)};
       await tx.update(locations)
         .set({ targetBoardId: boardId, targetStatusId: statusId })
@@ -207,8 +206,7 @@ export async function toggleLocationEnabledAction(
       const target=await lockRoutingTarget(tx, loc.targetBoardId, loc.targetStatusId, { applicationBoard: loc.module==="finance" });
       if("error" in target)return target;
       const targetBoard=target.board;
-      const required=loc.module==="finance"?APPLICATION_REQUIRED_CARD_FIELD_KEYS.filter(key=>!["finance_request","student_card"].includes(key)||targetBoard.attachmentFields==null||targetBoard.attachmentFields.includes(key)):APPLICATION_REQUIRED_CARD_FIELD_KEYS;
-      const missing=await missingBoardFields(loc.targetBoardId,required,tx);
+      const missing=await missingBoardFields(loc.targetBoardId,requiredLocationFieldKeys(loc.module,targetBoard),tx);
       if(missing.length)return {error:missingBoardFieldsMessage(missing)};
     }
     const updated = await tx

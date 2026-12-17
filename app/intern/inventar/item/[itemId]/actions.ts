@@ -52,6 +52,7 @@ async function itemContext(itemId: number) {
 
 async function loanContext(loanId: unknown) {
   const user = await requireUser();
+  if (!isDbId(Number(loanId))) return null;
   const loan = await getLoanById(Number(loanId));
   const item = loan ? await editableItem(user, loan.itemId) : null;
   return loan && item ? { userId: user.id, loan, item } : null;
@@ -59,6 +60,7 @@ async function loanContext(loanId: unknown) {
 
 async function defectContext(defectId: unknown) {
   const user = await requireUser();
+  if (!isDbId(Number(defectId))) return null;
   const defect = await getDefectById(Number(defectId));
   const item = defect ? await editableItem(user, defect.itemId) : null;
   return defect && item ? { defect, item } : null;
@@ -136,6 +138,7 @@ export async function deleteLoanAction(fd: FormData): Promise<{error?:string}|vo
   return deleteLoanConfirmedAction(Number(fd.get("loanId")),fd.get("confirmation"));
 }
 export async function deleteLoanConfirmedAction(loanId:number,confirmation?:unknown):Promise<{error?:string}|void>{
+  await requireUser();
   const invalid=deleteConfirmationError(confirmation);if(invalid)return invalid;
   const ctx=await loanContext(loanId);if(!ctx)denied();
   const {loan,item,userId}=ctx;

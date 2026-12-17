@@ -12,10 +12,12 @@ import { z } from "zod";
 import { db } from "@/lib/db";
 import {
   accounts,
+  boards,
   boardStatuses,
   cardActivity,
   cards,
   priorities,
+  users,
   type Board,
   type Card,
   type User,
@@ -26,6 +28,7 @@ import {
   canMoveBoardCard,
   getBoardById,
   getBoardMemberUsers,
+  lockLiveBoardWriter,
 } from "@/lib/authz";
 import {
   assigneeActivityDetail,
@@ -135,6 +138,34 @@ const fail = (status: number, error: string): ApiResult<never> => ({
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 type CardColumns = Partial<typeof cards.$inferInsert>;
 
+/** Erste Eingabe, deren Kartenfeld am Board ausgeblendet ist (API-Name), sonst null. */
+function hiddenInputField(input: CardWriteInput, visible: ReadonlySet<string>): string | null {
+  for (const [inputKey, fieldKey] of Object.entries(API_FIELD_TO_KEY))
+    if (inputKey in input && !visible.has(fieldKey)) return inputKey;
+  return null;
+}
+
+/** Im Schreibvorgang (unter den Sperren) festgestellter Ablehnungsgrund. */
+class CardWriteRejected extends Error {
+  constructor(readonly status: number, message: string) { super(message); }
+}
+
+/**
+ * Unter der Boardsperre (FOR SHARE, serialisiert mit der Feldkonfiguration) erneut:
+ * ausgeblendete Felder und für das Board freigegebene Konten. Die Vorprüfung in
+ * buildCardValues lief ohne Sperre.
+ */
+async function recheckFieldsAndAccount(tx: Tx, board: Board, input: CardWriteInput, accountId: number | null | undefined, currentAccountId: number | null): Promise<Set<string>> {
+  const visible = await getVisibleFieldKeys(board.id, tx);
+  const hidden = hiddenInputField(input, visible);
+  if (hidden) throw new CardWriteRejected(400, `Feld '${hidden}' ist auf diesem Board nicht aktiviert.`);
+  if (accountId != null && accountId !== currentAccountId) {
+    const allowed = await boardAllowedAccountIds(board, tx);
+    if (allowed !== null && !allowed.includes(accountId)) throw new CardWriteRejected(400, `accountId ${accountId} ist für dieses Board nicht freigegeben.`);
+  }
+  return visible;
+}
+
 /**
  * Validiert die referenziellen Felder (Status/Priorität/Konto/Nutzer) und baut
  * ein Spalten-Objekt für die angegebenen Felder. Schreibt nichts.
@@ -149,14 +180,8 @@ async function buildCardValues(
   // erlaubte die API mehr als die Web-UI (die deaktivierte Felder ausblendet
   // und serverseitig ignoriert). Titel/Status/Position sind Kern-Operationen.
   const visible = await getVisibleFieldKeys(board.id);
-  for (const [inputKey, fieldKey] of Object.entries(API_FIELD_TO_KEY)) {
-    if (inputKey in input && !visible.has(fieldKey)) {
-      return fail(
-        400,
-        `Feld '${inputKey}' ist auf diesem Board nicht aktiviert.`,
-      );
-    }
-  }
+  const hidden = hiddenInputField(input, visible);
+  if (hidden) return fail(400, `Feld '${hidden}' ist auf diesem Board nicht aktiviert.`);
 
   const v: CardColumns = {};
 
@@ -332,8 +357,6 @@ export async function createCardViaApi(
     return fail(400, "Haushaltspositionen und direkte Kartenbeträge/Kontozuordnung dürfen nicht gemeinsam geändert werden.");
   if (input.budgetRevision != null && (!input.budgetPositions || input.budgetRevision !== 0))
     return fail(400, "Beim Anlegen ist budgetRevision nur mit Haushaltspositionen und dem Wert 0 erlaubt.");
-  const visible = input.budgetPositions ? await getVisibleFieldKeys(board.id) : null;
-
   const members = await getBoardMemberUsers(board);
   const built = await buildCardValues(
     board,
@@ -360,6 +383,16 @@ export async function createCardViaApi(
   for (let attempt = 0; ; attempt++) {
     try {
       newId = await db.transaction(async (tx) => {
+        // Person und Board live unter Sperre: Deaktivierung, Herabstufung oder entzogene
+        // Freigabe nach der Prüfung des Aufrufs (langsamer Body) verhindern die Anlage.
+        const live = await lockLiveBoardWriter(tx, user.id, board.id);
+        if (!live) throw new CardWriteRejected(403, "Nur lesender Board-Zugriff.");
+        const visible = await recheckFieldsAndAccount(tx, live.board, input, v.accountId, null);
+        // Standardkonto nur, wenn das Board es (noch) zulässt, und nie neben Haushaltspositionen:
+        // Dort gälte ein so gesetztes Kartenkonto sonst als bereits gespeichertes Konto.
+        const allowedAccounts = await boardAllowedAccountIds(live.board, tx);
+        const defaultAccountId = live.board.defaultAccountId != null && (allowedAccounts === null || allowedAccounts.includes(live.board.defaultAccountId))
+          ? live.board.defaultAccountId : null;
         // Position, Zuweisungen und Nummer gehören zur selben Transaktion wie die Anlage.
         const [maxRow] = await tx
           .select({ m: sql<number>`coalesce(max(${cards.position}), -1)` })
@@ -376,13 +409,13 @@ export async function createCardViaApi(
             applicant: v.applicant ?? "",
             token: generateToken(),
             creatorUserId: v.creatorUserId ?? user.id,
-            accountId: "accountId" in v ? v.accountId : board.defaultAccountId ?? null,
+            accountId: input.budgetPositions ? null : "accountId" in v ? v.accountId : defaultAccountId,
             position,
             doneSince: doneSinceForStatus(effectiveDoneStatusId(board), statusId, null),
           })
           .returning();
         if (input.budgetPositions) {
-          await writeBudgetPositions(tx, c, input.budgetPositions, 0, visible!);
+          await writeBudgetPositions(tx, c, input.budgetPositions, 0, visible);
         }
         await tx.insert(cardActivity).values({
           cardId: c.id,
@@ -404,7 +437,8 @@ export async function createCardViaApi(
       });
       break;
     } catch (e) {
-    if (e instanceof BudgetValidationError) return fail(400, e.message);
+      if (e instanceof BudgetValidationError) return fail(400, e.message);
+      if (e instanceof CardWriteRejected) return fail(e.status, e.message);
       if (isTokenConflict(e) && attempt < 5) continue;
       throw e;
     }
@@ -483,15 +517,24 @@ export async function updateCardViaApi(
   }
 
   update.updatedAt = new Date();
-  const visible = input.budgetPositions ? await getVisibleFieldKeys(board.id) : null;
   try { await db.transaction(async (tx) => {
     // Rechte, Token-Board und Felder wurden für das bisherige Board geprüft: eine zwischenzeitlich
     // (Jahresübertrag) verschobene Karte wird nicht auf ihrem neuen Board geändert. Die
     // Board-Prüfung läuft unter der Kartensperre VOR jeder Zustandsprüfung (keine Hinweise auf
     // Sperre/Modus einer Karte auf einem fremden Board).
     const fresh = await guardBudgetCardUpdate(tx, card.id, update, board.id);
+    // Person und Board live unter Sperre (FOR SHARE): Deaktivierung, Herabstufung oder entzogene
+    // Freigabe nach der Prüfung des Aufrufs wirken sofort. Ohne Schreibrecht bleibt nur ein
+    // erlaubter Bürokraft-Statuswechsel.
+    const [liveUser] = await tx.select().from(users).where(eq(users.id, user.id)).for("share");
+    const [liveBoard] = await tx.select().from(boards).where(trashAnd(activeRows.boards, eq(boards.id, fresh.boardId))).for("share");
+    if (!liveUser?.isActive || !liveBoard) throw new CardWriteRejected(403, "Nur lesender Board-Zugriff.");
+    if (!(await canEditBoard(liveUser, liveBoard))) {
+      if (fullWrite) throw new CardWriteRejected(403, "Nur lesender Board-Zugriff.");
+      if (!statusOnly || !(await canMoveBoardCard(liveUser, liveBoard, fresh, input.statusId!, tx)) || fresh.statusId !== card.statusId) throw new OfficeMoveDenied();
+    }
     if (fresh.lockedAt && Object.keys(input).some(key => !["statusId", "position"].includes(key))) throw new CardFrozenError();
-    if (!fullWrite && (!(await canMoveBoardCard(user, board, fresh, input.statusId!, tx)) || fresh.statusId !== card.statusId)) throw new OfficeMoveDenied();
+    const visible = await recheckFieldsAndAccount(tx, liveBoard, input, update.accountId, fresh.accountId);
     // Re-evaluate the move under the card lock: a concurrent move, booking or lock must not
     // produce duplicate activities/triggers, a trigger error (500) or a wrongly cleared flag.
     if (moveTo) {
@@ -500,7 +543,7 @@ export async function updateCardViaApi(
       if (finalError) throw new CardMoveRejected(finalError);
       if (!fresh.lockedAt) update.resubmittedAt = null; // Statuswechsel hebt „Nachgereicht" auf
     }
-    if (input.budgetPositions) await writeBudgetPositions(tx, fresh, input.budgetPositions, input.budgetRevision!, visible!);
+    if (input.budgetPositions) await writeBudgetPositions(tx, fresh, input.budgetPositions, input.budgetRevision!, visible);
     if (Object.keys(update).length > 0) {
       await tx.update(cards).set(update).where(eq(cards.id, card.id));
     }
@@ -521,6 +564,7 @@ export async function updateCardViaApi(
     if (e instanceof CardMovedConcurrently || e instanceof BudgetCardMovedError) return fail(409, "Die Karte wurde zwischenzeitlich verschoben. Bitte neu laden.");
     if (e instanceof CardMoveRejected) return fail(409, e.message);
     if (e instanceof BudgetValidationError) return fail(400, e.message);
+    if (e instanceof CardWriteRejected) return fail(e.status, e.message);
     throw e;
   }
 

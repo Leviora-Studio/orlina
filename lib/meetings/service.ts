@@ -56,8 +56,10 @@ async function insertMeetingDefaults(tx:Tx,meetingId:number,userId:number,defaul
   for(const {children,...root} of defaults){
     const isMiscellaneous:boolean=includeMiscellaneous&&!miscellaneousCreated&&root.section==="public"&&root.title.trim().toLocaleLowerCase("de")==="sonstiges";
     miscellaneousCreated ||= isMiscellaneous;
-    const [topic]=await tx.insert(meetingTopics).values({...root,isMiscellaneous,meetingId,createdBy:userId,state:"scheduled",position:position++}).returning({id:meetingTopics.id});
-    for(const child of children)await tx.insert(meetingTopics).values({...child,section:root.section,parentId:topic.id,meetingId,createdBy:userId,state:"scheduled",position:position++});
+    // The automatic "Sonstiges" TOP is visible to every participant; Unter-TOPs keep the parent's confidentiality.
+    const confidential=root.confidential&&!isMiscellaneous;
+    const [topic]=await tx.insert(meetingTopics).values({...root,confidential,isMiscellaneous,meetingId,createdBy:userId,state:"scheduled",position:position++}).returning({id:meetingTopics.id});
+    for(const child of children)await tx.insert(meetingTopics).values({...child,confidential:child.confidential||confidential,section:root.section,parentId:topic.id,meetingId,createdBy:userId,state:"scheduled",position:position++});
   }
   if(includeMiscellaneous&&!miscellaneousCreated)await tx.insert(meetingTopics).values({meetingId,createdBy:userId,title:"Sonstiges",section:"public",state:"scheduled",durationMinutes:5,isMiscellaneous:true,position});
 }
@@ -264,7 +266,9 @@ export async function transferTopic(user: User, id: number, targetMeetingId: num
       let newRoot=0;
       for(const [index,item] of prepared.entries()){
         const {id:_id,createdAt:_createdAt,...content}=item.topic;
-        const [created]=await tx.insert(meetingTopics).values({...content,meetingId:target.id,parentId:index===0?financeParent?.id??null:newRoot,state:"proposed",section:liveTargetWriter?content.section:"public",outcome:liveTargetWriter?content.outcome:"",position:max.n+index,createdBy:item.topic.createdBy??user.id,originTopicId:item.topic.originTopicId??(meeting==null?item.topic.id:null),previousTopicId:index===0?predecessor:item.topic.id,transferred:false,hiddenAfterTransfer:false}).returning();
+        // Like finance planning: a TOP under a confidential parent keeps that confidentiality on its own.
+        const inheritedConfidential=index===0?!!financeParent?.confidential:!!prepared[0].topic.confidential;
+        const [created]=await tx.insert(meetingTopics).values({...content,confidential:content.confidential||inheritedConfidential,meetingId:target.id,parentId:index===0?financeParent?.id??null:newRoot,state:"proposed",section:liveTargetWriter?content.section:"public",outcome:liveTargetWriter?content.outcome:"",position:max.n+index,createdBy:item.topic.createdBy??user.id,originTopicId:item.topic.originTopicId??(meeting==null?item.topic.id:null),previousTopicId:index===0?predecessor:item.topic.id,transferred:false,hiddenAfterTransfer:false}).returning();
         if(index===0)newRoot=created.id;
         for(const file of item.files)await tx.insert(meetingDocuments).values({topicId:created.id,filename:file.filename,path:file.relPath,mime:file.mime,size:file.size,uploadedBy:user.id});
         // Card references on a meeting TOP require write access to its agenda (same rule as createTopic/linkTopicCard).

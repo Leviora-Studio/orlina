@@ -70,9 +70,13 @@ export async function buildMeetingAgendaWord(user:User,id:number):Promise<Buffer
   const meeting=await requireMeeting(user,id,"manage"),area=await requireArea(user,meeting.areaId,"manage");
   if(!area.wordTemplatePath||!area.wordConfiguration)throw new MeetingError("Für diesen Sitzungsbereich ist keine Wordvorlage hinterlegt.");
   const template=await readFile(absPath(area.wordTemplatePath));
-  const topics=agendaTopics(await visibleTopics(user,id),meeting),items:WordExportTopic[]=[];
+  const visible=await visibleTopics(user,id),topics=agendaTopics(visible,meeting),items:WordExportTopic[]=[];
+  // Effective confidentiality: Unter-TOPs are also protected by a confidential parent (also when shown on their own).
+  const confidentialIds=new Set(visible.filter(row=>row.confidential).map(row=>row.id));
   for(const topic of topics){
-    const status=[topic.state!=="scheduled"?topicStates[topic.state]:"",topic.transferred?"Weitergegeben":"",topic.confidential?"Vertraulich":""].filter(Boolean).join(" · ");
+    const parentId=visible.find(row=>row.id===topic.id)?.parentId;
+    const confidential=topic.confidential||parentId!=null&&confidentialIds.has(parentId);
+    const status=[topic.state!=="scheduled"?topicStates[topic.state]:"",topic.transferred?"Weitergegeben":"",confidential?"Vertraulich":""].filter(Boolean).join(" · ");
     const lines:WordExportLine[]=[];
     if(status)lines.push(status);
     lines.push(`Angesetzte Dauer: ${topic.durationMinutes} Minuten`);

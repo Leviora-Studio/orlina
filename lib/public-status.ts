@@ -16,6 +16,7 @@ import { isArchiveTriggerEnabled } from "@/lib/board-trigger-policy";
 import { publicGates } from "@/lib/public-workflow";
 import { isPublicFinalStatus } from "@/lib/application-board-roles";
 import { getVisibleFieldKeys } from "@/lib/board-fields";
+import { isCardAttachmentVisible } from "@/lib/card-attachment-visibility";
 
 /**
  * Gemeinsame LESENDE Sicht auf den öffentlichen Antragsstatus — genutzt von
@@ -157,9 +158,18 @@ export type PublicApplicationStatus = {
   archived: boolean;
   /** Dürfen öffentlich weitere Dateien hinzugefügt werden? */
   canUploadDocuments: boolean;
+  /** Nur Webansicht (nicht Teil der öffentlichen API): Bereich „Dateien (PDF)“ sichtbar, d. h. allgemeine Dateien und Nachreichungen sind überhaupt möglich. */
+  acceptsGeneralFiles: boolean;
   submitMode: SubmitMode;
   documents: PublicDocument[];
 };
+
+/**
+ * Kartenfeld der öffentlich nachgereichten allgemeinen Dateien und Nachreichungen (`kind=other`).
+ * Ist es am Board ausgeblendet, sähe das Gremium solche Dateien nicht; öffentlich sind sie dann
+ * nicht einreichbar. Quittungen folgen ihrem eigenen Bereich `receipts`.
+ */
+export const PUBLIC_UPLOAD_FIELD = "other_pdfs";
 
 /**
  * Datei über den Status-Token abrufbar: Whitelist-Arten (ohne Studierendenausweis),
@@ -192,6 +202,7 @@ export async function getApplicationStatusByToken(
         statusId: sql<number | null>`${cards.publicStatusId}`,
         lockedAt: cards.lockedAt,
         withdrawnAt: cards.withdrawnAt,
+        applicationDecision: cards.applicationDecision,
         number: cards.number,
         approvedAmountCents: cards.approvedAmount,
         title: cards.title,
@@ -238,12 +249,15 @@ export async function getApplicationStatusByToken(
   // behandeln — von außen nicht unterscheidbar.
   // Ein inzwischen gelöschtes Board (Papierkorb) behandelt den Token wie unbekannt.
   if (!board || board.inventoryBoardId != null) return undefined;
-  // Ausgeblendete Kartenfelder bleiben auch öffentlich verborgen (Nummer, Hinweis, genehmigter Betrag).
+  // Ausgeblendete Kartenfelder bleiben auch öffentlich verborgen (Nummer, Hinweis, genehmigter Betrag, Dateibereiche).
   const visible = await getVisibleFieldKeys(row.boardId);
   // Genehmigter Betrag nur bei sichtbarem Kartenfeld; auf Antragsboards mit Sperrspalten
-  // erst nach der Kartensperre (vorher wäre es eine unbestätigte Entscheidung).
+  // erst nach der Kartensperre (vorher wäre es eine unbestätigte Entscheidung). Abgelehnte
+  // Anträge (Bescheid oder bestätigte Spalte „Abgelehnt“) zeigen nie einen intern vorläufig
+  // eingetragenen Betrag.
+  const rejected = row.applicationDecision === "rejected" || (board.rejectedStatusId != null && row.statusId === board.rejectedStatusId);
   let approvedAmountCents: number | null = null;
-  if (row.approvedAmountCents != null && visible.has("approved_amount")) {
+  if (row.approvedAmountCents != null && visible.has("approved_amount") && !rejected) {
     const hasLockColumns = board.isApplicationBoard && (await db.select({ id: boardStatuses.id }).from(boardStatuses)
       .where(trashAnd(activeRows.boardStatuses, and(eq(boardStatuses.boardId, row.boardId), eq(boardStatuses.isLockColumn, true)))).limit(1)).length > 0;
     if (!hasLockColumns || row.lockedAt != null) approvedAmountCents = row.approvedAmountCents;
@@ -270,7 +284,8 @@ export async function getApplicationStatusByToken(
       )),
     )
     .orderBy(asc(attachments.uploadedAt))
-    .then((rows) => rows.filter(isPublicStatusAttachment));
+    // Ausgeblendete Dateibereiche des Boards sind auch über den Status-Link nicht abrufbar.
+    .then((rows) => rows.filter((att) => isPublicStatusAttachment(att) && isCardAttachmentVisible(att, visible)));
 
   const documents: PublicDocument[] = [];
   for (const n of NAMED_PUBLIC_KINDS) {
@@ -312,8 +327,9 @@ export async function getApplicationStatusByToken(
     applicantNote: visible.has("applicant_note") ? row.applicantNote : null,
     archived,
     // Exakt die Bedingung der Webansicht (lib/public-workflow.ts): Archiv, Sperre, Rückzug und
-    // Abschlussspalten beenden allgemeine Nachträge.
-    canUploadDocuments: !archived && !row.lockedAt && !row.withdrawnAt && !(await isPublicFinalStatus(board, row.statusId)),
+    // Abschlussspalten beenden allgemeine Nachträge; ohne sichtbaren Bereich „Dateien (PDF)“ gibt es keine.
+    canUploadDocuments: !archived && !row.lockedAt && !row.withdrawnAt && visible.has(PUBLIC_UPLOAD_FIELD) && !(await isPublicFinalStatus(board, row.statusId)),
+    acceptsGeneralFiles: visible.has(PUBLIC_UPLOAD_FIELD),
     submitMode: canResubmit ? "resubmission" : canReceipt ? "receipt" : null,
     documents,
   };

@@ -187,6 +187,8 @@ test("ORL-026: no general uploads in a final column of an application board", { 
   try {
     const [open, done] = await db.insert(s.boardStatuses).values([{ boardId: board.id, name: "Eingang", position: 0 }, { boardId: board.id, name: "Zahlungen abgeschlossen", position: 1 }]).returning();
     await db.update(s.boards).set({ completedStatusId: done.id }).where(eq(s.boards.id, board.id));
+    // Öffentliche allgemeine Uploads setzen das sichtbare Feld „Dateien (PDF)“ voraus.
+    await db.insert(s.boardCardFields).values({ boardId: board.id, fieldKey: "other_pdfs" });
     const token = generateToken();
     const [card] = await db.insert(s.cards).values({ boardId: board.id, statusId: open.id, publicStatusId: open.id, title: "Final", applicant: "Synthetic", token }).returning();
     assert.equal((await getApplicationStatusByToken(token))!.canUploadDocuments, true);

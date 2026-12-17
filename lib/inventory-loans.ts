@@ -20,7 +20,7 @@ import {
   sql,
 } from "drizzle-orm";
 import { emailAddressSchema } from "@/lib/email-validation";
-import { queueConfirmation } from "@/lib/email";
+import { discardOutboxForCards, discardOutboxForLoans, queueConfirmation } from "@/lib/email";
 import { db } from "@/lib/db";
 import {
   attachments,
@@ -624,6 +624,9 @@ export async function deleteLoan(loanId: number, actorUserId: number | null = nu
     for (const file of ausweise) await logFileEvent(tx, { ...inventoryFileFields(file), action: "delete", actor,
       sha256: await knownFileSha(tx, "inventory_attachments", file.id, file.path, hashes), details: { source: "web", reason: "Leihvorgang gelöscht", finallyDeleted: true } });
 
+    // Bestätigungsaufträge mit dem Status-Link dieses Vorgangs verwerfen.
+    await discardOutboxForLoans(tx, [loanId]);
+    if (loan.cardId != null) await discardOutboxForCards(tx, [loan.cardId]);
     await tx.delete(inventoryLoans).where(eq(inventoryLoans.id, loanId));
     if (loan.cardId != null) {
       // Die Tracking-Karte ist eine ganz normale Kanban-Karte: Jedes

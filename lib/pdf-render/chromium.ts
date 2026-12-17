@@ -27,7 +27,7 @@
  */
 import { AsyncLocalStorage } from "node:async_hooks";
 import { randomUUID } from "node:crypto";
-import type { Browser } from "playwright-core";
+import type { Browser, BrowserContext, Page } from "playwright-core";
 import { PDFArray, PDFDict, PDFDocument, PDFHexString, PDFName, PDFNumber, PDFString } from "pdf-lib";
 
 export class PdfRendererUnavailable extends Error {
@@ -42,6 +42,14 @@ export class PdfRendererBusy extends Error {
   constructor() {
     super("Die PDF-Erzeugung ist gerade ausgelastet. Bitte in Kürze erneut versuchen.");
     this.name = "PdfRendererBusy";
+  }
+}
+
+/** Rendervorgang hat die harte Zeitgrenze überschritten; Kontext bzw. Browser wurden verworfen. */
+export class PdfRenderTimeout extends Error {
+  constructor() {
+    super("Die PDF-Erzeugung hat zu lange gedauert. Bitte erneut versuchen.");
+    this.name = "PdfRenderTimeout";
   }
 }
 
@@ -64,6 +72,8 @@ export type RenderOptions = {
 const IDLE_MS = Number(process.env.PDF_CHROMIUM_IDLE_MS) || (process.env.NODE_TEST_CONTEXT ? 300 : 60_000);
 const MAX_PARALLEL = 2;
 const RENDER_TIMEOUT_MS = 60_000;
+/** Frist für das Schließen eines abgebrochenen Kontexts, danach wird der ganze Browser verworfen. */
+const CLOSE_GRACE_MS = 5_000;
 /**
  * Warteschlange begrenzen: Aufträge über dieser Länge oder nach dieser Wartezeit
  * werden mit `PdfRendererBusy` abgewiesen statt unbegrenzt Speicher zu belegen.
@@ -96,6 +106,7 @@ export async function publicPdfResponse(fn: () => Promise<Response>, headers: Re
 }
 
 let browserPromise: Promise<Browser> | null = null;
+let currentBrowser: Browser | null = null;
 let idleTimer: ReturnType<typeof setTimeout> | null = null;
 let active = 0;
 let activePublic = 0;
@@ -108,6 +119,9 @@ async function launch(): Promise<Browser> {
     const browser = await chromium.launch({
       headless: true,
       executablePath: process.env.PDF_CHROMIUM_PATH || undefined,
+      // Nie die Server-Umgebung (ENCRYPTION_KEY, AUTH_SECRET, DATABASE_URL, OIDC-Secret …)
+      // an Chromium und seine (ohne Sandbox laufenden) Renderer-Prozesse weitergeben.
+      env: chromiumEnv(),
       args: [
         "--disable-gpu",
         "--disable-dev-shm-usage",
@@ -117,14 +131,68 @@ async function launch(): Promise<Browser> {
         ...(process.env.PDF_CHROMIUM_NO_SANDBOX === "1" ? ["--no-sandbox"] : []),
       ],
     });
+    currentBrowser = browser;
     browser.on("disconnected", () => {
-      browserPromise = null;
+      if (currentBrowser === browser) {
+        browserPromise = null;
+        currentBrowser = null;
+      }
     });
     return browser;
   } catch (error) {
     browserPromise = null;
     throw new PdfRendererUnavailable(error);
   }
+}
+
+/** Umgebungsvariablen, die Chromium sehen darf: nur Laufzeit-/Gebietsschema-Angaben, keine Geheimnisse. */
+const CHROMIUM_ENV_ALLOWLIST = ["PATH", "HOME", "TMPDIR", "TMP", "TEMP", "LANG", "LANGUAGE", "LC_ALL", "LC_CTYPE", "TZ",
+  "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_RUNTIME_DIR", "FONTCONFIG_PATH", "FONTCONFIG_FILE", "LD_LIBRARY_PATH"] as const;
+export function chromiumEnv(source: NodeJS.ProcessEnv = process.env): Record<string, string> {
+  const env: Record<string, string> = {};
+  for (const key of CHROMIUM_ENV_ALLOWLIST) {
+    const value = source[key];
+    if (typeof value === "string") env[key] = value;
+  }
+  return env;
+}
+
+/**
+ * Harte Zeitgrenze um einen ganzen Rendervorgang. playwright-core wendet die
+ * Standard-Zeitgrenze der Seite auf `page.evaluate()` und `page.pdf()` nicht an
+ * (`kNoTimeout`); ein hängender Druckauftrag hielte sonst seinen Platz dauerhaft.
+ * Bei Ablauf wird `onTimeout` aufgerufen (verwirft Kontext/Browser) und der Aufruf
+ * mit `PdfRenderTimeout` abgewiesen, damit der Aufrufer seinen Platz freigibt.
+ */
+export async function withRenderDeadline<T>(work: Promise<T>, ms: number, onTimeout: () => void): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      try { onTimeout(); } catch { /* Aufräumen darf den Abbruch nicht verhindern. */ }
+      reject(new PdfRenderTimeout());
+    }, ms);
+  });
+  try {
+    return await Promise.race([work, deadline]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Verwirft einen hängenden Kontext; schließt er nicht rechtzeitig, wird der ganze Browser beendet und neu gestartet. */
+function abandonRender(browser: Browser | undefined, context: BrowserContext | undefined) {
+  if (!browser) return;
+  const dropBrowser = () => {
+    if (browserPromise && currentBrowser === browser) {
+      browserPromise = null;
+      currentBrowser = null;
+    }
+    void browser.close().catch(() => undefined);
+  };
+  if (!context) { dropBrowser(); return; }
+  const timer = setTimeout(dropBrowser, CLOSE_GRACE_MS);
+  timer.unref?.();
+  void context.close().then(() => clearTimeout(timer), () => undefined);
 }
 
 function getBrowser(): Promise<Browser> {
@@ -185,6 +253,7 @@ function release(priority: PdfPriority) {
     idleTimer = setTimeout(() => {
       const current = browserPromise;
       browserPromise = null;
+      currentBrowser = null;
       void current?.then((browser) => browser.close()).catch(() => undefined);
     }, IDLE_MS);
     idleTimer.unref?.();
@@ -194,13 +263,42 @@ function release(priority: PdfPriority) {
 /** Nur eingebettete Bilder und Schriften laden; alles andere (auch data:text/html) abbrechen. */
 const ALLOWED_DATA_URL = /^data:(?:image\/(?:png|jpeg|gif|webp|svg\+xml)|font\/[a-z0-9.+-]+)[;,]/i;
 
-/** Gemeinsame Kontext-/Seiteneinrichtung: offline, ohne Seiten-JavaScript (Kopf-/Fußzeilen erben die Dokument-CSP nicht). */
-async function openPage(browser: Browser) {
-  const context = await browser.newContext({ offline: true, javaScriptEnabled: false, locale: "de-DE", timezoneId: "Europe/Berlin" });
-  const page = await context.newPage();
-  page.setDefaultTimeout(RENDER_TIMEOUT_MS);
-  await page.route("**/*", (route) => (ALLOWED_DATA_URL.test(route.request().url()) ? route.continue() : route.abort()));
-  return { context, page };
+/**
+ * Gemeinsamer Ablauf je Dokument: Platz belegen, offline ohne Seiten-JavaScript rendern
+ * (Kopf-/Fußzeilen erben die Dokument-CSP nicht) und alles unter einer harten Zeitgrenze.
+ * Der Platz wird in jedem Fall freigegeben, auch wenn Chromium hängt.
+ */
+async function runRender<T>(render: (page: Page) => Promise<T>): Promise<T> {
+  const priority = await acquire();
+  const state: { browser?: Browser; context?: BrowserContext } = {};
+  try {
+    return await withRenderDeadline((async () => {
+      const browser = await getBrowser();
+      state.browser = browser;
+      const context = await browser.newContext({ offline: true, javaScriptEnabled: false, locale: "de-DE", timezoneId: "Europe/Berlin" });
+      state.context = context;
+      try {
+        const page = await context.newPage();
+        page.setDefaultTimeout(RENDER_TIMEOUT_MS);
+        await page.route("**/*", (route) => (ALLOWED_DATA_URL.test(route.request().url()) ? route.continue() : route.abort()));
+        return await render(page);
+      } finally {
+        await context.close().catch(() => undefined);
+      }
+    })(), RENDER_TIMEOUT_MS, () => abandonRender(state.browser, state.context));
+  } catch (error) {
+    if (error instanceof PdfRendererUnavailable) throw error;
+    // Abgestürzter Browser: beim nächsten Aufruf neu starten.
+    if (error instanceof Error && /Target (page, context or browser )?closed|Browser has been closed|has been disconnected/i.test(error.message)) {
+      if (!state.browser || currentBrowser === state.browser) {
+        browserPromise = null;
+        currentBrowser = null;
+      }
+    }
+    throw error;
+  } finally {
+    release(priority);
+  }
 }
 
 /** Setzt die Dokument-Metadaten, die Chromium selbst nicht schreibt. */
@@ -293,11 +391,7 @@ export async function renderPdfWithBoxes(
   selectors: readonly string[],
   options: RenderOptions = {},
 ): Promise<{ pdf: Uint8Array; boxes: Record<string, MeasuredPdfBox | null> }> {
-  const priority = await acquire();
-  try {
-    const browser = await getBrowser();
-    const { context, page } = await openPage(browser);
-    try {
+  return runRender(async (page) => {
       const margin = options.margin ?? { top: 20, right: 18, bottom: 20, left: 18 };
       const [shortSide, longSide] = (options.format ?? "A4") === "A3" ? [297, 420] : [210, 297];
       const [width, height] = options.landscape ? [longSide, shortSide] : [shortSide, longSide];
@@ -349,27 +443,12 @@ export async function renderPdfWithBoxes(
       const measureDoc = await PDFDocument.load(measureBytes, { updateMetadata: false });
       const boxes = extractMeasuredBoxes(measureDoc, selectors, prefix, exactSize);
       return { pdf, boxes };
-    } finally {
-      await context.close().catch(() => undefined);
-    }
-  } catch (error) {
-    if (error instanceof PdfRendererUnavailable) throw error;
-    if (error instanceof Error && /Target (page, context or browser )?closed|Browser has been closed|has been disconnected/i.test(error.message)) {
-      browserPromise = null;
-    }
-    throw error;
-  } finally {
-    release(priority);
-  }
+  });
 }
 
 /** Rendert ein vollständiges HTML-Dokument zu PDF-Bytes. */
 export async function renderPdf(html: string, options: RenderOptions = {}): Promise<Uint8Array> {
-  const priority = await acquire();
-  try {
-    const browser = await getBrowser();
-    const { context, page } = await openPage(browser);
-    try {
+  return runRender(async (page) => {
       await page.setContent(html, { waitUntil: "load" });
       await page.evaluate(() => document.fonts.ready.then(() => undefined));
       const margin = options.margin ?? { top: 20, right: 18, bottom: 20, left: 18 };
@@ -391,19 +470,7 @@ export async function renderPdf(html: string, options: RenderOptions = {}): Prom
       });
       const pt = (mm: number) => Math.round((mm * 72 / 25.4) * 100) / 100;
       return await withMetadata(new Uint8Array(bytes), options.metadata, options.preferCSSPageSize ? undefined : [pt(width), pt(height)]);
-    } finally {
-      await context.close().catch(() => undefined);
-    }
-  } catch (error) {
-    if (error instanceof PdfRendererUnavailable) throw error;
-    // Abgestürzter Browser: beim nächsten Aufruf neu starten.
-    if (error instanceof Error && /Target (page, context or browser )?closed|Browser has been closed|has been disconnected/i.test(error.message)) {
-      browserPromise = null;
-    }
-    throw error;
-  } finally {
-    release(priority);
-  }
+  });
 }
 
 /**

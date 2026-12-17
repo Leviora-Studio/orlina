@@ -15,8 +15,10 @@ export async function appendPdfRevision(pdf: Buffer, mutate: (doc: PDFDocument) 
   const before = new Map(doc.context.enumerateIndirectObjects().map(([ref, value]) => [ref.toString(), value.toString()]));
   const signedObjects = new Set(doc.context.enumerateIndirectObjects().filter(([, value]) =>
     value instanceof PDFDict && value.has(PDFName.of("ByteRange")) && value.has(PDFName.of("Contents"))).map(([ref]) => ref.toString()));
-  const previous = [...pdf.toString("latin1").matchAll(/startxref\s+(\d+)\s+%%EOF/g)].at(-1);
-  if (!previous) throw new Error("Die PDF-Querverweistabelle ist nicht lesbar.");
+  const previous = previousXref(pdf);
+  // pdf-lib behält Objekt-Streams und Querverweis-Streams nicht als Objekte: Neue Objekte
+  // dürfen deren Nummern nicht wiederverwenden (sonst zeigen komprimierte Objekte ins Leere).
+  doc.context.largestObjectNumber = Math.max(doc.context.largestObjectNumber, previous.size - 1);
   await mutate(doc);
   await doc.flush();
   const chunks: Buffer[]=[pdf,Buffer.from("\n")];let offset=pdf.length+1;
@@ -30,10 +32,46 @@ export async function appendPdfRevision(pdf: Buffer, mutate: (doc: PDFDocument) 
   }
   if(!xref.length)return pdf;
   const start=offset;
-  let table="xref\n";
-  for(const ref of xref.sort((a,b)=>a.number-b.number))table+=`${ref.number} 1\n${String(ref.offset).padStart(10,"0")} ${String(ref.generation).padStart(5,"0")} n \n`;
   const info=doc.context.trailerInfo;
-  table+=`trailer\n<< /Size ${doc.context.largestObjectNumber+1} /Root ${info.Root} /Prev ${previous[1]}${info.Info?` /Info ${info.Info}`:""}${info.ID?` /ID ${info.ID}`:""} >>\nstartxref\n${start}\n%%EOF\n`;
-  chunks.push(Buffer.from(table));
+  const size=Math.max(doc.context.largestObjectNumber+1,previous.size);
+  const trailer=`/Root ${info.Root} /Prev ${previous.offset}${info.Info?` /Info ${info.Info}`:""}${info.ID?` /ID ${info.ID}`:""}`;
+  xref.sort((a,b)=>a.number-b.number);
+  if(previous.kind==="table"){
+    let table="xref\n";
+    for(const ref of xref)table+=`${ref.number} 1\n${String(ref.offset).padStart(10,"0")} ${String(ref.generation).padStart(5,"0")} n \n`;
+    table+=`trailer\n<< /Size ${size} ${trailer} >>\nstartxref\n${start}\n%%EOF\n`;
+    chunks.push(Buffer.from(table));
+    return Buffer.concat(chunks);
+  }
+  // ISO 32000-1 §7.5.8.4: Auf einen Querverweis-Stream folgt wieder ein Stream (keine Tabelle).
+  if(start>0xffffffff)throw new Error("Die PDF-Datei ist für eine inkrementelle Änderung zu groß.");
+  const own={number:size,generation:0,offset:start},entries=[...xref,own];
+  const data=Buffer.alloc(entries.length*7);
+  entries.forEach((ref,index)=>{data.writeUInt8(1,index*7);data.writeUInt32BE(ref.offset,index*7+1);data.writeUInt16BE(ref.generation,index*7+5);});
+  const head=Buffer.from(`${own.number} 0 obj\n<< /Type /XRef /Size ${size+1} /W [1 4 2] /Index [${entries.map(ref=>`${ref.number} 1`).join(" ")}] ${trailer} /Length ${data.length} >>\nstream\n`);
+  chunks.push(head,data,Buffer.from(`\nendstream\nendobj\nstartxref\n${start}\n%%EOF\n`));
   return Buffer.concat(chunks);
+}
+
+/**
+ * Letzter Querverweis: `startxref` nur am Dateiende (kein Treffer in Kommentaren davor),
+ * Art (Tabelle oder Stream) und bisherige Größe des Vorgängers.
+ */
+export function previousXref(pdf: Buffer): { offset: number; kind: "table" | "stream"; size: number } {
+  const tail = pdf.subarray(Math.max(0, pdf.length - 1024)).toString("latin1");
+  const match = /startxref\s+(\d+)\s+%%EOF[\s\0]*$/.exec(tail);
+  const offset = match ? Number(match[1]) : NaN;
+  if (!Number.isSafeInteger(offset) || offset < 0 || offset >= pdf.length) throw new Error("Die PDF-Querverweistabelle ist nicht lesbar.");
+  const read = (from: number) => pdf.subarray(from, Math.min(pdf.length, from + 4096)).toString("latin1");
+  const sizeOf = (text: string) => { const size = /\/Size\s+(\d+)/.exec(text); return size ? Number(size[1]) : 0; };
+  const section = read(offset);
+  if (/^xref\b/.test(section)) {
+    const trailer = pdf.indexOf("trailer", offset, "latin1");
+    return { offset, kind: "table", size: trailer < 0 ? 0 : sizeOf(read(trailer).split(">>")[0]) };
+  }
+  // Wörterbuch bis zum Schlüsselwort „stream" (verschachtelte DecodeParms erlaubt).
+  const end = section.search(/>>\s*stream\b/);
+  const header = /^\d+\s+\d+\s+obj\s*<</.test(section) && end > 0 ? section.slice(0, end) : "";
+  if (/\/Type\s*\/XRef\b/.test(header)) return { offset, kind: "stream", size: sizeOf(header) };
+  throw new Error("Die PDF-Querverweistabelle ist nicht lesbar.");
 }

@@ -19,6 +19,12 @@ export type ApiContext = {
   scope: ApiTokenScope;
   /** null = alle Boards des Nutzers; sonst nur diese Board-IDs. */
   boardIds: Set<number> | null;
+  /**
+   * Liest Zugangsdaten (Token bzw. MCP-Freigabe), Person, Scope und Boards erneut.
+   * null = inzwischen widerrufen, abgelaufen oder Konto deaktiviert. Schreibende
+   * Handler rufen das nach dem (ggf. langsamen) Lesen des Bodys auf.
+   */
+  revalidate?: () => Promise<ApiContext | null>;
 };
 
 // Token-Format: "orl_" + 48 zufällige Zeichen (URL-sicheres Alphabet, ~280 bit).
@@ -60,7 +66,10 @@ export async function authenticateApiToken(
   if (!m) return null;
   const token = m[1];
   if (!token.startsWith(API_TOKEN_PREFIX)) return null;
+  return authenticateApiTokenHash(hashToken(token));
+}
 
+async function authenticateApiTokenHash(tokenHash: string, touch = true): Promise<ApiContext | null> {
   const [row] = await db
     .select({
       id: apiTokens.id,
@@ -69,7 +78,7 @@ export async function authenticateApiToken(
       restricted: apiTokens.restricted,
     })
     .from(apiTokens)
-    .where(eq(apiTokens.tokenHash, hashToken(token)))
+    .where(eq(apiTokens.tokenHash, tokenHash))
     .limit(1);
   if (!row) return null;
 
@@ -93,11 +102,12 @@ export async function authenticateApiToken(
     : null;
 
   // last_used_at aktualisieren (fire-and-forget, blockiert die Anfrage nicht).
-  void db
-    .update(apiTokens)
-    .set({ lastUsedAt: new Date() })
-    .where(eq(apiTokens.id, row.id))
-    .catch(() => {});
+  if (touch)
+    void db
+      .update(apiTokens)
+      .set({ lastUsedAt: new Date() })
+      .where(eq(apiTokens.id, row.id))
+      .catch(() => {});
 
-  return { user, scope: row.scope, boardIds };
+  return { user, scope: row.scope, boardIds, revalidate: () => authenticateApiTokenHash(tokenHash, false) };
 }

@@ -95,7 +95,8 @@ export function startDoneArchiveScheduler(): void {
   g.__doneSchedulerStarted = true;
   const tick = () => {
     sweepDoneColumns().catch((e) =>
-      console.error("[done-archive] Sweep fehlgeschlagen:", e),
+      // Class and SQLSTATE only: Drizzle messages carry query parameters.
+      console.error("[done-archive] Sweep fehlgeschlagen:", e instanceof Error ? e.name : "Error", (e as { cause?: { code?: unknown } })?.cause?.code ?? ""),
     );
   };
   // Beim Start einmal laufen, danach jede Minute.

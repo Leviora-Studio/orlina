@@ -122,6 +122,9 @@ test("public gates overlap; parallel receipts have unique names, general names s
     let view = await getApplicationStatusByToken(suffix);
     assert.equal(view?.canReceipt, true); assert.equal(view?.canResubmit, true); assert.equal(view?.approvedAmountCents, 0);
     const upload = (purpose: "general" | "receipt" | "resubmission", name = "Original.pdf") => insertPublicAttachment(card.id, purpose, { filename: name, relPath: `test-only/${randomUUID()}`, mime: "application/pdf", size: 10 });
+    // General files and resubmissions need the visible "Dateien (PDF)" area; receipts have their own (AUD-009).
+    await assert.rejects(upload("general"), /keine weiteren Dateien/);
+    await db.insert(boardCardFields).values({ boardId: board.id, fieldKey: "other_pdfs", visible: true });
     assert.equal(await upload("general"), "Original.pdf"); assert.equal(await upload("resubmission", "Nachtrag.pdf"), "Nachtrag.pdf");
     const names = await Promise.all([upload("receipt"), upload("receipt"), upload("receipt")]);
     assert.deepEqual(names.sort(), ["2026_1_Q1.pdf", "2026_1_Q2.pdf", "2026_1_Q3.pdf"]);

@@ -37,6 +37,12 @@ export function apiError(
 
 /** Obergrenze für JSON-Bodies der Karten-API (Kartenfelder inkl. Haushaltspositionen). */
 export const MAX_API_JSON_BYTES = 1_000_000;
+/**
+ * Gesamtfristen zum Lesen eines Bodys: Ein tröpfelnder Client hält sonst Puffer
+ * beliebig lange und schreibt mit einer längst geprüften Berechtigung.
+ */
+export const API_JSON_READ_TIMEOUT_MS = 30_000;
+export const API_UPLOAD_READ_TIMEOUT_MS = 120_000;
 
 /**
  * JSON-Body beim Lesen begrenzen statt `req.json()`: das puffert sonst den
@@ -46,7 +52,7 @@ export async function readApiJson(
   req: Request,
   maxBytes = MAX_API_JSON_BYTES,
 ): Promise<{ ok: true; body: unknown } | { ok: false; response: NextResponse }> {
-  const raw = await readLimitedBody(req, maxBytes);
+  const raw = await readLimitedBody(req, maxBytes, API_JSON_READ_TIMEOUT_MS);
   if (!raw.ok) {
     return {
       ok: false,
@@ -118,6 +124,26 @@ export function requireWriteScope(ctx: ApiContext): NextResponse | null {
     return apiError(403, "Dieser Token hat nur Lese-Rechte (scope=read).");
   }
   return null;
+}
+
+/**
+ * Schreibende Handler nach dem Lesen des Bodys: Token bzw. MCP-Freigabe, Person,
+ * Scope und Board-Beschränkung erneut prüfen (Widerruf, Deaktivierung oder
+ * geänderte Freigabe während eines langsamen Uploads). Liefert den frischen
+ * Kontext oder eine fertige Fehlerantwort (401/403/404).
+ */
+export async function revalidateApiWrite(
+  ctx: ApiContext,
+  boardId: number,
+  notFoundMessage: string,
+): Promise<ApiContext | NextResponse> {
+  const fresh = ctx.revalidate ? await ctx.revalidate() : ctx;
+  if (!fresh || fresh.user.id !== ctx.user.id || !fresh.user.isActive)
+    return apiError(401, "Ungültiger oder fehlender API-Token.");
+  const denied = requireWriteScope(fresh);
+  if (denied) return denied;
+  if (!tokenAllowsBoard(fresh, boardId)) return apiError(404, notFoundMessage);
+  return fresh;
 }
 
 /** Rolle des Nutzers bezogen auf ein Board. */

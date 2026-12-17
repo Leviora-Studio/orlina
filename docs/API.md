@@ -134,7 +134,12 @@ Authorization: Bearer orl_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
   des Nutzers.
 - Der Klartext wird **nur einmal** bei der Erstellung angezeigt; gespeichert wird
   nur ein SHA-256-Hash.
-- Ohne/mit ungültigem Token → `401`. Widerrufene Tokens sind **sofort** ungültig.
+- Ohne/mit ungültigem Token → `401`. Widerrufene Tokens sind **sofort** ungültig:
+  Schreibende Aufrufe prüfen Token, Konto, Scope und Board-Beschränkung nach dem
+  Lesen des Bodys erneut (`401` bei inzwischen widerrufenem Token oder deaktiviertem
+  Konto) und Konto sowie Board-Schreibrecht zusätzlich unter der Kartensperre.
+  JSON-Bodies müssen innerhalb von 30 Sekunden, Uploads innerhalb von 120 Sekunden
+  vollständig übertragen sein, sonst `400`.
 - Nur das Schema `Bearer` wird akzeptiert (Groß-/Kleinschreibung des Schemanamens
   egal); ein Token ohne `Bearer `-Präfix ergibt `401`.
 - **Anfragegrenzen:** höchstens 1200 Anfragen pro Minute je Client-IP (vor der
@@ -328,7 +333,7 @@ Board-Beschränkungen und Feldsichtbarkeiten. Die öffentliche API bleibt unver�
 | Methode / Pfad unter `/api/v1` | Funktion |
 | --- | --- |
 | `GET /boards/{id}/users` | Aktive zuweisbare Nutzer (`id`, `username`, `name`), Suchtext `q`, `limit`, `offset`. Ersteller oder Zuständige müssen am Board aktiviert sein. |
-| `GET /boards/{id}/accounts` | Gemeinsamer auswählbarer Kontenkatalog (`id`, `name`, `position`), wenn Konto am Board aktiviert ist. Keine Kontostände/Finanzübersichten. |
+| `GET /boards/{id}/accounts` | Auswählbare Konten (`id`, `name`, `position`), wenn Konto am Board aktiviert ist: nur die Konten, die Schreibaufrufe auf diesem Board annehmen (Kontoauswahl des Boards, ohne Auswahl die Konten seines Haushaltsjahres, sonst alle). Keine Kontostände/Finanzübersichten. |
 | `GET /boards/{id}/priorities` | Prioritäten (`id`, `label`, `color`, `position`), wenn Priorität aktiviert ist. |
 | `GET /cards` | Boardübergreifende Suche innerhalb des erlaubten Zugriffs; immer paginiert. |
 | `GET /cards/{id}/comments` | Kommentare, neueste zuerst, inklusive Autor-Anzeigename/-Benutzername; paginiert. |
@@ -337,7 +342,7 @@ Board-Beschränkungen und Feldsichtbarkeiten. Die öffentliche API bleibt unver�
 | `DELETE /cards/{id}/comments/{commentId}` | Eigener Kommentar oder Board-Verwalter; zusätzlich Schreib-Scope. |
 | `GET /cards/{id}/activity` | Unveränderlicher Verlauf, neueste zuerst; paginiert. |
 | `GET /cards/{id}/attachments` | Sichtbare Anhänge mit Metadaten und geschütztem `downloadPath`; paginiert. |
-| `GET /cards/{id}/attachments/{attachmentId}` | Binärdownload mit Bearer-Token, `no-store`, `nosniff` und sicherem Dateinamen. |
+| `GET /cards/{id}/attachments/{attachmentId}` | Binärdownload mit Bearer-Token, `no-store`, `nosniff`, `Content-Disposition: attachment` und sicherem Dateinamen; `Content-Type` ist nur für PDF/PNG/JPEG der gespeicherte Typ, sonst `application/octet-stream`. Ein gesiegeltes Antrags-PDF, das nicht mehr zu seiner gespeicherten Prüfsumme passt, wird nicht ausgeliefert (`409`). |
 | `POST /cards/{id}/attachments` | Multipart-Upload mit genau `file` und `kind`, optional `uploadPurpose=receipt` (nur mit `kind=other`; Quittung, auch auf gesperrten Karten). Schreibrecht, Kontostatus und Feldsichtbarkeit werden beim Speichern unter der Kartensperre erneut geprüft. Die ersten Bytes müssen zum Typ passen (PDF-Kopf, PNG-/JPEG-Signatur), sonst `400`; der gespeicherte Dateiname endet immer auf eine passende Endung. Auf Antragsportal-Karten ergibt `kind=finance_request` `409` (das gesiegelte Antrags-PDF erzeugt Orlina selbst). |
 
 **Suche/Filter** gelten für `/cards`, `/boards/{id}/cards` und `/me/cards`:
@@ -395,7 +400,8 @@ höchstens 200.000 Zeichen, 500 Formularfelder je Seite und 15 Sekunden; maximal
 zwei parallele Extraktionen pro Prozess, eine gleichzeitige Extraktion pro Nutzer
 und 30 Anfragen pro Nutzer/Minute; ist kein Platz frei, folgt 429, bevor die Datei
 gelesen wird.
-Nicht-PDF: 415; Datei über 25 MiB: 413; Passwortschutz, reine XFA-Formulare oder
+Nicht-PDF: 415; Datei über 25 MiB: 413; gesiegeltes Antrags-PDF passt nicht zu
+seiner gespeicherten Prüfsumme: 409; Passwortschutz, reine XFA-Formulare oder
 unlesbares PDF: 422; ungültige Seitenauswahl: 400; Auslastung/Rate-Limit: 429.
 Bei `nextPage` weitere Seiten abrufen, `truncated` niemals als vollständige
 Extraktion interpretieren. Vertrauliche Antworten verwenden `Cache-Control: no-store`.

@@ -23,7 +23,11 @@ export function middleware(req: NextRequest) {
     const target = planResolutionHostRedirect(host, pathname, search);
     // Location direkt setzen: NextResponse.redirect normalisiert „localhost“-Ziele auf den
     // Host der Anfrage (lokale Tests mit *.localhost würden sonst im Kreis umleiten).
-    return target ? new NextResponse(null, { status: 307, headers: { Location: target } }) : NextResponse.next();
+    // Status-/Entwurfslinks tragen geheime Tokens im Pfad: die Umleitung nie zwischenspeichern
+    // und keinen Referrer weitergeben (wie die Statusseiten selbst).
+    return target
+      ? new NextResponse(null, { status: 307, headers: { Location: target, "Cache-Control": "private, no-store", "Referrer-Policy": "no-referrer" } })
+      : NextResponse.next();
   }
   const plan = planCors({
     method: req.method,

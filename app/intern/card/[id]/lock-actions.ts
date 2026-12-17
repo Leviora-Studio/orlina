@@ -9,7 +9,7 @@ import { db } from "@/lib/db";
 import { attachments, boards, cards, cardActivity } from "@/lib/db/schema";
 import { requireUser } from "@/lib/auth";
 import { isDbId } from "@/lib/db-id";
-import { canEditBoard } from "@/lib/authz";
+import { canEditBoard, lockLiveBoardWriter } from "@/lib/authz";
 import { deleteStoredFile, nextReceiptIndex, receiptFileName, saveAntragFile, validateUploadContent } from "@/lib/attachments";
 import { lockApplicationCard, LockGateError } from "@/lib/card-lock";
 import { PDF_MIME } from "@/lib/constants";
@@ -40,7 +40,6 @@ export async function uploadReceiptAction(cardId: number, _prev: {
         return { error: "Kein Schreibzugriff." };
     // Leih-Systemboards tragen nur Tracking-Karten; Dateien laufen über das Inventar.
     if (board.inventoryBoardId != null || (board.attachmentFields != null && !board.attachmentFields.includes("receipts"))) return {error:"Dieses Board hat keinen Quittungsbereich."};
-    const number = visibleCardNumber(card.number, await getVisibleFieldKeys(board.id));
     const file = data.get("file");
     if (!(file instanceof File))
         return { error: "Bitte eine Quittung auswählen." };
@@ -53,8 +52,11 @@ export async function uploadReceiptAction(cardId: number, _prev: {
             const [fresh] = await tx.select().from(cards).where(trashAnd(activeRows.cards, eq(cards.id, card.id))).for("update");
             if (!fresh || fresh.boardId !== board.id)
                 throw new Error("Karte nicht verfügbar.");
+            // Live unter der Kartensperre (Deaktivierung, Herabstufung, entzogene Freigabe, Jahresabschluss).
+            if (!(await lockLiveBoardWriter(tx, user.id, fresh.boardId, board.id)))
+                throw new Error("Kein Schreibzugriff.");
             const existing = await tx.select({ filename: attachments.filename }).from(attachments).where(trashAnd(activeRows.attachments, eq(attachments.cardId, card.id)));
-            const receiptNumber = number == null ? null : fresh.number;
+            const receiptNumber = visibleCardNumber(fresh.number, await getVisibleFieldKeys(board.id, tx));
             const filename = receiptFileName(receiptNumber, nextReceiptIndex(receiptNumber, existing.map(a => a.filename)), saved.filename, saved.mime);
             const [inserted] = await tx.insert(attachments).values({ cardId: card.id, kind: "other", uploadPurpose: "receipt", filename, path: saved.relPath, mime: saved.mime, size: saved.size, uploadedBy: user.id }).returning();
             await tx.insert(cardActivity).values({ cardId: card.id, userId: user.id, type: "attachment_added", detail: `Quittung intern hinzugefügt: ${describeCardFile(inserted)}` });

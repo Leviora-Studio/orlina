@@ -8,6 +8,11 @@ import { randomUUID } from "node:crypto";
 import { absPath } from "@/lib/attachments";
 
 /** Wie `absPath`: nur Pfade innerhalb von UPLOAD_DIR. */
+/** Client-Props erhalten nie den Speicherpfad des Profilbilds, nur ob eines existiert. */
+export function withAvatarFlag<T extends { avatarPath: string | null }>({ avatarPath, ...rest }: T): Omit<T, "avatarPath"> & { hasAvatar: boolean } {
+  return { ...rest, hasAvatar: !!avatarPath };
+}
+
 export function avatarAbsPath(relPath: string): string {
   return absPath(relPath);
 }

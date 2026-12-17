@@ -11,6 +11,7 @@ import { desc, eq, isNull, sql } from "drizzle-orm";
 import { db } from "@/lib/db";
 import { sealCertificates, type SealCertificate, type User } from "@/lib/db/schema";
 import { decryptSecret, encryptSecret } from "@/lib/crypto";
+import { isLiveAdmin } from "@/lib/authz";
 import { CertError, inspectP12IsolatedWithLeaf } from "@/lib/cert";
 import { signPdf } from "@/lib/sign";
 
@@ -37,8 +38,10 @@ async function store(user: User, input: { p12: Buffer; passphrase: string; sourc
   const der = certificateDer(leaf);
   const fingerprint = certificateFingerprint(der);
   if (info.notAfter.getTime() <= Date.now()) throw new SealError("Das Zertifikat ist bereits abgelaufen.");
+  if (info.notBefore.getTime() > Date.now()) throw new SealError("Das Zertifikat ist noch nicht gültig.");
   return db.transaction(async (tx) => {
     await tx.execute(sql`SELECT pg_advisory_xact_lock(${0x5345414c})`);
+    if (!await isLiveAdmin(tx, user.id)) throw new SealError("Nur Administrationskonten dürfen Siegelzertifikate verwalten.");
     const [duplicate] = await tx.select({ id: sealCertificates.id }).from(sealCertificates).where(eq(sealCertificates.fingerprintSha256, fingerprint));
     if (duplicate) throw new SealError("Dieses Zertifikat ist bereits hinterlegt.");
     // Ein neues Zertifikat gilt nur für neue Anträge; das bisherige wird stillgelegt.
@@ -109,10 +112,13 @@ export async function uploadSealCertificate(user: User, p12: Buffer, passphrase:
 export async function markSealCompromised(user: User, id: number): Promise<void> {
   requireAdmin(user);
   const now = new Date();
-  const [row] = await db.select().from(sealCertificates).where(eq(sealCertificates.id, id));
-  if (!row) throw new SealError("Zertifikat nicht gefunden.");
-  if (row.compromisedAt) return;
-  await db.update(sealCertificates).set({ compromisedAt: now, retiredAt: row.retiredAt ?? now }).where(eq(sealCertificates.id, id));
+  await db.transaction(async (tx) => {
+    if (!await isLiveAdmin(tx, user.id)) throw new SealError("Nur Administrationskonten dürfen Siegelzertifikate verwalten.");
+    const [row] = await tx.select().from(sealCertificates).where(eq(sealCertificates.id, id)).for("update");
+    if (!row) throw new SealError("Zertifikat nicht gefunden.");
+    if (row.compromisedAt) return;
+    await tx.update(sealCertificates).set({ compromisedAt: now, retiredAt: row.retiredAt ?? now }).where(eq(sealCertificates.id, id));
+  });
 }
 
 export async function listSealCertificates(): Promise<SealCertificate[]> {
@@ -126,7 +132,7 @@ export async function publicSealCertificates() {
 
 export async function activeSealCertificate(): Promise<SealCertificate | null> {
   const [row] = await db.select().from(sealCertificates).where(isNull(sealCertificates.retiredAt));
-  if (!row || row.notAfter.getTime() <= Date.now()) return null;
+  if (!row || row.notAfter.getTime() <= Date.now() || row.notBefore.getTime() > Date.now()) return null;
   return row;
 }
 

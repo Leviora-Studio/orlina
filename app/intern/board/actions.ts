@@ -12,18 +12,19 @@ import { revalidatePath } from "next/cache";
 import { and, asc, eq, isNull, sql } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "@/lib/db";
-import { cards, cardActivity, boardStatuses } from "@/lib/db/schema";
+import { boards, cards, cardActivity, boardStatuses, users } from "@/lib/db/schema";
 import { requireUser } from "@/lib/auth";
-import { canMoveBoardCard, canEditBoard, getBoardById } from "@/lib/authz";
+import { canMoveBoardCard, canEditBoard, getBoardById, lockLiveBoardWriter } from "@/lib/authz";
 import { createBoardFromTemplate } from "@/lib/boards";
 import { generateToken, isTokenConflict } from "@/lib/token";
 import { maybeArchive } from "@/lib/archive";
 import { logActivity } from "@/lib/activity";
-import { assignCardNumber } from "@/lib/numbering";
+import { assignCardNumberTx } from "@/lib/numbering";
 import { applyStatusTriggerAssignments } from "@/lib/trigger-assignments";
 import { loanCardMoveError, syncLoanFromCard } from "@/lib/inventory-loans";
 import { doneSinceForStatus } from "@/lib/done-archive";
 import { isDbId } from "@/lib/db-id";
+import { sanitizeMultiLine, sanitizeSingleLine } from "@/lib/text";
 
 export type State = { error?: string; success?: string };
 
@@ -40,14 +41,17 @@ export async function createBoardAction(
   formData: FormData,
 ): Promise<State> {
   const user = await requireUser();
+  // Eingangsbereinigung wie bei den übrigen freien Texten (NUL lehnt PostgreSQL ab).
   const parsed = boardSchema.safeParse({
-    name: formData.get("name"),
-    description: formData.get("description") || undefined,
+    name: sanitizeSingleLine(formData.get("name")),
+    description: sanitizeMultiLine(formData.get("description")) || undefined,
   });
   if (!parsed.success) {
     return { error: parsed.error.issues[0]?.message ?? "Ungültige Eingabe." };
   }
-  const templateId = Number(formData.get("templateId")) || null;
+  // Manipulierte Vorlagen-IDs (Bruch, Überlauf) ergäben sonst einen pg-Fehler/500.
+  const rawTemplateId = formData.get("templateId");
+  const templateId = typeof rawTemplateId === "string" && /^\d+$/.test(rawTemplateId) && isDbId(Number(rawTemplateId)) ? Number(rawTemplateId) : null;
   const boardId = await createBoardFromTemplate(
     user.id,
     parsed.data.name,
@@ -97,9 +101,13 @@ export async function moveCardAction(
 
   await db.transaction(async (tx) => {
     const [fresh] = await tx.select().from(cards).where(trashAnd(activeRows.cards, eq(cards.id, cardId))).for("update");
-    if (!fresh || !(await canMoveBoardCard(user, board, fresh, statusId, tx))) throw new Error("Dieser Statuswechsel ist nicht mehr erlaubt. Bitte neu laden.");
+    // Person und Board live (FOR SHARE): Deaktivierung, Herabstufung, entzogene Freigaben oder ein
+    // inzwischen gesperrtes Board wirken auch auf eine bereits laufende Anfrage.
+    const [liveUser] = await tx.select().from(users).where(eq(users.id, user.id)).for("share");
+    const [liveBoard] = await tx.select().from(boards).where(trashAnd(activeRows.boards, eq(boards.id, board.id))).for("share");
+    if (!fresh || !liveUser || !liveBoard || !(await canMoveBoardCard(liveUser, liveBoard, fresh, statusId, tx))) throw new Error("Dieser Statuswechsel ist nicht mehr erlaubt. Bitte neu laden.");
     if (fresh.archivedAt != null) throw new Error("Diese Karte ist archiviert. Bitte zuerst aus dem Archiv wiederherstellen.");
-    fullWrite = await canEditBoard(user, board);
+    fullWrite = await canEditBoard(liveUser, liveBoard);
     if (!fullWrite && fresh.statusId !== card.statusId) throw new Error("Die Karte wurde zwischenzeitlich verschoben. Bitte neu laden.");
     previousStatusId = fresh.statusId;
     statusChanged = fresh.statusId !== statusId;
@@ -200,6 +208,8 @@ export async function createBlankCardAction(
     for (let attempt = 0; ; attempt++) {
       try {
         newId = await db.transaction(async (tx) => {
+          // Live (FOR SHARE): kein Anlegen nach Deaktivierung, entzogener Freigabe oder Jahresabschluss.
+          if (!(await lockLiveBoardWriter(tx, user.id, boardId))) throw new Error("write-revoked");
           const [c] = await tx
             .insert(cards)
             .values({
@@ -247,8 +257,14 @@ export async function finalizeNewCardAction(cardId: number): Promise<void> {
   if (!card) return;
   const board = await getBoardById(card.boardId);
   // Leih-Systemboards: Tracking-Karten werden über das Inventar verwaltet.
-  if (!board || board.inventoryBoardId != null || !(await canEditBoard(user, board))) return;
-  await assignCardNumber(card.boardId, cardId);
+  if (!board || board.inventoryBoardId != null || !(await canEditBoard(user, board)) || card.lockedAt) return;
+  await db.transaction(async (tx) => {
+    const [fresh] = await tx.select({ boardId: cards.boardId, lockedAt: cards.lockedAt }).from(cards)
+      .where(trashAnd(activeRows.cards, eq(cards.id, cardId))).for("update");
+    // Gesperrte Karten behalten ihre (fehlende) Nummer; der Sperr-Trigger wiese die Vergabe sonst mit einem 500 ab.
+    if (!fresh || fresh.lockedAt || !(await lockLiveBoardWriter(tx, user.id, fresh.boardId, board.id))) return;
+    await assignCardNumberTx(tx, board.id, cardId);
+  });
   revalidatePath(`/intern/board/${card.boardId}`);
   revalidatePath(`/intern/card/${cardId}`);
 }

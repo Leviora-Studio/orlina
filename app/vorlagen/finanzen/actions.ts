@@ -15,6 +15,8 @@ import { db } from "@/lib/db";
 import { financeTemplates, financeTemplateItems } from "@/lib/db/schema";
 import { requireTemplateManager } from "@/lib/auth";
 import { parseEuroToCents } from "@/lib/money";
+import { isDbId } from "@/lib/db-id";
+import { sanitizeMultiLine, sanitizeSingleLine, stripControlChars } from "@/lib/text";
 import { canCarryYearEndReserve, davonSum, davonSumWithinLimit, parseYearEndReserveInput } from "@/lib/finance-plan";
 
 export type State = { error?: string; success?: string };
@@ -24,9 +26,9 @@ export async function createFinanceTemplateAction(
   formData: FormData,
 ): Promise<State> {
   await requireTemplateManager();
-  const name = String(formData.get("name") ?? "").trim();
+  const name = sanitizeSingleLine(formData.get("name"));
   if (!name) return { error: "Name erforderlich." };
-  const description = String(formData.get("description") ?? "").slice(0, 500);
+  const description = sanitizeMultiLine(formData.get("description")).slice(0, 500);
   const [t] = await db
     .insert(financeTemplates)
     .values({ name: name.slice(0, 120), description: description || null })
@@ -40,9 +42,10 @@ export async function renameFinanceTemplateAction(
   formData: FormData,
 ): Promise<State> {
   await requireTemplateManager();
-  const name = String(formData.get("name") ?? "").trim();
+  if (!isDbId(id)) return { error: "Vorlage nicht gefunden." };
+  const name = sanitizeSingleLine(formData.get("name"));
   if (!name) return { error: "Name erforderlich." };
-  const description = String(formData.get("description") ?? "").slice(0, 500);
+  const description = sanitizeMultiLine(formData.get("description")).slice(0, 500);
   await db
     .update(financeTemplates)
     .set({ name: name.slice(0, 120), description: description || null })
@@ -61,6 +64,7 @@ export async function deleteFinanceTemplateAction(id: number, confirmation?: unk
 /** Finanz-Template inkl. Haushaltsplan-Positionen duplizieren (Name „… - copy"). */
 export async function duplicateFinanceTemplateAction(id: number): Promise<void> {
   await requireTemplateManager();
+  if (!isDbId(id)) return;
   const [orig] = await db
     .select()
     .from(financeTemplates)
@@ -129,6 +133,9 @@ export async function addFinanceTemplateItemAction(
   kind: "income" | "expense" = "expense",
 ): Promise<void> {
   await requireTemplateManager();
+  if (!isDbId(templateId) || (parentId != null && !isDbId(parentId))) return;
+  const [template] = await db.select({ id: financeTemplates.id }).from(financeTemplates).where(trashAnd(activeRows.financeTemplates, eq(financeTemplates.id, templateId)));
+  if (!template) return;
   let effectiveKind: "income" | "expense" = kind === "income" ? "income" : "expense";
   // Haushaltstitel muss zu DIESEM Template gehören (kein templateübergreifendes
   // parentId über manipuliertes FormData) und selbst ein Titel sein (eine Ebene);
@@ -160,6 +167,7 @@ export async function addFinanceTemplateItemAction(
 }
 
 async function templateOfItem(itemId: number): Promise<number | null> {
+  if (!isDbId(itemId)) return null;
   const [it] = await db
     .select({ t: financeTemplateItems.templateId })
     .from(financeTemplateItems)
@@ -198,7 +206,7 @@ export async function editFinanceTemplateItemAction(
   await requireTemplateManager();
   const tId = await templateOfItem(itemId);
   if (!tId) return { error: "Position nicht gefunden." };
-  const title = String(formData.get("title") ?? "").slice(0, 200);
+  const title = stripControlChars(formData.get("title")).slice(0, 200);
   const rawAmount = String(formData.get("plannedAmount") ?? "").trim();
   const parsedAmount = parseEuroToCents(rawAmount);
   const invalidAmount = rawAmount !== "" && parsedAmount === null;
@@ -220,7 +228,7 @@ export async function editFinanceTemplateItemAction(
         if (error) throw new TemplateItemError(error);
         return;
       }
-      const haushaltstitel = String(formData.get("haushaltstitel") ?? "").slice(0, 60);
+      const haushaltstitel = stripControlChars(formData.get("haushaltstitel")).slice(0, 60);
       const sum = await templateDavonSum(tx, item.id);
       if (sum != null) {
         if (!davonSumWithinLimit(sum)) throw new TemplateItemError("Die Summe der davon-Positionen ist zu groß (max. 20.000.000,00 €).");
@@ -291,7 +299,7 @@ export async function saveTemplateYearEndReserveAction(
 /** Restbetrag zum Jahresende eines Vorlagen-Haushaltstitels entfernen. */
 export async function removeTemplateYearEndReserveAction(templateId: number, itemId: number): Promise<void> {
   await requireTemplateManager();
-  if (!Number.isSafeInteger(itemId) || itemId < 1) return;
+  if (!isDbId(templateId) || !isDbId(itemId)) return;
   await db
     .update(financeTemplateItems)
     .set({ yearEndReserve: null })

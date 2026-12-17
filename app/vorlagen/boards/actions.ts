@@ -17,7 +17,7 @@ import { boardTemplates, boardTemplateStatuses } from "@/lib/db/schema";
 import { requireTemplateManager } from "@/lib/auth";
 import { normalizeOrderIds } from "@/lib/board-order";
 import { isDbId } from "@/lib/db-id";
-import { sanitizeSingleLine } from "@/lib/text";
+import { sanitizeMultiLine, sanitizeSingleLine } from "@/lib/text";
 
 export type State = { error?: string; success?: string };
 
@@ -25,6 +25,11 @@ const nameSchema = z.object({
   name: z.string().min(1, "Name erforderlich.").max(120),
   description: z.string().max(300).optional(),
 });
+
+/** Namen/Beschreibungen ohne NUL und Steuerzeichen (PostgreSQL, PDF). */
+function templateNameInput(formData: FormData) {
+  return { name: sanitizeSingleLine(formData.get("name")), description: sanitizeMultiLine(formData.get("description")) || undefined };
+}
 
 function rev(templateId: number) {
   revalidatePath("/vorlagen/boards");
@@ -36,10 +41,7 @@ export async function createTemplateAction(
   formData: FormData,
 ): Promise<State> {
   await requireTemplateManager();
-  const parsed = nameSchema.safeParse({
-    name: formData.get("name"),
-    description: formData.get("description") || undefined,
-  });
+  const parsed = nameSchema.safeParse(templateNameInput(formData));
   if (!parsed.success) {
     return { error: parsed.error.issues[0]?.message ?? "Ungültig." };
   }
@@ -63,10 +65,8 @@ export async function renameTemplateAction(
   formData: FormData,
 ): Promise<State> {
   await requireTemplateManager();
-  const parsed = nameSchema.safeParse({
-    name: formData.get("name"),
-    description: formData.get("description") || undefined,
-  });
+  if (!isDbId(templateId)) return { error: "Ungültig." };
+  const parsed = nameSchema.safeParse(templateNameInput(formData));
   if (!parsed.success) {
     return { error: parsed.error.issues[0]?.message ?? "Ungültig." };
   }
@@ -98,9 +98,12 @@ export async function addTemplateStatusAction(
   formData: FormData,
 ): Promise<void> {
   await requireTemplateManager();
+  if (!isDbId(templateId)) return;
   // Gleiche Grenze wie Board-Spalten (120 Zeichen).
   const name = sanitizeSingleLine(formData.get("name")).trim().slice(0, 120);
   if (!name) return;
+  const [template] = await db.select({ id: boardTemplates.id }).from(boardTemplates).where(trashAnd(activeRows.boardTemplates, eq(boardTemplates.id, templateId)));
+  if (!template) return;
   const [row] = await db
     .select({ m: max(boardTemplateStatuses.position) })
     .from(boardTemplateStatuses)
@@ -118,6 +121,7 @@ export async function renameTemplateStatusAction(
   formData: FormData,
 ): Promise<State> {
   await requireTemplateManager();
+  if (!isDbId(templateId) || !isDbId(statusId)) return { error: "Ungültig." };
   const name = sanitizeSingleLine(formData.get("name")).trim().slice(0, 120);
   if (!name) return { error: "Name erforderlich." };
   await db
@@ -170,6 +174,7 @@ export async function deleteTemplateStatusAction(
   statusId: number,
 ): Promise<void> {
   await requireTemplateManager();
+  if (!isDbId(templateId) || !isDbId(statusId)) return;
   await db
     .delete(boardTemplateStatuses)
     .where(
@@ -184,6 +189,7 @@ export async function deleteTemplateStatusAction(
 /** Template inkl. Spalten duplizieren (Name „… - copy", bei Bedarf nummeriert). */
 export async function duplicateTemplateAction(templateId: number): Promise<void> {
   await requireTemplateManager();
+  if (!isDbId(templateId)) return;
   const [orig] = await db
     .select()
     .from(boardTemplates)
@@ -238,6 +244,7 @@ export async function duplicateTemplateAction(templateId: number): Promise<void>
  */
 export async function saveTemplateRolesAction(templateId: number, _previous: { error?: string; success?: string }, form: FormData): Promise<{ error?: string; success?: string }> {
   await requireTemplateManager();
+  if (!isDbId(templateId)) return { error: "Ungültig." };
   const columns = await db.select({ id: boardTemplateStatuses.id }).from(boardTemplateStatuses)
     .where(trashAnd(activeRows.boardTemplateStatuses, eq(boardTemplateStatuses.templateId, templateId)));
   const known = new Set(columns.map((column) => column.id));

@@ -43,7 +43,8 @@ test("working files are informal attachments separate from the official document
     await assert.rejects(addWorkingFile(writer, draft.id, file("leer.csv", "")), /Datei auswählen/);
 
     // Gebuchte Vorgänge bleiben unverändert, Bearbeitungshilfen sind trotzdem möglich.
-    await addWorkingFile(office, posted.id, file("Überweisung.pdf"));
+    await assert.rejects(addWorkingFile(office, posted.id, file("Überweisung.pdf")), /Dateiinhalt/, "PDF content must match the extension");
+    await addWorkingFile(office, posted.id, file("Überweisung.pdf", "%PDF-1.4\n%%EOF\n"));
     await addWorkingFile(writer, posted.id, file("Notiz.txt"));
     assert.deepEqual(await row(posted.id), posted);
     const [officeFile, writerFile] = await listWorkingFiles(posted.id);

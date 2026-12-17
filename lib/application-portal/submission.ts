@@ -233,9 +233,13 @@ async function submitNew(draft: ApplicationDraft, data: DraftData, location: Por
             replaced = old;
           }
           const routing = await lockedRoutingTx(tx, location);
-          const { versionId, number } = await createCardTx(tx, cardId, statusToken, data, location, routing, prepared, draft, settings, hash, replaced ? `Antrag über das Antragsportal eingereicht (ersetzt Antrag ${replaced.number ?? `#${replaced.id}`})` : "Antrag über das Antragsportal eingereicht");
+          // Interner Verlauf: Nummer des alten Antrags nur bei dort sichtbarem Feld (sonst interne Karten-ID).
+          const replacedNumber = replaced ? visibleCardNumber(replaced.number, await getVisibleFieldKeys(replaced.boardId, tx)) : null;
+          const { versionId, number } = await createCardTx(tx, cardId, statusToken, data, location, routing, prepared, draft, settings, hash, replaced ? `Antrag über das Antragsportal eingereicht (ersetzt Antrag ${replacedNumber ?? `#${replaced.id}`})` : "Antrag über das Antragsportal eingereicht");
           if (replaced) {
-            await withdrawCardTx(tx, replaced, { reason: `Ersetzt durch Antrag ${number ?? `#${cardId}`}`, source: "replacement" });
+            // Die Begründung erscheint öffentlich auf der Statusseite des alten Antrags: nur die sichtbare
+            // Antragsnummer, nie die interne Karten-ID.
+            await withdrawCardTx(tx, replaced, { reason: number ? `Ersetzt durch Antrag ${number}` : "Ersetzt durch einen neuen Antrag", source: "replacement" });
             await tx.insert(applicationReplacements).values({ oldCardId: replaced.id, newCardId: cardId });
           }
           await tx.delete(applicationDrafts).where(eq(applicationDrafts.id, draft.id));
@@ -299,7 +303,9 @@ async function submitAmendment(draft: ApplicationDraft, data: DraftData, locatio
       if (prepared.studentCard) {
         const before = existingCard ? { fileId: existingCard.id, filename: existingCard.filename, size: existingCard.size, mime: existingCard.mime, sha256: existingSha } : null;
         const trashEntryId = existingCard ? await stageAttachmentTrash(tx, cardId, existingCard.id, null, { audit: false }) : null;
-        const [file] = await tx.insert(attachments).values({ cardId, kind: "student_card", filename: slotFileName("student_card", prepared.studentCard.filename, card.number, prepared.studentCard.mime), path: prepared.studentCard.relPath, mime: prepared.studentCard.mime, size: prepared.studentCard.size }).returning();
+        // Ausgeblendete Antragsnummer nicht in den Dateinamen übernehmen (er gelangt in spätere Entwürfe und PDFs).
+        const number = visibleCardNumber(card.number, await getVisibleFieldKeys(card.boardId, tx));
+        const [file] = await tx.insert(attachments).values({ cardId, kind: "student_card", filename: slotFileName("student_card", prepared.studentCard.filename, number, prepared.studentCard.mime), path: prepared.studentCard.relPath, mime: prepared.studentCard.mime, size: prepared.studentCard.size }).returning();
         await logFileEvent(tx, { ...cardFileFields(file), action: before ? "replace" : "upload", actor: PUBLIC_ACTOR, boardId: card.boardId, sha256: prepared.studentCard.sha256,
           details: { source: "portal", originalFilename: prepared.studentCard.filename, ...(before ? { before: { ...before, trashEntryId } } : {}) } });
       }

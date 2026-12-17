@@ -8,7 +8,7 @@ import { UserMultiTypeahead } from "@/components/antrag/UserMultiTypeahead";
 import { useRetainedForm } from "@/components/useRetainedForm";
 
 type State = { error?: string; success?: string };
-type U = { id: number; username: string; name?: string | null; avatarPath?: string | null };
+type U = { id: number; username: string; name?: string | null; hasAvatar?: boolean };
 
 /**
  * Zuweisungs-Aktionen eines Board-Triggers: optional alle Zuweisungen entfernen,

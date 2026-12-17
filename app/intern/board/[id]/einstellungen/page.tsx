@@ -50,6 +50,7 @@ import { ArchiveSettings } from "@/components/board/ArchiveSettings";
 import { ArchiveTriggerForm } from "@/components/board/ArchiveTriggerForm";
 import { DoneColumnForm } from "@/components/board/DoneColumnForm";
 import { TriggerAssignmentForm } from "@/components/board/TriggerAssignmentForm";
+import { withAvatarFlag } from "@/lib/avatar";
 import { OwnerSettings } from "@/components/ownership/OwnerSettings";
 import {
   addAccessGroupAction,
@@ -89,7 +90,7 @@ export default async function BoardSettingsPage({
     .where(trashAnd(activeRows.boardStatuses, eq(boardStatuses.boardId, boardId)))
     .orderBy(asc(boardStatuses.position));
   const roleIssues = applicationRoleIssues(board, statuses);
-  const people = await getBoardMemberUsers(board);
+  const people = (await getBoardMemberUsers(board)).map(({ id, username, name }) => ({ id, username, name }));
   const [officeRole] = await db.select().from(boardOfficeRoles).where(eq(boardOfficeRoles.boardId, boardId));
   const officeStatuses = await db.select().from(boardOfficeStatuses).where(eq(boardOfficeStatuses.boardId, boardId));
   const accounts = await getAccounts();
@@ -173,11 +174,11 @@ export default async function BoardSettingsPage({
   const triggerConfigs = await getTriggerAssignmentConfigs(boardId);
   const triggerUserIds = [...new Set([...triggerConfigs.values()].flatMap((c) => c.userIds))];
   const triggerUsers = triggerUserIds.length
-    ? await db
+    ? (await db
         .select({ id: users.id, username: users.username, name: users.name, avatarPath: users.avatarPath })
         .from(users)
         .where(inArray(users.id, triggerUserIds))
-        .orderBy(users.username)
+        .orderBy(users.username)).map(withAvatarFlag)
     : [];
   const assignmentForm = (trigger: TriggerKind, when: string) => {
     const cfg = triggerConfigs.get(trigger);

@@ -162,7 +162,7 @@ export default async function AntragDetailPage({
   const userIds = [card.creatorUserId].filter((x): x is number => !!x);
   const userMap = new Map<
     number,
-    { username: string; name: string | null; avatarPath: string | null }
+    { username: string; name: string | null; hasAvatar: boolean }
   >();
   if (userIds.length) {
     const rows = await db
@@ -178,7 +178,7 @@ export default async function AntragDetailPage({
       userMap.set(u.id, {
         username: u.username,
         name: u.name,
-        avatarPath: u.avatarPath,
+        hasAvatar: !!u.avatarPath,
       }),
     );
   }
@@ -187,7 +187,7 @@ export default async function AntragDetailPage({
         id: card.creatorUserId,
         username: userMap.get(card.creatorUserId)?.username ?? "?",
         name: userMap.get(card.creatorUserId)?.name ?? null,
-        avatarPath: userMap.get(card.creatorUserId)?.avatarPath ?? null,
+        hasAvatar: userMap.get(card.creatorUserId)?.hasAvatar ?? false,
       }
     : null;
   const location = card.locationId
@@ -238,8 +238,20 @@ export default async function AntragDetailPage({
     .where(trashAnd(activeRows.cardActivity, eq(cardActivity.cardId, card.id)))
     .orderBy(desc(cardActivity.createdAt), desc(cardActivity.id));
 
-  const review = board.isApplicationBoard ? await loadReview(user, card) : null;
-  const portalPdfIds = new Set(review?.versions.map((entry) => entry.pdf?.id).filter((id): id is number => id != null) ?? []);
+  const fullReview = board.isApplicationBoard ? await loadReview(user, card) : null;
+  // Client-Props nur mit den am Board sichtbaren Bereichen: Anlage B (Zahlungsempfänger, IBAN) nur bei
+  // sichtbarem Feld, Ausweisdaten nie, Antrags-PDFs und Bescheid nur mit dem Bereich „Finanzantrag“.
+  const financeRequestVisible = isCardAttachmentVisible({ kind: "finance_request" }, visibleSet);
+  const review = fullReview && (() => {
+    const { studentCard: _studentCard, ...payload } = fullReview.payload;
+    return {
+      ...fullReview,
+      payload: { ...payload, payee: visibleSet.has("annex_b") ? payload.payee : null },
+      decision: financeRequestVisible ? fullReview.decision : null,
+      versions: fullReview.versions.map((entry) => ({ ...entry, pdf: financeRequestVisible ? entry.pdf : null })),
+    };
+  })();
+  const portalPdfIds = new Set(fullReview?.versions.map((entry) => entry.pdf?.id).filter((id): id is number => id != null) ?? []);
   const amendmentUnseen = !!card.amendedAt && (!card.amendmentSeenAt || card.amendmentSeenAt < card.amendedAt);
   const currentStatus = statuses.find(s => s.id === card.statusId);
   const pendingLock = board.isApplicationBoard && !card.lockedAt && !!currentStatus?.isLockColumn;
@@ -384,7 +396,7 @@ export default async function AntragDetailPage({
         cardId={card.id} canEdit={canMove} hasCert={hasCert} locked={!!card.lockedAt}
         payload={review.payload} items={review.items.map((item) => ({ id: item.id, annex: item.annex, label: item.label, productName: item.productName, productUrl: item.productUrl, offers: item.offers, offerReason: item.offerReason, requestedCents: item.requestedCents, approvedCents: item.approvedCents }))}
         totals={review.totals} version={{ number: review.version.number, submittedAt: review.version.submittedAt.toISOString(), pdfState: review.version.pdfState }}
-        decision={review.decision} currentDecision={card.applicationDecision}
+        decision={review.decision} decisionHidden={!financeRequestVisible} currentDecision={card.applicationDecision}
         withdrawn={card.withdrawnAt ? { at: card.withdrawnAt.toISOString(), reason: card.withdrawalReason, source: card.withdrawalSource, inColumn: card.statusId === board.withdrawnStatusId, statusId: board.withdrawnStatusId } : null}
         amendment={amendmentUnseen && card.amendedAt ? { at: card.amendedAt.toISOString() } : null}
         replacedBy={review.replacedBy.filter((entry): entry is NonNullable<typeof entry> => !!entry)} replaces={review.replaces.filter((entry): entry is NonNullable<typeof entry> => !!entry)}

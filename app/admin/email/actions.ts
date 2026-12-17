@@ -4,21 +4,22 @@
 import { activeRows } from "@/lib/trash-visibility";
 import { and as trashAnd } from "drizzle-orm";
 import { z } from "zod";
-import { and, eq } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import { requireAdmin } from "@/lib/auth";
+import { isLiveAdmin } from "@/lib/authz";
 import { db } from "@/lib/db";
-import { boards, inventoryBoards, smtpSettings, emailConfirmationSettings, emailOutbox } from "@/lib/db/schema";
+import { boards, inventoryBoards, smtpSettings, emailConfirmationSettings } from "@/lib/db/schema";
 import { encryptSecret } from "@/lib/crypto";
 import { emailAddressSchema } from "@/lib/email-validation";
-import { checkedMailTransport } from "@/lib/email";
+import { checkedMailTransport, retryFailedEmails } from "@/lib/email";
 import { isCanonicalHost, isPublicHost, smtpTargetError } from "@/lib/url-guard";
 import { rateLimit } from "@/lib/rate-limit";
 import { sanitizeSingleLine } from "@/lib/text";
 export type EmailState = { error?: string; success?: string };
 
 export async function saveSmtpAction(_previous: EmailState, form: FormData): Promise<EmailState> {
-  await requireAdmin();
+  const user = await requireAdmin();
   const parsed = z.object({ host: z.string().trim().min(1).max(253).regex(/^[A-Za-z0-9_.:\-]+$/), port: z.coerce.number().int().min(1).max(65535), security: z.enum(["starttls", "tls", "none"]), fromEmail: emailAddressSchema, replyTo: z.union([emailAddressSchema, z.literal("")]), username: z.string().trim().max(254), password: z.string().max(2000) }).safeParse({ host: form.get("host"), port: form.get("port"), security: form.get("security"), fromEmail: form.get("fromEmail"), replyTo: form.get("replyTo") ?? "", username: form.get("username") ?? "", password: form.get("password") ?? "" });
   if (!parsed.success) return { error: "Bitte SMTP-Host, Port und gültige Absender-/Antwortadresse prüfen." };
   const data = parsed.data;
@@ -36,7 +37,13 @@ export async function saveSmtpAction(_previous: EmailState, form: FormData): Pro
   const targetError = await smtpTargetError(data.host, data.security);
   if (targetError) return { error: targetError };
   const values = { enabled: form.get("enabled") === "on", host: data.host, port: data.port, security: data.security, username: data.username || null, passwordEnc, fromEmail: data.fromEmail, fromName: sanitizeSingleLine(form.get("fromName")).slice(0, 100) || "Orlina", replyTo: data.replyTo || null };
-  await db.insert(smtpSettings).values(values).onConflictDoUpdate({ target: smtpSettings.id, set: values });
+  // Die DNS-Prüfung lief ohne Sperren; vor dem Schreiben die handelnde Person live prüfen.
+  const saved = await db.transaction(async (tx) => {
+    if (!await isLiveAdmin(tx, user.id)) return false;
+    await tx.insert(smtpSettings).values(values).onConflictDoUpdate({ target: smtpSettings.id, set: values });
+    return true;
+  });
+  if (!saved) return { error: "Kein Zugriff." };
   revalidatePath("/admin/email");
   return { success: "SMTP-Einstellungen gespeichert." };
 }
@@ -64,6 +71,6 @@ export async function saveEmailConfirmationAction(kind: "application" | "feedbac
 }
 export async function retryFailedEmailsAction(): Promise<void> {
   await requireAdmin();
-  await db.update(emailOutbox).set({ state: "pending", attempts: 0, nextAttemptAt: new Date(), lastErrorCode: null }).where(and(eq(emailOutbox.state, "failed")));
+  await retryFailedEmails();
   revalidatePath("/admin/email");
 }

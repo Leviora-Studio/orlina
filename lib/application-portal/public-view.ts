@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Leviora Studio
 
 // Öffentliche Sicht eines Portal-Antrags über den Status-Link (docs/ANTRAGSPORTAL_PLAN.md).
-// Eingereichte Angaben und eingeplante Haushaltstitel je Position sind immer sichtbar
+// Eingereichte Angaben und eingeplante Haushaltstitel je Position sind sichtbar (Titel nicht bei abgelehnten/zurückgezogenen Anträgen)
 // (IBAN gekürzt), genehmigte Beträge und der Antragsbescheid erst nach der Kartensperre. Die öffentliche API bleibt unverändert.
 import { and, eq, inArray } from "drizzle-orm";
 import { db } from "@/lib/db";
@@ -13,7 +13,9 @@ import { maskIban } from "@/lib/application-portal/model";
 import { amendmentGateTx } from "@/lib/application-portal/submission";
 import { withdrawalGate } from "@/lib/application-portal/withdrawal";
 import { cardVersions, currentVersion, itemTotals, versionItems, versionPayload } from "@/lib/application-portal/versions";
-import { itemPlanTitles } from "@/lib/application-portal/item-plan-db";
+import { itemPlanTitles, type ItemPlanTitle } from "@/lib/application-portal/item-plan-db";
+import { getVisibleFieldKeys } from "@/lib/board-fields";
+import { isCardAttachmentVisible } from "@/lib/card-attachment-visibility";
 
 export async function portalPublicView(statusToken: string) {
   const cardId = await resolveApplicationCardId(statusToken);
@@ -27,14 +29,19 @@ export async function portalPublicView(statusToken: string) {
   const items = await versionItems(version.id);
   const payload = versionPayload(version);
   const versions = await cardVersions(card.id);
-  const pdfIds = versions.map((row) => row.pdfAttachmentId).filter((id): id is number => id != null);
+  // Antrags-PDFs und Bescheid folgen wie intern und in der Download-Route dem Bereich „Finanzantrag“.
+  const pdfVisible = isCardAttachmentVisible({ kind: "finance_request" }, await getVisibleFieldKeys(card.boardId));
+  const pdfIds = pdfVisible ? versions.map((row) => row.pdfAttachmentId).filter((id): id is number => id != null) : [];
   const pdfs = pdfIds.length ? await db.select({ id: attachments.id, filename: attachments.filename }).from(attachments).where(inArray(attachments.id, pdfIds)) : [];
-  const [decision] = locked ? await db.select({ id: attachments.id, filename: attachments.filename, mime: attachments.mime }).from(attachments).where(and(eq(attachments.cardId, card.id), eq(attachments.kind, "decision"))) : [];
+  const [decision] = locked && pdfVisible ? await db.select({ id: attachments.id, filename: attachments.filename, mime: attachments.mime }).from(attachments).where(and(eq(attachments.cardId, card.id), eq(attachments.kind, "decision"))) : [];
   const amendment = await amendmentGateTx(db, card, board);
   const withdraw = await withdrawalGate(card);
   // Eingeplanter Haushaltstitel je Position (Nummer und Bezeichnung, kein Konto): nicht vertraulich,
-  // damit Antragstellende Käufe verschiedener Titel auf getrennten Quittungen abrechnen.
-  const titles = await itemPlanTitles(card.id);
+  // damit Antragstellende Käufe verschiedener Titel auf getrennten Quittungen abrechnen. Abgelehnte
+  // (gesperrte) und zurückgezogene Anträge rechnen nichts ab: Die interne Planung bleibt dann verborgen,
+  // wie im Ablehnungsbescheid.
+  const showTitles = !(locked && card.applicationDecision === "rejected") && card.withdrawnAt == null;
+  const titles = showTitles ? await itemPlanTitles(card.id) : new Map<number, ItemPlanTitle>();
   // Genehmigte Beträge nur nach der Sperre und nur bei einer Annahme: Bei einer Ablehnung bleiben
   // intern vorläufig eingetragene Beträge auch in den übertragenen Seitendaten verborgen.
   const showApproved = locked && card.applicationDecision === "approved";

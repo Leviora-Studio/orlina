@@ -38,7 +38,7 @@ export function NewCardButton({
     id: number;
     username: string;
     name: string | null;
-    avatarPath: string | null;
+    hasAvatar: boolean;
   };
 }) {
   const router = useRouter();

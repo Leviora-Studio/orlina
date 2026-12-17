@@ -10,6 +10,7 @@ import {and,eq,sql} from "drizzle-orm";
 import {db} from "@/lib/db";
 import {attachments,boards,cards,cashbookEntries,type User} from "@/lib/db/schema";
 import {absPath} from "@/lib/attachments";
+import {verifyStoredApplicationPdf} from "@/lib/application-portal/verify";
 import {getVisibleFieldKeys} from "@/lib/board-fields";
 import {isCardAttachmentVisible} from "@/lib/card-attachment-visibility";
 import type {CashbookFile,CashbookPayment} from "@/lib/cashbook-types";
@@ -38,6 +39,9 @@ export async function copyAttachment(bookId:number,cardId:number,source:typeof a
   return {...existing,obsolete:false};
  }
  const bytes=await readFile(absPath(source.path)),sha256=digest(bytes);
+ // Sealed application PDFs and decisions must match their recorded checksum (as for every download):
+ // a tampered or corrupted board file must never become the authoritative accounting copy.
+ if((kind==="application"||kind==="decision")&&!await verifyStoredApplicationPdf(source.id,bytes))throw new Error(`Die Kassenbuchdatei „${source.filename}“ stimmt nicht mit der gespeicherten Prüfsumme überein.`);
  const path=`cashbooks/${bookId}/${kind==="receipt"?"receipts":kind==="decision"?"decisions":"applications"}/${cardId}/${source.id}/${sha256}.pdf`;
  await publishCopy(path,bytes,sha256);
  return {id:`source-${source.id}-${sha256}`,filename:source.filename,path,mime:source.mime,sha256,kind,sourceCardId:cardId,sourceAttachmentId:source.id};

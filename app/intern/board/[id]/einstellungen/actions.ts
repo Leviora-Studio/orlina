@@ -30,7 +30,7 @@ import { ARCHIVE_FOLDER_FIELD_KEYS, CARD_FIELD_KEYS, ATTACHMENT_FIELD_KEYS, LEGA
 import { decryptSecret, encryptSecret } from "@/lib/crypto";
 import { testConnection } from "@/lib/nextcloud";
 import { nextcloudConfigError, retainedNextcloudPassword } from "@/lib/nextcloud-config";
-import { deleteStoredFile, displayFileName, saveNamedBuffer, validateUpload } from "@/lib/attachments";
+import { canonicalUploadName, deleteStoredFile, displayFileName, saveNamedBuffer, validateUpload } from "@/lib/attachments";
 import { isUsableInstructionTemplatePdf } from "@/lib/instruction-form";
 
 export type State = { error?: string; success?: string };
@@ -455,10 +455,11 @@ export async function addAccessUserAction(
   if (!accessLevel) return;
   const userId = Number(formData.get("userId"));
   if (!Number.isSafeInteger(userId) || userId < 1 || userId > 2147483647) return;
+  // Freigaben nur an aktive Konten, nie an das Systemkonto (wie Sitzungen/Kassenbücher).
   const exists = await db
     .select({ id: users.id })
     .from(users)
-    .where(eq(users.id, userId))
+    .where(and(eq(users.id, userId), eq(users.isActive, true), eq(users.isSystem, false)))
     .limit(1);
   if (!exists.length) return;
   await db.insert(boardAccess).values({ boardId, userId, accessLevel }).onConflictDoUpdate({ target: [boardAccess.boardId, boardAccess.userId], set: { accessLevel } });
@@ -636,9 +637,10 @@ export async function setInstructionFormAction(
     };
   }
 
+  // Geprüftes PDF: der gespeicherte Anzeigename endet immer auf .pdf (Downloads, ZIP, Archiv).
   const saved = await saveNamedBuffer(
     `board-instruction-forms/${boardId}`,
-    displayFileName(file.name),
+    canonicalUploadName(displayFileName(file.name), "application/pdf"),
     bytes,
     "application/pdf",
   );

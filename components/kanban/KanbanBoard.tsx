@@ -58,7 +58,7 @@ export type KanbanCard = {
   amended?: boolean;
   deadline: string | null;
   meeting: string | null;
-  assignees: { id: number; name: string; avatarPath: string | null }[];
+  assignees: { id: number; name: string; hasAvatar: boolean }[];
   fields?: Record<string, string | number | null>;
   searchText: string; // serverseitig: alle durchsuchbaren Felder, lowercase
 };
@@ -74,7 +74,6 @@ type Member = {
   id: number;
   username: string;
   name: string | null;
-  avatarPath: string | null;
 };
 
 function buildCols(
@@ -691,7 +690,7 @@ function CardView({
                 <span key={a.id} className="rounded-full ring-2 ring-surface">
                   <Avatar
                     username={a.name}
-                    src={a.avatarPath ? `/api/avatar/${a.id}` : null}
+                    src={a.hasAvatar ? `/api/avatar/${a.id}` : null}
                     size={24}
                   />
                 </span>

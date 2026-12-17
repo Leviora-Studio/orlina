@@ -5,10 +5,10 @@ import { activeRows } from "@/lib/trash-visibility";
 import { and as trashAnd } from "drizzle-orm";
 import {asc,and,eq,sql} from "drizzle-orm";
 import {db} from "@/lib/db";
-import {meetingAreaTemplates,meetingAreas,type User} from "@/lib/db/schema";
+import {meetingAreaTemplates,meetingAreas,users,type User} from "@/lib/db/schema";
 import {canManageTemplates} from "@/lib/auth";
 import {sanitizeSingleLine,sanitizeMultiLine} from "@/lib/text";
-import {MeetingError,requireArea,lockAreaSettings} from "./access";
+import {MeetingError,requireArea,lockAreaSettings,canManageArea} from "./access";
 import {defaultTopicsInput,type DefaultTopic} from "./presets";
 function manager(user:User){if(!user.isActive||!canManageTemplates(user))throw new MeetingError("Vorlagenverwaltung erfordert Admin- oder Vorlagenverwalterrechte.");}
 function topics(raw:unknown):DefaultTopic[]{const parsed=defaultTopicsInput.safeParse(raw);if(!parsed.success)throw new MeetingError("Bitte Titel, Dauer und maximal 200 Standard-TOPs prüfen.");return parsed.data;}
@@ -26,10 +26,31 @@ export async function deleteMeetingTemplate(user:User,id:number,rev:number,entit
   manager(user); revision(rev);
   await moveToTrash(user,"meeting_template",id,"LÖSCHEN",{revision:rev,entityName});
 }
+/** Confidential defaults (root or child) as comparable JSON; roots without their children. */
+function confidentialDefaults(defaults:DefaultTopic[]):string[]{
+ const canonical=(value:Record<string,unknown>)=>JSON.stringify(value,Object.keys(value).sort());
+ const out:string[]=[];
+ for(const {children,...root} of defaults){if(root.confidential)out.push(canonical(root));for(const child of children)if(child.confidential)out.push(canonical({...child,section:root.section}));}
+ return out;
+}
+/**
+ * Confidential default TOPs become TOPs that only the area management can see. Delegated settings
+ * managers have no confidential-TOP rights: they may keep confidential defaults set by the management
+ * unchanged, but neither add nor change one. The automatic "Sonstiges" TOP is never confidential.
+ */
+export function checkConfidentialDefaults(defaults:DefaultTopic[],stored:unknown,fullManager:boolean,includeMiscellaneous:boolean){
+ if(includeMiscellaneous&&defaults.some(root=>root.section==="public"&&root.confidential&&root.title.trim().toLocaleLowerCase("de")==="sonstiges"))throw new MeetingError("Der Sonstiges-TOP kann nicht vertraulich sein.");
+ if(fullManager)return;
+ const parsed=defaultTopicsInput.safeParse(stored);
+ const allowed=parsed.success?confidentialDefaults(parsed.data):[];
+ for(const entry of confidentialDefaults(defaults)){const index=allowed.indexOf(entry);if(index<0)throw new MeetingError("Vertrauliche Standard-TOPs kann nur die Bereichsverwaltung festlegen oder ändern.");allowed.splice(index,1);}
+}
 export async function saveAreaDefaults(user:User,areaId:number,raw:unknown,rev:number,includeMiscellaneous?:boolean){
  await requireArea(user,areaId,"settings");revision(rev);const defaults=topics(raw);
  await db.transaction(async tx=>{
- await lockAreaSettings(tx,user,areaId);
+ const area=await lockAreaSettings(tx,user,areaId);
+ const [actor]=await tx.select().from(users).where(eq(users.id,user.id));
+ checkConfidentialDefaults(defaults,area.defaultTopics,!!actor&&canManageArea(actor,area),includeMiscellaneous??area.includeMiscellaneous);
  const rows=await tx.update(meetingAreas).set({defaultTopics:defaults,...(includeMiscellaneous!==undefined?{includeMiscellaneous}:{}),defaultTopicsRevision:sql`${meetingAreas.defaultTopicsRevision}+1`}).where(and(eq(meetingAreas.id,areaId),eq(meetingAreas.defaultTopicsRevision,rev))).returning({id:meetingAreas.id});
  if(!rows.length)throw new MeetingError("Die Standard-TOPs wurden zwischenzeitlich geändert. Bitte neu laden.");
  });

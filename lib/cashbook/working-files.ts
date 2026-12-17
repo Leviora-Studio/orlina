@@ -10,13 +10,13 @@
 import { and, asc, count, eq } from "drizzle-orm";
 import { db } from "@/lib/db";
 import { isDbId } from "@/lib/db-id";
-import { cashbookEntries, cashbooks, cashbookWorkingFiles, type User } from "@/lib/db/schema";
+import { cashbooks, cashbookWorkingFiles, type User } from "@/lib/db/schema";
 import { activeRows } from "@/lib/trash-visibility";
 import { MAX_UPLOAD_BYTES } from "@/lib/constants";
-import { deleteStoredFile, displayFileName, saveNamedBuffer } from "@/lib/attachments";
+import { deleteStoredFile, displayFileName, saveNamedBuffer, uploadContentError } from "@/lib/attachments";
 import { deleteConfirmationError } from "@/lib/confirmation";
 import { sanitizeSingleLine } from "@/lib/text";
-import { liveCashbookActor, requireCashbookEntry } from "./access";
+import { liveCashbookActor, lockEntryInBook, requireCashbookEntry } from "./access";
 import { activity } from "./service";
 import { MAX_WORKING_FILES, WORKING_FILE_ACCEPT, WORKING_FILE_TYPES } from "./working-file-types";
 
@@ -58,14 +58,18 @@ export async function addWorkingFile(user: User, entryId: number, file: File) {
   const filename = displayFileName(file.name);
   const mime = typeOf(filename);
   if (!mime) throw new Error("Dateityp nicht erlaubt. Erlaubt sind Tabellen, Textdokumente, PDF und Bilder.");
+  const bytes = Buffer.from(await file.arrayBuffer());
+  // PDF/PNG/JPEG: content must match the extension (like every other upload).
+  const invalid = uploadContentError(bytes, mime);
+  if (invalid) throw new Error(invalid);
   // Dateioperation außerhalb der Datenbanksperren.
-  const saved = await saveNamedBuffer(`cashbooks/${book.id}/${entry.id}/working`, filename, Buffer.from(await file.arrayBuffer()), mime);
+  const saved = await saveNamedBuffer(`cashbooks/${book.id}/${entry.id}/working`, filename, bytes, mime);
   try {
     await db.transaction(async (tx) => {
       // Lock order as everywhere: cashbook (no trash/close meanwhile), then entry.
       await lockLiveBook(tx, book.id);
-      const [locked] = await tx.select({ id: cashbookEntries.id }).from(cashbookEntries).where(eq(cashbookEntries.id, entry.id)).for("update");
-      if (!locked) throw new Error("Vorgang nicht verfügbar.");
+      // The entry must still belong to this book (year carry-over moves undated entries).
+      await lockEntryInBook(tx, entry.id, book.id);
       const live = await requireCashbookEntry(await liveCashbookActor(tx, user), entry.id);
       if (!canAddWorkingFiles(live.permission, !!live.book.closedAt)) throw new Error("Du darfst hier keine Bearbeitungshilfen hochladen.");
       const [{ total }] = await tx.select({ total: count() }).from(cashbookWorkingFiles).where(eq(cashbookWorkingFiles.entryId, entry.id));
@@ -114,8 +118,7 @@ export async function addWorkingLink(user: User, entryId: number, rawUrl: unknow
   const filename = linkLabel(rawLabel, url);
   await db.transaction(async (tx) => {
     await lockLiveBook(tx, book.id);
-    const [locked] = await tx.select({ id: cashbookEntries.id }).from(cashbookEntries).where(eq(cashbookEntries.id, entry.id)).for("update");
-    if (!locked) throw new Error("Vorgang nicht verfügbar.");
+    await lockEntryInBook(tx, entry.id, book.id);
     const live = await requireCashbookEntry(await liveCashbookActor(tx, user), entry.id);
     if (!canAddWorkingFiles(live.permission, !!live.book.closedAt)) throw new Error("Du darfst hier keine Bearbeitungshilfen hinzufügen.");
     const [{ total }] = await tx.select({ total: count() }).from(cashbookWorkingFiles).where(eq(cashbookWorkingFiles.entryId, entry.id));
@@ -133,6 +136,7 @@ export async function removeWorkingFile(user: User, entryId: number, fileId: num
   if (!isDbId(fileId)) throw new Error("Datei nicht mehr vorhanden.");
   const path = await db.transaction(async (tx) => {
     await lockLiveBook(tx, parent.book.id);
+    await lockEntryInBook(tx, entryId, parent.book.id);
     const [row] = await tx.select().from(cashbookWorkingFiles).where(and(eq(cashbookWorkingFiles.id, fileId), eq(cashbookWorkingFiles.entryId, entryId))).for("update");
     if (!row) throw new Error("Datei nicht mehr vorhanden.");
     // Live recheck under the row lock (rights may have changed meanwhile).

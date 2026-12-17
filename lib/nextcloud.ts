@@ -42,10 +42,34 @@ function assertSafeNcUrl(rawUrl: string): void {
 const REQUEST_TIMEOUT_MS = 120_000;
 const TEST_DEADLINE_MS = 30_000;
 const ARCHIVE_DEADLINE_MS = 10 * 60_000;
-const deliveryDeadline = new AsyncLocalStorage<AbortSignal>();
+/**
+ * Buffered response bodies (PROPFIND multistatus, error bodies) stay small; a hostile server must not
+ * fill the heap. Streamed downloads (content comparison) stop at the expected length themselves.
+ */
+export const MAX_WEBDAV_RESPONSE_BYTES = 1024 * 1024;
 
-function withDeadline<T>(ms: number, run: () => Promise<T>): Promise<T> {
-  return deliveryDeadline.run(AbortSignal.timeout(ms), run);
+/** Active connection of a WebDAV run: overall deadline plus the configured collection every request must stay in. */
+type Connection = { signal: AbortSignal; origin: string; basePath: string };
+const activeConnection = new AsyncLocalStorage<Connection>();
+
+function withConnection<T>(rawUrl: string, ms: number, run: () => Promise<T>): Promise<T> {
+  const base = new URL(rawUrl);
+  return activeConnection.run({ signal: AbortSignal.timeout(ms), origin: base.origin, basePath: base.pathname.replace(/\/+$/, "") }, run);
+}
+
+/**
+ * The request URL (as fetch will normalize it: dot segments, backslashes, case of scheme/host) must stay
+ * on the configured origin and beneath the configured WebDAV path, whatever names the paths contain.
+ */
+export function withinWebdavBase(url: string, origin: string, basePath: string): boolean {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return false;
+  }
+  return parsed.origin === origin && !parsed.username && !parsed.password &&
+    (parsed.pathname === basePath || parsed.pathname.startsWith(basePath + "/"));
 }
 
 /**
@@ -84,16 +108,20 @@ function installRedirectGuard(): void {
   if (redirectGuardInstalled) return;
   redirectGuardInstalled = true;
   getPatcher().patch("fetch", ((url: unknown, opts: any) => {
-    if (typeof url !== "string" || !isSafeExternalUrl(url) || !url.toLowerCase().startsWith("https://")) {
+    // Only inside testConnection/uploadAntragArchive, and only beneath the configured collection:
+    // names (folder, card title, file names) cannot move a request elsewhere on the server.
+    const connection = activeConnection.getStore();
+    if (typeof url !== "string" || !connection || !isSafeExternalUrl(url) || !url.toLowerCase().startsWith("https://") ||
+        !withinWebdavBase(url, connection.origin, connection.basePath)) {
       return Promise.reject(new Error("SSRF-Schutz: Ziel-URL nicht erlaubt."));
     }
     // Jede WebDAV-Anfrage (auch die intern ohne Signal gestellten wie beim
     // rekursiven Anlegen) erhält eine Zeitgrenze und die Gesamtfrist des Laufs.
-    const signals: AbortSignal[] = [AbortSignal.timeout(REQUEST_TIMEOUT_MS)];
-    const deadline = deliveryDeadline.getStore();
-    if (deadline) signals.push(deadline);
+    const signals: AbortSignal[] = [AbortSignal.timeout(REQUEST_TIMEOUT_MS), connection.signal];
     if (opts?.signal) signals.push(opts.signal);
-    return nodeFetch(url, { ...opts, redirect: "error", signal: AbortSignal.any(signals) });
+    // No transparent decompression (a small gzip/brotli body can expand without limit) and a hard cap
+    // for buffered bodies; without Accept-Encoding a compliant server answers uncompressed.
+    return nodeFetch(url, { ...opts, redirect: "error", compress: false, size: MAX_WEBDAV_RESPONSE_BYTES, signal: AbortSignal.any(signals) });
   }) as any);
 }
 /* eslint-enable @typescript-eslint/no-explicit-any */
@@ -165,7 +193,7 @@ export async function testConnection(
     const c = client(creds);
     const base = normalizeBase(targetFolder);
     // Existenz des Wurzelpfads prüfen (legt Zielordner ggf. an).
-    await withDeadline(TEST_DEADLINE_MS, () => ensureDir(c, base));
+    await withConnection(creds.url, TEST_DEADLINE_MS, () => ensureDir(c, base));
     return { ok: true };
   } catch (e) {
     return { ok: false, error: (e as Error).message };
@@ -183,7 +211,7 @@ export async function uploadAntragArchive(opts: {
   files: { id: number; relPath: string; filename: string; folderId: number | null }[];
 }): Promise<string> {
   assertSafeNcUrl(opts.creds.url);
-  return withDeadline(ARCHIVE_DEADLINE_MS, () => uploadWithinDeadline(opts));
+  return withConnection(opts.creds.url, ARCHIVE_DEADLINE_MS, () => uploadWithinDeadline(opts));
 }
 
 async function uploadWithinDeadline(opts: Parameters<typeof uploadAntragArchive>[0]): Promise<string> {

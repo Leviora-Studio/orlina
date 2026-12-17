@@ -2,9 +2,9 @@
 // Copyright (C) 2026 Leviora Studio
 import nodemailer from "nodemailer";
 import { isIP } from "node:net";
-import { and, asc, eq, lte } from "drizzle-orm";
+import { and, asc, eq, gt, inArray, lte, or, sql } from "drizzle-orm";
 import { db } from "@/lib/db";
-import { emailConfirmationSettings, emailOutbox, smtpSettings } from "@/lib/db/schema";
+import { cards, emailConfirmationSettings, emailOutbox, inventoryLoans, smtpSettings } from "@/lib/db/schema";
 import { decryptSecret } from "@/lib/crypto";
 import { emailAddressSchema, type EmailPayload } from "@/lib/email-validation";
 import { publicBaseUrl } from "@/lib/public-api";
@@ -105,9 +105,50 @@ export async function processEmailQueue(limit = 10): Promise<number> {
         await db.update(emailOutbox).set({ state: job.attempts >= 5 ? "failed" : "pending", lockedAt: null, lastErrorCode: code, nextAttemptAt: new Date(Date.now() + Math.min(60, 2 ** job.attempts) * 60_000) }).where(eq(emailOutbox.id, job.id));
       }
     }
-    await db.delete(emailOutbox).where(and(eq(emailOutbox.state, "sent"), lte(emailOutbox.sentAt, new Date(Date.now() - 7 * 86400_000))));
     return sent;
   } finally { transport.close(); }
+}
+
+/**
+ * Fehlgeschlagene Aufträge enthalten Status-Link und Kontaktdaten. Sie bleiben nur
+ * {@link FAILED_EMAIL_RETENTION_DAYS} Tage für einen Admin-Retry erhalten.
+ */
+export const FAILED_EMAIL_RETENTION_DAYS = 14;
+const failedCutoff = (now: Date) => new Date(now.getTime() - FAILED_EMAIL_RETENTION_DAYS * 86400_000);
+
+/** Läuft unabhängig davon, ob SMTP aktiv ist. */
+export async function pruneEmailOutbox(now = new Date()): Promise<void> {
+  await db.delete(emailOutbox).where(and(eq(emailOutbox.state, "sent"), lte(emailOutbox.sentAt, new Date(now.getTime() - 7 * 86400_000))));
+  await db.delete(emailOutbox).where(and(eq(emailOutbox.state, "failed"), lte(emailOutbox.createdAt, failedCutoff(now))));
+}
+
+/** Karte/Vorgang des Auftrags existiert noch und liegt nicht im Papierkorb. */
+const outboxResourceActive = sql`(
+  (${emailOutbox.kind} in ('application','feedback') and exists(select 1 from cards c join boards b on b.id=c.board_id where c.token=${emailOutbox.payload}->>'statusLink' and c.deleted_at is null and b.deleted_at is null))
+  or (${emailOutbox.kind}='inventory' and exists(select 1 from inventory_loans l join inventory_items i on i.id=l.item_id join inventory_boards ib on ib.id=i.board_id where l.token=${emailOutbox.payload}->>'statusLink' and ib.deleted_at is null))
+  or (${emailOutbox.kind}='status' and exists(select 1 from cards c join boards b on b.id=c.board_id where c.id::text=${emailOutbox.payload}->>'cardId' and c.deleted_at is null and b.deleted_at is null))
+)`;
+
+/** Admin-Retry: nur junge Fehlschläge, deren Karte bzw. Vorgang noch aktiv ist. */
+export async function retryFailedEmails(now = new Date()): Promise<number> {
+  const rows = await db.update(emailOutbox).set({ state: "pending", attempts: 0, nextAttemptAt: now, lastErrorCode: null })
+    .where(and(eq(emailOutbox.state, "failed"), gt(emailOutbox.createdAt, failedCutoff(now)), outboxResourceActive)).returning({ id: emailOutbox.id });
+  return rows.length;
+}
+
+/** Endgültig gelöschte Karten: zugehörige Bestätigungs- und Statusaufträge verwerfen. */
+export async function discardOutboxForCards(tx: Tx, cardIds: number[]): Promise<void> {
+  if (!cardIds.length) return;
+  await tx.delete(emailOutbox).where(or(
+    and(inArray(emailOutbox.kind, ["application", "feedback"]), inArray(sql`${emailOutbox.payload}->>'statusLink'`, tx.select({ token: cards.token }).from(cards).where(inArray(cards.id, cardIds)))),
+    and(eq(emailOutbox.kind, "status"), inArray(sql`${emailOutbox.payload}->>'cardId'`, cardIds.map(String))),
+  ));
+}
+
+/** Gelöschte Leihvorgänge: Bestätigungsaufträge mit ihrem Status-Link verwerfen. */
+export async function discardOutboxForLoans(tx: Tx, loanIds: number[]): Promise<void> {
+  if (!loanIds.length) return;
+  await tx.delete(emailOutbox).where(and(eq(emailOutbox.kind, "inventory"), inArray(sql`${emailOutbox.payload}->>'statusLink'`, tx.select({ token: sql<string>`${inventoryLoans.token}` }).from(inventoryLoans).where(inArray(inventoryLoans.id, loanIds)))));
 }
 
 const globalMail = globalThis as unknown as { __emailWorkerStarted?: boolean; __emailWorkerRunning?: boolean };
@@ -117,7 +158,7 @@ export function startEmailWorker(): void {
   const tick = async () => {
     if (globalMail.__emailWorkerRunning) return;
     globalMail.__emailWorkerRunning = true;
-    try { await processEmailQueue(); } catch { console.error("[email] Versandwarteschlange derzeit nicht verfügbar."); }
+    try { await pruneEmailOutbox(); await processEmailQueue(); } catch { console.error("[email] Versandwarteschlange derzeit nicht verfügbar."); }
     finally { globalMail.__emailWorkerRunning = false; }
   };
   void tick();

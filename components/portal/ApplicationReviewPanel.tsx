@@ -55,6 +55,8 @@ export type ReviewPanelProps = {
   totals: Totals;
   version: { number: number; submittedAt: string; pdfState: string };
   decision: { id: number; filename: string; mime: string; signed: boolean; stale: boolean } | null;
+  /** Bereich „Finanzantrag“ am Board ausgeblendet: Bescheid (und Antrags-PDFs) werden nicht übertragen. */
+  decisionHidden?: boolean;
   currentDecision: "approved" | "rejected" | null;
   withdrawn: { at: string; reason: string | null; source: string | null; inColumn: boolean; statusId: number | null } | null;
   amendment: { at: string } | null;
@@ -343,7 +345,7 @@ export function ApplicationReviewPanel(props: ReviewPanelProps) {
           <span className={props.decision.signed ? "text-xs text-green-700" : "text-xs text-amber-700"}>{props.decision.signed ? "signiert" : "noch nicht signiert"}</span></p>
         {props.decision.stale && <p role="alert" className="flex gap-2 rounded-md bg-amber-50 p-2 text-amber-900"><Icon icon={CircleAlert} className="mt-0.5 shrink-0" />Der Bescheid ist veraltet (Beträge, Haushaltstitel, Hinweis oder Fassung haben sich geändert). Bitte neu erzeugen.</p>}
         <p className="text-xs text-muted">{props.locked ? "Der Bescheid ist für die Antragstellenden über den Status-Link sichtbar." : "Öffne den Bescheid zum Signieren und klicke direkt auf das Unterschriftsfeld (oder ziehe bei Bedarf über „Signieren“ einen eigenen Bereich auf). Antragstellende sehen ihn erst nach der Kartensperre. Die Antragsannahme nennt die eingeplanten Haushaltstitel je Position."}</p>
-      </div> : <p className="text-sm text-muted">Noch kein Bescheid erzeugt. Die Antragsannahme nennt die eingeplanten Haushaltstitel je Position.</p>}
+      </div> : <p className="text-sm text-muted">{props.decisionHidden ? "Der Bereich „Finanzantrag“ ist auf diesem Board ausgeblendet; ein vorhandener Bescheid wird hier nicht angezeigt." : "Noch kein Bescheid erzeugt. Die Antragsannahme nennt die eingeplanten Haushaltstitel je Position."}</p>}
       {editable && <div className="flex flex-wrap gap-3">
         <button type="button" className="btn-primary bg-green-700 hover:bg-green-800" disabled={pending || dirty} title={dirty ? "Bitte zuerst die Einplanung speichern." : undefined} onClick={() => decide("approved")}><Icon icon={FileCheck2} />Antrag annehmen</button>
         <button type="button" className="btn-danger" disabled={pending} onClick={() => decide("rejected")}><Icon icon={FileX2} />Antrag ablehnen</button>

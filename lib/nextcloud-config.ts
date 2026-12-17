@@ -5,6 +5,12 @@
 // Kept free of the WebDAV client so callers and tests can use it directly.
 import { isSafeExternalUrl } from "@/lib/url-guard";
 
+/**
+ * The WebDAV client encodes a path by swapping separators for these literal placeholders and back
+ * after percent-encoding; a name containing one therefore gains real `/` or `\\` separators.
+ */
+export const WEBDAV_PATH_SENTINEL = /__PATH_SEPARATOR_(?:POSIX|WINDOWS)__/i;
+
 /** Folder paths must stay inside the configured WebDAV collection and must not alter the request URL. */
 export function invalidNextcloudFolder(folder: string): boolean {
   let decoded: string;
@@ -14,7 +20,7 @@ export function invalidNextcloudFolder(folder: string): boolean {
     return true;
   }
   return [folder, decoded].some(value =>
-    /[\x00-\x1f\x7f\\?#]/.test(value) ||
+    /[\x00-\x1f\x7f\\?#]/.test(value) || WEBDAV_PATH_SENTINEL.test(value) ||
     value.split("/").some(segment => segment.trim() === "." || segment.trim() === ".."));
 }
 
@@ -45,7 +51,7 @@ export function nextcloudConfigError(config: NcConfig): string | null {
     return "Nextcloud-URL muss eine öffentliche https://-Adresse ohne Zugangsdaten, Parameter oder Anker sein (keine internen/privaten Hosts).";
   }
   if (config.targetFolder && invalidNextcloudFolder(config.targetFolder)) {
-    return "Der Zielordner darf keine Pfadsegmente „.“ oder „..“, keine Backslashes, kein „?“ oder „#“ und keine ungültige %-Kodierung enthalten.";
+    return "Der Zielordner darf keine Pfadsegmente „.“ oder „..“, keine Backslashes, kein „?“ oder „#“, keine WebDAV-Platzhalter („__PATH_SEPARATOR_…__“) und keine ungültige %-Kodierung enthalten.";
   }
   return null;
 }

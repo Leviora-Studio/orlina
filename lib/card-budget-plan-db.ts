@@ -9,7 +9,7 @@ import { boardAllowedAccountIds } from "./fiscal-years";
 import { eq, inArray } from "drizzle-orm";
 import { db } from "@/lib/db";
 import { boards, cards, accounts, cardBudgetPlans, cardBudgetPlanCorrections, cardActivity, type User } from "@/lib/db/schema";
-import { canEditBoard } from "@/lib/authz";
+import { lockLiveBoardWriter } from "@/lib/authz";
 import { getVisibleFieldKeys } from "@/lib/board-fields";
 import { BudgetPlanError, parseBudgetPlan, type BudgetPlanAllocation } from "./card-budget-plan";
 import { CardFrozenError } from "./card-freeze";
@@ -47,8 +47,11 @@ export async function writeBudgetPlan(user: User, cardId: number, revision: numb
     const [source] = await tx.select({ board: boards }).from(cards).innerJoin(boards, trashAnd(activeRows.boards, eq(boards.id, cards.boardId))).where(trashAnd(activeRows.cards, eq(cards.id, cardId)));
     // REST/MCP: boardbeschränkte Freigaben gelten nur für das geprüfte Board.
     if (!source || context.expectedBoardId != null && source.board.id !== context.expectedBoardId) throw new BudgetPlanError("Karte nicht verfügbar.");
-    const [board] = await tx.select().from(boards).where(trashAnd(activeRows.boards, eq(boards.id, source.board.id))).for("share");
-    if (!board?.isApplicationBoard || board.inventoryBoardId != null || !await canEditBoard(user, board)) throw new BudgetPlanError("Zum Einplanen ist Schreibzugriff auf ein aktives Antragsboard erforderlich.");
+    // Person und Board unter Sperre live (FOR SHARE): Deaktivierung, Herabstufung oder entzogene
+    // Freigabe nach der Prüfung des Aufrufs verhindern das Speichern.
+    const live = await lockLiveBoardWriter(tx, user.id, source.board.id);
+    const board = live?.board;
+    if (!live || !board?.isApplicationBoard || board.inventoryBoardId != null) throw new BudgetPlanError("Zum Einplanen ist Schreibzugriff auf ein aktives Antragsboard erforderlich.");
     const [card] = await tx.select().from(cards).where(trashAnd(activeRows.cards, eq(cards.id,cardId))).for("update");
     if (!card || card.boardId !== board.id) throw new BudgetPlanError("Karte wurde geändert. Bitte neu laden.");
     const reason = typeof options.correction?.reason === "string" ? sanitizeMultiLine(options.correction.reason).trim() : "";
@@ -58,7 +61,7 @@ export async function writeBudgetPlan(user: User, cardId: number, revision: numb
     if ((current?.revision ?? 0) !== revision) throw new BudgetPlanError("Die Einplanung wurde zwischenzeitlich geändert. Bitte neu laden; dein Entwurf bleibt erhalten.");
     // Das Kartenkonto dient nur als Vorgabe, wenn das Feld „Konto“ am Board sichtbar ist (sonst verriete
     // die Antwort bzw. der Verlauf den ausgeblendeten Wert).
-    const defaultAccountId = board.defaultAccountId ?? (board.legacyFinanceFields && (await getVisibleFieldKeys(board.id)).has("account") ? card.accountId : null);
+    const defaultAccountId = board.defaultAccountId ?? (board.legacyFinanceFields && (await getVisibleFieldKeys(board.id, tx)).has("account") ? card.accountId : null);
     const before = current?.allocations ?? [];
     // Portal-Anträge: Positionszeilen beziehen sich auf die aktuelle Fassung, ihr Betrag folgt der Position.
     const version = await currentVersion(cardId, tx);
@@ -82,7 +85,7 @@ export async function writeBudgetPlan(user: User, cardId: number, revision: numb
     try { await validatePlannedBudgetTitles(tx, allocations, before, await cardPlanYear(cardId, tx)); }
     catch (error) { throw new BudgetPlanError(reportErrorMessage(error, "Bitte den Haushaltstitel prüfen.", "budget-plan-titles")); }
     const nextRevision = revision + 1;
-    if (card.lockedAt) await tx.insert(cardBudgetPlanCorrections).values({cardId,revision:nextRevision,beforeAllocations:before,afterAllocations:allocations,reason,userId:user.id});
+    if (card.lockedAt) await tx.insert(cardBudgetPlanCorrections).values({cardId,revision:nextRevision,beforeAllocations:before,afterAllocations:allocations,reason,userId:live.user.id});
     if (current) await tx.update(cardBudgetPlans).set({allocations,revision:nextRevision}).where(eq(cardBudgetPlans.cardId,cardId));
     else await tx.insert(cardBudgetPlans).values({cardId,allocations,revision:nextRevision});
     await tx.update(cards).set({ updatedAt: new Date() }).where(eq(cards.id, cardId));
@@ -91,7 +94,7 @@ export async function writeBudgetPlan(user: User, cardId: number, revision: numb
     const itemLabel = (row:BudgetPlanAllocation) => { if (row.itemId == null) return ""; const item = items.find(entry => entry.id === row.itemId); return item ? ` · Position ${item.position + 1}: ${item.label}` : " · Position einer früheren Fassung"; };
     const davonSuffix = (row:BudgetPlanAllocation) => row.davonId != null ? ` (${davonNames[row.davonId] ?? `davon #${row.davonId}`})` : "";
     const describe = (rows:BudgetPlanAllocation[])=> rows.length ? rows.map((row,index)=>`${index+1}. ${formatCents(row.amount)} · Konto ${accountNames.find(a=>a.id===row.accountId)?.name ?? "nicht angegeben"} · HT ${row.budgetTitle}${davonSuffix(row)}${itemLabel(row)}`).join("\n") : "Keine Einplanung";
-    await tx.insert(cardActivity).values({ cardId, userId: user.id, type: card.lockedAt ? "budget_plan_correction" : "budget_plan", detail: `${card.lockedAt ? "Korrektureintrag" : "Haushaltstitel-Einplanung aktualisiert"}${reason ? `\nBegründung: ${reason}` : ""}\nVorher:\n${describe(before)}\nNachher:\n${describe(allocations)}` });
+    await tx.insert(cardActivity).values({ cardId, userId: live.user.id, type: card.lockedAt ? "budget_plan_correction" : "budget_plan", detail: `${card.lockedAt ? "Korrektureintrag" : "Haushaltstitel-Einplanung aktualisiert"}${reason ? `\nBegründung: ${reason}` : ""}\nVorher:\n${describe(before)}\nNachher:\n${describe(allocations)}` });
     return nextRevision;
   });
 }

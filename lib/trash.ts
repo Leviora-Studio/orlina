@@ -164,6 +164,9 @@ export async function restoreTrashEntry(user:User,id:number,confirmation:unknown
   }
   await client.query("select set_config('orlina.trash_restore',$1,true)",[String(entry.id)]);
   await client.query(`update ${info.table} set deleted_at=null where id=$1`,[entry.entity_id]);
+  // Routing kommt deaktiviert zurück: Ziel, Pflichtfelder und Pflichtspalten können sich im
+  // Papierkorb geändert haben; das Aktivieren prüft sie erneut.
+  if(entry.kind==="location"||entry.kind==="feedback")await client.query(`update ${info.table} set enabled=false where id=$1`,[entry.entity_id]);
   if(context.boards?.length)await client.query("update boards set deleted_at=null where id=any($1) and deleted_at=$2",[context.boards,entry.deleted_at]);
   if(context.tracking){const t=context.tracking;await client.query("update inventory_boards set loan_board_id=$1,loan_active_status_id=$2,loan_returned_status_id=$3 where id=$4",[entry.entity_id,t.activeStatusId,t.returnedStatusId,t.inventoryId]);for(const link of t.links)await client.query("update inventory_loans set card_id=$1 where id=$2 and card_id is null",[link.card_id,link.id]);}
   if(context.children?.length)for(const child of context.children)await client.query("update meeting_topics set parent_id=$1,confidential=$4 where id=$2 and parent_id is null and deleted_at is null and to_jsonb(meeting_topics)=$3::jsonb",[entry.entity_id,child.id,JSON.stringify(child.snapshot),child.confidential]);
@@ -182,6 +185,8 @@ async function purgeSnapshot(client:PoolClient,entry:TrashRow){
  if(entry.kind==="card")scope.cards=[entry.entity_id];
  if(scope.boards?.length){scope.cards=await ids("select id from cards where board_id=any($1) order by id for update",[scope.boards]);scope.board_statuses=await ids("select id from board_statuses where board_id=any($1) order by id for update",[scope.boards]);paths.push(...(await client.query("select path from attachments where card_id=any($1) union all select path from board_instruction_forms where board_id=any($2)",[scope.cards,scope.boards])).rows.map(row=>row.path));}
  if(entry.kind==="card")paths.push(...(await client.query("select path from attachments where card_id=$1",[entry.entity_id])).rows.map(row=>row.path));
+ // Änderungs-/Ersatzentwürfe tragen eine Kopie des Studierendenausweises; die Zeile verschwindet per Kaskade mit der Karte.
+ if(scope.cards?.length)paths.push(...(await client.query("select student_card_path as path from application_drafts where source_card_id=any($1) and student_card_path is not null",[scope.cards])).rows.map(row=>row.path));
  if(entry.kind==="cashbook"){
   const rows=(await client.query("select id,files from cashbook_entries where cashbook_id=$1 order by id for update",[entry.entity_id])).rows;scope.cashbook_entries=rows.map(row=>row.id);
   for(const row of rows)for(const file of row.files)if(typeof file.path==="string")paths.push(file.path);
@@ -210,7 +215,7 @@ async function purgeSnapshot(client:PoolClient,entry:TrashRow){
  return {scope,paths:[...new Set(paths)]};
 }
 async function fileStillReferenced(path:string){
- return !!(await pool.query(`select 1 where exists(select 1 from trash_entries where kind='attachment' and state='trashed' and cleanup_paths @> jsonb_build_array($1::text)) or exists(select 1 from attachments where path=$1) or exists(select 1 from inventory_attachments where path=$1) or exists(select 1 from meeting_documents where path=$1) or exists(select 1 from meeting_result_protocols where path=$1) or exists(select 1 from cashbook_working_files where path=$1) or exists(select 1 from cashbook_supplements where files @> jsonb_build_array(jsonb_build_object('path',$1::text))) or exists(select 1 from board_instruction_forms where path=$1) or exists(select 1 from form_documents where path=$1) or exists(select 1 from meeting_areas where word_template_path=$1) or exists(select 1 from users where avatar_path=$1 or signature_path=$1) or exists(select 1 from cashbooks where config->>'templatePath'=$1) or exists(select 1 from cashbook_entries where files @> jsonb_build_array(jsonb_build_object('path',$1::text)))`,[path])).rowCount;
+ return !!(await pool.query(`select 1 where exists(select 1 from trash_entries where kind='attachment' and state='trashed' and cleanup_paths @> jsonb_build_array($1::text)) or exists(select 1 from attachments where path=$1) or exists(select 1 from inventory_attachments where path=$1) or exists(select 1 from meeting_documents where path=$1) or exists(select 1 from meeting_result_protocols where path=$1) or exists(select 1 from cashbook_working_files where path=$1) or exists(select 1 from cashbook_supplements where files @> jsonb_build_array(jsonb_build_object('path',$1::text))) or exists(select 1 from board_instruction_forms where path=$1) or exists(select 1 from form_documents where path=$1) or exists(select 1 from application_drafts where student_card_path=$1) or exists(select 1 from meeting_areas where word_template_path=$1) or exists(select 1 from users where avatar_path=$1 or signature_path=$1) or exists(select 1 from cashbooks where config->>'templatePath'=$1) or exists(select 1 from cashbook_entries where files @> jsonb_build_array(jsonb_build_object('path',$1::text)))`,[path])).rowCount;
 }
 /** Endgültige Löschung einer einzelnen Karte: je aktiver Datei und je Datei im
  * Datei-Papierkorb dieser Karte eine „purge"-Zeile (vor dem Löschen der Karte). */
@@ -266,6 +271,9 @@ export async function purgeTrashEntry(user:User|null,id:number,confirmation:unkn
    // Boards bzw. Inventars (Admin/Eigentümer) entfernt die zugehörigen Zeilen.
    if(entry.kind==="card")await logCardPurge(client,entry,user,hashes);
    if(scope.boards?.length||entry.kind==="inventory")await client.query("delete from file_audit_log where card_id=any($1) or (card_id is null and item_id is null and inventory_board_id is null and board_id=any($2)) or item_id=any($3) or inventory_board_id=$4",[scope.cards??[],scope.boards??[],scope.inventory_items??[],entry.kind==="inventory"?entry.entity_id:null]);
+   // Bestätigungs-/Statusaufträge enthalten Status-Links und Kontaktdaten: mit der Karte bzw. dem Vorgang verwerfen.
+   if(scope.cards?.length)await client.query("delete from email_outbox where (kind in ('application','feedback') and payload->>'statusLink' in (select token from cards where id=any($1))) or (kind='status' and payload->>'cardId'=any($2))",[scope.cards,scope.cards.map(String)]);
+   if(scope.inventory_items?.length)await client.query("delete from email_outbox where kind='inventory' and payload->>'statusLink' in (select token from inventory_loans where item_id=any($1) and token is not null)",[scope.inventory_items]);
    if(scope.cards?.length){
     await client.query("delete from card_budget_plan_corrections where card_id=any($1)",[scope.cards]);
     await client.query("delete from cards where id=any($1)",[scope.cards]);

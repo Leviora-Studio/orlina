@@ -116,7 +116,7 @@ export default async function BoardPage({
     const assignees = (visibleSet.has("assignee") ? assigneeMap.get(r.id) ?? [] : []).map((a) => ({
       id: a.id,
       name: a.name || a.username,
-      avatarPath: a.avatarPath,
+      hasAvatar: a.hasAvatar,
     }));
     // Search text must obey the same visibility rules as displayed fields.
     const searchText = [
@@ -173,7 +173,8 @@ export default async function BoardPage({
     };
   });
 
-  const members = await getBoardMemberUsers(board);
+  // Nur Namen für Filter/Anzeige: keine Speicherpfade in Client-Props.
+  const members = (await getBoardMemberUsers(board)).map(({ id, username, name }) => ({ id, username, name }));
 
   const headerLink = "btn-secondary px-3 lg:px-4";
   const boardArchived = await isFiscalYearArchived(board.fiscalYearId);
@@ -230,7 +231,7 @@ export default async function BoardPage({
               id: user.id,
               username: user.username,
               name: user.name,
-              avatarPath: user.avatarPath,
+              hasAvatar: !!user.avatarPath,
             }}
           />}
         </>}

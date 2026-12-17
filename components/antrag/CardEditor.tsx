@@ -27,7 +27,7 @@ type U = {
   id: number;
   username: string;
   name?: string | null;
-  avatarPath?: string | null;
+  hasAvatar?: boolean;
 };
 type Status = "idle" | "saving" | "saved" | "error";
 

@@ -14,6 +14,7 @@ import { and, eq } from "drizzle-orm";
 import { redirect } from "next/navigation";
 import { revalidatePath } from "next/cache";
 import { db } from "@/lib/db";
+import { isDbId } from "@/lib/db-id";
 import { groups, inventoryBoardAccess, inventoryBoardFields, inventoryBoards, inventoryNumbering, users } from "@/lib/db/schema";
 
 import { requireInventoryBoardManage, requireInventorySettingsAccess } from "@/lib/inventory";
@@ -179,10 +180,11 @@ export async function addInventoryAccessUserAction(
   if (!accessLevel) return;
   const userId = Number(formData.get("userId"));
   if (!Number.isSafeInteger(userId) || userId < 1 || userId > 2147483647) return;
+  // Freigaben nur an aktive Konten, nie an das Systemkonto (wie Sitzungen/Kassenbücher).
   const exists = await db
     .select({ id: users.id })
     .from(users)
-    .where(eq(users.id, userId))
+    .where(and(eq(users.id, userId), eq(users.isActive, true), eq(users.isSystem, false)))
     .limit(1);
   if (!exists.length) return;
   await db
@@ -221,6 +223,7 @@ export async function removeInventoryAccessAction(
   accessId: number,
 ): Promise<void> {
   await requireInventorySettingsAccess(boardId);
+  if (!isDbId(accessId)) return;
   await db
     .delete(inventoryBoardAccess)
     .where(
@@ -235,7 +238,7 @@ export async function removeInventoryAccessAction(
 export async function updateInventoryAccessLevelAction(boardId: number, accessId: number, formData: FormData): Promise<void> {
   await requireInventorySettingsAccess(boardId);
   const accessLevel = parseAccessLevel(formData.get("accessLevel"));
-  if (!accessLevel || !Number.isSafeInteger(accessId)) return;
+  if (!accessLevel || !isDbId(accessId)) return;
   await db.update(inventoryBoardAccess).set({ accessLevel }).where(and(eq(inventoryBoardAccess.id, accessId), eq(inventoryBoardAccess.boardId, boardId)));
   revAccess(boardId);
 }

@@ -6,7 +6,7 @@ import { and, eq } from "drizzle-orm";
 import { readFile } from "node:fs/promises";
 import { db } from "@/lib/db";
 import { attachments, boards, boardStatuses, cards, cardActivity, type User } from "@/lib/db/schema";
-import { canEditBoard } from "@/lib/authz";
+import { canEditBoard, lockLiveBoardWriter } from "@/lib/authz";
 import { maybeArchive } from "@/lib/archive";
 import { absPath } from "@/lib/attachments";
 import { pdfBytesSigned, portalLockGate, recordDecisionHash } from "@/lib/application-portal/review";
@@ -55,8 +55,11 @@ export async function lockApplicationCard(user: User, cardId: number, expectedSt
         const [identity] = await tx.select({ boardId: cards.boardId }).from(cards).where(trashAnd(activeRows.cards, eq(cards.id, cardId)));
         if (!identity || options.expectedBoardId != null && identity.boardId !== options.expectedBoardId)
             throw new Error("Karte nicht verfügbar.");
-        const [board] = await tx.select().from(boards).where(trashAnd(activeRows.boards, eq(boards.id, identity.boardId))).for("share");
-        if (!board?.isApplicationBoard || board.inventoryBoardId != null || !await canEditBoard(user, board))
+        // Person und Board unter Sperre live lesen: Eine Deaktivierung, Herabstufung oder entzogene
+        // Freigabe während der (langsamen) Bescheidprüfung verhindert die unwiderrufliche Sperre.
+        const live = await lockLiveBoardWriter(tx, user.id, identity.boardId);
+        const board = live?.board;
+        if (!live || !board?.isApplicationBoard || board.inventoryBoardId != null)
             throw new Error("Kein Schreibzugriff auf dieses Antragsboard.");
         const [card] = await tx.select().from(cards).where(trashAnd(activeRows.cards, and(eq(cards.id, cardId), eq(cards.boardId, board.id)))).for("update");
         if (!card)
@@ -80,8 +83,8 @@ export async function lockApplicationCard(user: User, cardId: number, expectedSt
             if (!current || !decision || current.id !== decision.id || current.path !== decision.path) throw new LockGateError("Der Antragsbescheid wurde gerade geändert. Bitte neu laden.");
             if (decisionBytes) await recordDecisionHash(cardId, current.id, decisionBytes, tx);
         }
-        await tx.update(cards).set({ lockedAt: new Date(), lockedBy: user.id, updatedAt: new Date() }).where(eq(cards.id, card.id));
-        await tx.insert(cardActivity).values({ cardId: card.id, userId: user.id, type: "locked", detail: unsigned ? "Karte dauerhaft gesperrt und öffentlicher Status bestätigt (Bescheid ohne Signatur bestätigt)" : "Karte dauerhaft gesperrt und öffentlicher Status bestätigt" });
+        await tx.update(cards).set({ lockedAt: new Date(), lockedBy: live.user.id, updatedAt: new Date() }).where(eq(cards.id, card.id));
+        await tx.insert(cardActivity).values({ cardId: card.id, userId: live.user.id, type: "locked", detail: unsigned ? "Karte dauerhaft gesperrt und öffentlicher Status bestätigt (Bescheid ohne Signatur bestätigt)" : "Karte dauerhaft gesperrt und öffentlicher Status bestätigt" });
     });
     // The database trigger queues the archive in the lock transaction.
     // This post-commit call only accelerates delivery; the worker survives a lost call.

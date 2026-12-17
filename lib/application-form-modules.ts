@@ -5,6 +5,8 @@ import { and as trashAnd } from "drizzle-orm";
 import {and,eq,isNull} from "drizzle-orm";
 import {db} from "@/lib/db";
 import {applicationFormModules,boards,boardStatuses,locations,type User} from "@/lib/db/schema";
+import {missingBoardFields,requiredLocationFieldKeys} from "@/lib/location-board-fields";
+import {boardRoleIssues} from "@/lib/application-board-roles";
 export type ApplicationModule="locations"|"finance";
 /** Fachliche, für Admins bestimmte Ablehnung einer Moduländerung. */
 export class ApplicationModuleError extends Error {}
@@ -22,8 +24,15 @@ export async function setApplicationModule(user:User,module:ApplicationModule,en
   if(!state||state.revision!==revision)throw new ApplicationModuleError("Die Module wurden zwischenzeitlich geändert. Bitte die Seite aktualisieren.");
   if(enabled){
    if(state.activeModule!=null)throw new ApplicationModuleError(`Bitte zuerst das Modul „${applicationModuleLabels[state.activeModule]}“ deaktivieren.`);
-   const ready=await tx.select({id:locations.id}).from(locations).innerJoin(boards,trashAnd(activeRows.boards, eq(boards.id,locations.targetBoardId))).innerJoin(boardStatuses,trashAnd(activeRows.boardStatuses, and(eq(boardStatuses.id,locations.targetStatusId),eq(boardStatuses.boardId,locations.targetBoardId)))).where(trashAnd(activeRows.locations, and(eq(locations.module,module),eq(locations.enabled,true),isNull(boards.inventoryBoardId),module==="finance"?eq(boards.isApplicationBoard,true):undefined))).limit(1);
-   if(!ready.length)throw new ApplicationModuleError("Bitte zuerst mindestens einen Standort mit gültigem Ziel einrichten und aktivieren.");
+   const candidates=await tx.select({board:boards}).from(locations).innerJoin(boards,trashAnd(activeRows.boards, eq(boards.id,locations.targetBoardId))).innerJoin(boardStatuses,trashAnd(activeRows.boardStatuses, and(eq(boardStatuses.id,locations.targetStatusId),eq(boardStatuses.boardId,locations.targetBoardId)))).where(trashAnd(activeRows.locations, and(eq(locations.module,module),eq(locations.enabled,true),isNull(boards.inventoryBoardId),isNull(boards.closedAt),module==="finance"?eq(boards.isApplicationBoard,true):undefined)));
+   // Wie die öffentliche Auswahl: offenes Ziel mit Pflichtfeldern und (Antragsportal) vollständigen Pflichtspalten.
+   let ready=false;
+   for(const {board} of candidates){
+    if((await missingBoardFields(board.id,requiredLocationFieldKeys(module,board),tx)).length)continue;
+    if(module==="finance"&&(await boardRoleIssues(board,tx)).length)continue;
+    ready=true;break;
+   }
+   if(!ready)throw new ApplicationModuleError("Bitte zuerst mindestens einen Standort mit gültigem Ziel einrichten und aktivieren.");
   }else if(state.activeModule!==module)throw new ApplicationModuleError("Dieses Modul ist bereits deaktiviert.");
   await tx.update(applicationFormModules).set({activeModule:enabled?module:null,revision:state.revision+1}).where(eq(applicationFormModules.id,1));
  });

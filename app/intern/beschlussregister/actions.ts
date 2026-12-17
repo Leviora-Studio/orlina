@@ -8,6 +8,10 @@ import { requireUser } from "@/lib/auth";
 import { ResolutionError } from "@/lib/resolutions/access";
 import { createResolution, reinstateResolution, repealResolution, updateResolution, type ResolutionInput } from "@/lib/resolutions/service";
 import { moveToTrash, TrashError } from "@/lib/trash";
+import { eq } from "drizzle-orm";
+import { db } from "@/lib/db";
+import { resolutions } from "@/lib/db/schema";
+import { isDbId } from "@/lib/db-id";
 
 export type ResolutionState = { error?: string; success?: string };
 
@@ -61,9 +65,13 @@ export async function reinstateResolutionAction(id: number, revision: number): P
 }
 
 /** Beschluss in den 30-Tage-Papierkorb (Wiederherstellung durch Admins). */
-export async function deleteResolutionAction(id: number, registerId: number, revision: number, confirmation?: string): Promise<ResolutionState> {
+export async function deleteResolutionAction(id: number, _registerId: unknown, revision: number, confirmation?: string): Promise<ResolutionState> {
   const user = await requireUser();
+  if (!isDbId(id)) return { error: "Der Beschluss ist nicht verfügbar." };
+  // Weiterleitung auf das tatsächliche Unterregister des Beschlusses (serverseitig ermittelt),
+  // nie auf einen vom Client gebundenen Wert.
+  const [row] = await db.select({ registerId: resolutions.registerId }).from(resolutions).where(eq(resolutions.id, id));
   const result = await run(() => moveToTrash(user, "resolution", id, confirmation, { revision }));
   if (result.error) return result;
-  redirect(`/intern/beschlussregister/${registerId}`);
+  redirect(row ? `/intern/beschlussregister/${row.registerId}` : "/intern/beschlussregister");
 }

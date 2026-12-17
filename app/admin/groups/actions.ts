@@ -8,6 +8,8 @@ import { TrashError } from "@/lib/trash-error";
 
 import { revalidatePath } from "next/cache";
 import { and, eq } from "drizzle-orm";
+import { activeRows } from "@/lib/trash-visibility";
+import { isDbId } from "@/lib/db-id";
 import { z } from "zod";
 import { db } from "@/lib/db";
 import { groups, userGroups, users } from "@/lib/db/schema";
@@ -83,13 +85,19 @@ export async function deleteGroupAction(groupId: number, confirmation?: unknown,
   revalidatePath("/admin/groups"); revalidatePath("/intern", "layout"); revalidatePath("/");
 }
 
+/** Mitglieder gelöschter Gruppen bleiben bis zur Wiederherstellung bzw. endgültigen Löschung unverändert. */
+async function activeGroup(groupId: number): Promise<boolean> {
+  const [group] = await db.select({ id: groups.id }).from(groups).where(and(activeRows.groups, eq(groups.id, groupId))).limit(1);
+  return !!group;
+}
+
 export async function addMemberAction(
   groupId: number,
   formData: FormData,
 ): Promise<void> {
   await requireAdmin();
   const userId = Number(formData.get("userId"));
-  if (!Number.isInteger(userId)) return;
+  if (!isDbId(groupId) || !isDbId(userId) || !await activeGroup(groupId)) return;
   // Nutzer-Existenz prüfen → sauberer No-op statt FK-Fehler/500 bei
   // manipuliertem FormData.
   const [u] = await db
@@ -110,6 +118,7 @@ export async function removeMemberAction(
   userId: number,
 ): Promise<void> {
   await requireAdmin();
+  if (!isDbId(groupId) || !isDbId(userId) || !await activeGroup(groupId)) return;
   await db
     .delete(userGroups)
     .where(and(eq(userGroups.groupId, groupId), eq(userGroups.userId, userId)));

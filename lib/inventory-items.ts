@@ -5,6 +5,7 @@ import { isDbId } from "@/lib/db-id";
 import { activeRows } from "@/lib/trash-visibility";
 import { and as trashAnd } from "drizzle-orm";
 import { and, asc, eq, inArray, ne, or, sql } from "drizzle-orm";
+import { discardOutboxForCards, discardOutboxForLoans } from "@/lib/email";
 import { db } from "@/lib/db";
 import {
   attachments,
@@ -595,6 +596,9 @@ export async function deleteInventoryItem(id: number, actorUserId: number | null
         sha256: await knownFileSha(tx, "attachments", file.id, file.path, hashes), details: { source: "web", reason: "Gegenstand samt Leihvorgang und Tracking-Karte gelöscht", trackingCardId: file.cardId, finallyDeleted: true } });
       for (const cardId of leadCardIds) filePaths.push(...await finalizeCardFileTrash(tx, cardId, actor, { itemId: id, loanId: loanOfCard.get(cardId) ?? null, reason: "Gegenstand samt Leihvorgang und Tracking-Karte gelöscht" }, hashes));
     }
+    // Bestätigungsaufträge mit Status-Link der mitgelöschten Vorgänge verwerfen.
+    await discardOutboxForLoans(tx, leadLoanIds);
+    await discardOutboxForCards(tx, leadCardIds);
     await tx.delete(inventoryItems).where(eq(inventoryItems.id, id)); // Cascade
     if (leadCardIds.length) await tx.delete(cards).where(inArray(cards.id, leadCardIds));
   });

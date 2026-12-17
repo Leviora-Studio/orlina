@@ -321,6 +321,29 @@ export async function canEditBoard(user: User, board: Board): Promise<boolean> {
 
 type MoveDb = typeof db | Parameters<Parameters<typeof db.transaction>[0]>[0];
 
+/**
+ * Re-reads person and board inside a writing transaction (both FOR SHARE) and checks the
+ * live write permission. A deactivation, demotion, revoked grant, closed/trashed board or a
+ * card moved to another board in the meantime (`expectedBoardId`) yields null. Callers lock
+ * the card first (FOR UPDATE) and pass its current board ID.
+ */
+export async function lockLiveBoardWriter(tx: MoveDb, userId: number, boardId: number, expectedBoardId?: number): Promise<{ user: User; board: Board } | null> {
+  if (expectedBoardId != null && boardId !== expectedBoardId) return null;
+  const [user] = await tx.select().from(users).where(eq(users.id, userId)).for("share");
+  const [board] = await tx.select().from(boards).where(trashAnd(activeRows.boards, eq(boards.id, boardId))).for("share");
+  if (!user?.isActive || !board || !(await canEditBoard(user, board))) return null;
+  return { user, board };
+}
+
+/**
+ * Liest die handelnde Person in der schreibenden Transaktion neu (FOR SHARE): Eine
+ * Herabstufung oder Deaktivierung während langsamer Vorarbeit wird nicht überholt.
+ */
+export async function isLiveAdmin(tx: MoveDb, userId: number): Promise<boolean> {
+  const [live] = await tx.select({ role: users.role, isActive: users.isActive, isSystem: users.isSystem }).from(users).where(eq(users.id, userId)).for("share");
+  return !!live?.isActive && !live.isSystem && live.role === "admin";
+}
+
 /** Office rules never grant read access and never restrict stronger write grants. */
 export async function getOfficeMoveRules(user: User, board: Board, connection: MoveDb = db): Promise<import("@/lib/board-move-policy").OfficeMoveRules | null> {
   if (board.inventoryBoardId != null) return null;

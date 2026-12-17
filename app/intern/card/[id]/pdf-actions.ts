@@ -13,7 +13,7 @@ import { and, eq } from "drizzle-orm";
 import { db } from "@/lib/db";
 import { attachments, cardActivity, cards } from "@/lib/db/schema";
 import { requireUser } from "@/lib/auth";
-import { canEditBoard, getBoardById } from "@/lib/authz";
+import { canEditBoard, getBoardById, lockLiveBoardWriter } from "@/lib/authz";
 import {
   absPath,
   deleteStoredFile,
@@ -38,11 +38,38 @@ export type SavePdfResult =
   | { ok: true; attachmentId: number; signed: boolean; warning?: string }
   | { ok: false; error: string };
 
+/** Abbruch unter der Kartensperre mit einer Meldung für die Oberfläche. */
+class PdfSaveRejected extends Error {}
+const PDF_CHANGED = "Die PDF-Datei wurde inzwischen geändert oder gelöscht. Bitte neu öffnen.";
+
 /** Fügt vor der .pdf-Endung ein Suffix ein (z. B. „antrag_signiert.pdf"). */
 function withSuffix(filename: string, suffix: string): string {
   const dot = filename.toLowerCase().lastIndexOf(".pdf");
   const base = dot > 0 ? filename.slice(0, dot) : filename;
   return `${base}_${suffix}.pdf`.slice(0, 180);
+}
+
+type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+
+/**
+ * Unter der Kartensperre erneut prüfen: Während der langsamen Bearbeitung/Signatur kann die
+ * Karte auf ein anderes Board übertragen oder dauerhaft gesperrt, das Schreibrecht entzogen
+ * (auch Deaktivierung/Herabstufung) oder ein Dateifeld ausgeblendet worden sein. Eine
+ * Quittungskopie dürfte der Datenbank-Trigger sonst noch an eine gesperrte Karte hängen.
+ */
+async function lockPdfSource(tx: Tx, userId: number, boardId: number, cardId: number, att: typeof attachments.$inferSelect, mode: SavePdfInput["mode"]) {
+  const [lockedCard] = await tx.select({ boardId: cards.boardId, lockedAt: cards.lockedAt }).from(cards)
+    .where(trashAnd(activeRows.cards, eq(cards.id, cardId))).for("update");
+  if (!lockedCard) throw new PdfSaveRejected(PDF_CHANGED);
+  if (!(await lockLiveBoardWriter(tx, userId, lockedCard.boardId, boardId))) throw new PdfSaveRejected("Kein Schreibzugriff mehr auf diese Karte. Bitte neu laden.");
+  if (lockedCard.lockedAt) throw new PdfSaveRejected("Diese Karte ist dauerhaft gesperrt.");
+  const [current] = await tx.select().from(attachments)
+    .where(trashAnd(activeRows.attachments, and(eq(attachments.id, att.id), eq(attachments.cardId, cardId)))).for("update");
+  if (!current || current.kind !== att.kind) throw new PdfSaveRejected(PDF_CHANGED);
+  const visible = await getVisibleFieldKeys(boardId, tx);
+  if (!isCardAttachmentVisible(current, visible)) throw new PdfSaveRejected("Anhang nicht gefunden.");
+  if (mode === "new" && !visible.has("other_pdfs")) throw new PdfSaveRejected("Das Feld für weitere PDF-Dateien ist auf dem Board nicht aktiviert.");
+  return current;
 }
 
 /**
@@ -145,24 +172,8 @@ export async function savePdfEditsAction(
     const beforeSha = await prehashStoredFile("attachments", att.id, oldPath);
     try {
       await db.transaction(async (tx) => {
-        const [lockedCard] = await tx
-          .select({ id: cards.id })
-          .from(cards)
-          .where(trashAnd(activeRows.cards, eq(cards.id, card.id)))
-          .for("update");
-        const [current] = await tx
-          .select({ path: attachments.path, folderId: attachments.folderId })
-          .from(attachments)
-          .where(
-            trashAnd(activeRows.attachments, and(
-              eq(attachments.id, att.id),
-              eq(attachments.cardId, card.id),
-            )),
-          )
-          .for("update");
-        if (!lockedCard || !current || current.path !== oldPath) {
-          throw new Error("attachment-changed");
-        }
+        const current = await lockPdfSource(tx, user.id, board.id, card.id, att, "replace");
+        if (current.path !== oldPath) throw new PdfSaveRejected(PDF_CHANGED);
         await tx
           .update(attachments)
           .set({
@@ -183,7 +194,7 @@ export async function savePdfEditsAction(
           type: "attachment_added",
           detail: `PDF ${noun} (Original ersetzt): ${describeCardFile({ ...att, size: saved.size })} (vorher ${formatFileSize(att.size)})`,
         });
-        await logFileEvent(tx, { ...cardFileFields({ ...att, folderId: current.folderId, path: saved.relPath, size: saved.size, mime: "application/pdf" }), action: signed ? "sign_replace" : "edit_replace", actor: userActor(user.id), boardId: card.boardId, sha256: saved.sha256,
+        await logFileEvent(tx, { ...cardFileFields({ ...att, folderId: current.folderId, path: saved.relPath, size: saved.size, mime: "application/pdf" }), action: signed ? "sign_replace" : "edit_replace", actor: userActor(user.id), boardId: board.id, sha256: saved.sha256,
           details: { source: "web", before: { kind: att.kind, uploadPurpose: att.uploadPurpose ?? null, size: att.size, mime: att.mime, sha256: beforeSha } } });
         // In derselben Transaktion: Sonst wiese der Download den neuen Bescheid bis zur
         // (womöglich fehlschlagenden) Nachbuchung als „verändert“ ab.
@@ -191,12 +202,7 @@ export async function savePdfEditsAction(
       });
     } catch (error) {
       await deleteStoredFile(saved.relPath);
-      if ((error as Error)?.message === "attachment-changed") {
-        return {
-          ok: false,
-          error: "Die PDF-Datei wurde inzwischen geändert oder gelöscht. Bitte neu öffnen.",
-        };
-      }
+      if (error instanceof PdfSaveRejected) return { ok: false, error: error.message };
       console.error("[pdf-edit] replace failed:", pdfErrorSummary(error));
       return { ok: false, error: "Die PDF-Datei konnte nicht gespeichert werden." };
     }
@@ -210,21 +216,8 @@ export async function savePdfEditsAction(
   let attachmentId: number;
   try {
     attachmentId = await db.transaction(async (tx) => {
-      const [lockedCard] = await tx
-        .select({ id: cards.id })
-        .from(cards)
-        .where(trashAnd(activeRows.cards, eq(cards.id, card.id)))
-        .for("update");
-      const [current] = await tx
-        .select({ path: attachments.path, folderId: attachments.folderId })
-        .from(attachments)
-        .where(
-          trashAnd(activeRows.attachments, and(eq(attachments.id, att.id), eq(attachments.cardId, card.id))),
-        )
-        .for("update");
-      if (!lockedCard || !current || current.path !== att.path) {
-        throw new Error("attachment-changed");
-      }
+      const current = await lockPdfSource(tx, user.id, board.id, card.id, att, "new");
+      if (current.path !== att.path) throw new PdfSaveRejected(PDF_CHANGED);
       const [inserted] = await tx
         .insert(attachments)
         .values({
@@ -251,18 +244,13 @@ export async function savePdfEditsAction(
         type: "attachment_added",
         detail: `PDF ${noun} (neue Datei): ${describeCardFile(inserted)} · Quelle: ${att.filename}`,
       });
-      await logFileEvent(tx, { ...cardFileFields(inserted), action: signed ? "sign_new" : "edit_new", actor: userActor(user.id), boardId: card.boardId, sha256: saved.sha256,
+      await logFileEvent(tx, { ...cardFileFields(inserted), action: signed ? "sign_new" : "edit_new", actor: userActor(user.id), boardId: board.id, sha256: saved.sha256,
         details: { source: "web", sourceFile: { fileId: att.id, filename: att.filename, kind: att.kind, uploadPurpose: att.uploadPurpose ?? null } } });
       return inserted.id;
     });
   } catch (error) {
     await deleteStoredFile(saved.relPath);
-    if ((error as Error)?.message === "attachment-changed") {
-      return {
-        ok: false,
-        error: "Die PDF-Datei wurde inzwischen geändert oder gelöscht. Bitte neu öffnen.",
-      };
-    }
+    if (error instanceof PdfSaveRejected) return { ok: false, error: error.message };
     console.error("[pdf-edit] create copy failed:", pdfErrorSummary(error));
     return { ok: false, error: "Die PDF-Kopie konnte nicht gespeichert werden." };
   }

@@ -16,7 +16,9 @@ import {
   cards,
 } from "@/lib/db/schema";
 import { requireUser } from "@/lib/auth";
-import { canEditBoard, getBoardById } from "@/lib/authz";
+import { canEditBoard, getBoardById, lockLiveBoardWriter } from "@/lib/authz";
+import { getVisibleFieldKeys } from "@/lib/board-fields";
+import { visibleCardNumber } from "@/lib/card-field-projection";
 import {
   absPath,
   deleteStoredFile,
@@ -32,6 +34,9 @@ import { allowRequest } from "@/lib/rate-limit";
 import { cardFileFields, logFileEvent, userActor } from "@/lib/file-audit";
 import { describeCardFile } from "@/lib/file-audit-display";
 import type { SavePdfInput, SavePdfResult } from "./pdf-actions";
+
+/** Abbruch unter der Kartensperre mit einer Meldung für die Oberfläche. */
+class InstructionRejected extends Error {}
 
 /**
  * Füllt die aktuell hinterlegte Board-Vorlage und legt das Ergebnis als neuen
@@ -59,7 +64,8 @@ export async function createInstructionPdfAction(
   if (!card) return { ok: false, error: "Karte nicht gefunden." };
   if (card.lockedAt) return {ok:false,error:"Diese Karte ist dauerhaft gesperrt."};
   const board = await getBoardById(card.boardId);
-  if (!board || !(await canEditBoard(user, board))) {
+  // Leih-Systemboards: Tracking-Karten werden ausschließlich über das Inventar verwaltet.
+  if (!board || board.inventoryBoardId != null || !(await canEditBoard(user, board))) {
     return { ok: false, error: "Kein Zugriff auf dieses Board." };
   }
 
@@ -109,11 +115,15 @@ export async function createInstructionPdfAction(
       // Serialisiert Erstellungen und normale Uploads auf derselben Karte,
       // damit die sichtbare Nummer auch bei parallelen Klicks eindeutig bleibt.
       const [locked] = await tx
-        .select({ id: cards.id, number: cards.number })
+        .select({ id: cards.id, number: cards.number, boardId: cards.boardId, lockedAt: cards.lockedAt })
         .from(cards)
         .where(trashAnd(activeRows.cards, eq(cards.id, card.id)))
         .for("update");
-      if (!locked) throw new Error("card-missing");
+      if (!locked) throw new InstructionRejected("Die Karte ist nicht mehr verfügbar. Bitte neu laden.");
+      // Während der Bearbeitung/Signatur kann die Karte übertragen oder gesperrt bzw. das
+      // Schreibrecht entzogen worden sein: unter der Kartensperre live prüfen.
+      if (!(await lockLiveBoardWriter(tx, user.id, locked.boardId, board.id))) throw new InstructionRejected("Kein Schreibzugriff mehr auf diese Karte. Bitte neu laden.");
+      if (locked.lockedAt) throw new InstructionRejected("Diese Karte ist dauerhaft gesperrt.");
 
       const [currentTemplate] = await tx
         .select({
@@ -135,9 +145,10 @@ export async function createInstructionPdfAction(
         .select({ filename: attachments.filename })
         .from(attachments)
         .where(trashAnd(activeRows.attachments, eq(attachments.cardId, card.id)));
+      // Bei ausgeblendetem Feld „Antragsnummer“ entfällt der Präfix (der Name verriete sonst die Nummer).
       const nextName = nextInstructionFilename(
         existing.map((row) => row.filename),
-        locked.number,
+        visibleCardNumber(locked.number, await getVisibleFieldKeys(board.id, tx)),
       );
       const [row] = await tx
         .insert(attachments)
@@ -168,6 +179,7 @@ export async function createInstructionPdfAction(
     });
   } catch (error) {
     await deleteStoredFile(saved.relPath);
+    if (error instanceof InstructionRejected) return { ok: false, error: error.message };
     if ((error as Error)?.message === "instruction-template-changed") {
       return {
         ok: false,
