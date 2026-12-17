@@ -5,7 +5,8 @@ import { and, asc, eq } from "drizzle-orm";
 import { readFile } from "node:fs/promises";
 import { db } from "@/lib/db";
 import { boards, cards, cashbookEntries, cashbookSupplements, financePlanItems, type User } from "@/lib/db/schema";
-import { canAccessBoard } from "@/lib/authz";
+import { canAccessBoard, getBoardById } from "@/lib/authz";
+import { liveMeetingUser } from "@/lib/meetings/access";
 import { activeRows } from "@/lib/trash-visibility";
 import { requireCashbook } from "./access";
 import { syncCashbookDocuments } from "./documents";
@@ -33,6 +34,8 @@ export async function buildCashbookReport(user:User,bookId:number,options:Report
   const supplements=await db.select().from(cashbookSupplements).innerJoin(cashbookEntries,eq(cashbookEntries.id,cashbookSupplements.entryId)).where(and(activeRows.cashbookEntries,eq(cashbookEntries.cashbookId,bookId)));
   const extra=new Map(supplements.map(row=>[row.cashbook_supplements.entryId,row.cashbook_supplements]));
   const report=await ReportPdf.create(`${book.name} / ${period.label}`),amount=period.effective.reduce((s,e)=>s+e.data.amount,0);
+  let accessedFinanceBoardId:number|null=null;
+  const accessedSourceBoards=new Set<number>();
   report.cover(`${options.month?"Monatsreport":"Jahresreport"} ${period.label}`,book.name,[`${period.rows.length} Buchungsstände | ${formatCents(amount)} effektive Ausgaben`,"Inhaltsübersicht",...options.modules.map((section,i)=>`${String(i+1).padStart(2,"0")}  ${names[section]}`),"Zuordnung nach Buchungstag. Summen verwenden den aktuell gültigen letzten Stand jeder Korrekturkette."]);
   for(const section of options.modules){
     report.cover(names[section],`${book.name} / ${period.label}`,[section==="budget"?`Kumuliert seit 01.01.${year} bis zum Ende des Berichtszeitraums. Aktueller HHP-Ansatz; ausschließlich datierte, verbindliche Buchungen.`:section==="protocols"?"Jedes zugeordnete Ergebnisprotokoll erscheint einmal. Die Sitzung steht auf dem jeweiligen Buchungsbeleg.":section==="documents"?"Je Buchung zuerst der Buchungsbeleg, anschließend ihre Unterlagen. Ergebnisprotokolle stehen im gesonderten, optionalen Reportbereich.":"Originale und Korrekturen bleiben nachvollziehbar. Summen berücksichtigen nur aktuell gültige Buchungsstände."]);
@@ -48,6 +51,7 @@ export async function buildCashbookReport(user:User,bookId:number,options:Report
     }
     if(section==="budget"){
       const fb=options.financeBoardId?await getFinanceBoardById(options.financeBoardId):null;if(!fb||!await canAccessFinanceBoard(user,fb)||fb.id!==book.financeBoardId&&fb.cashbookId!==book.id&&!(book.accountId!=null&&!fb.legacySources&&fb.accountId===book.accountId&&fb.year===book.year))throw new Error("Bitte eine zugängliche, mit diesem Kassenbuch verbundene Finanzübersicht auswählen.");
+      accessedFinanceBoardId=fb.id;
       const plans=await db.select().from(financePlanItems).where(and(activeRows.financePlanItems,eq(financePlanItems.financeBoardId,fb.id),eq(financePlanItems.kind,"expense"))).orderBy(asc(financePlanItems.position),asc(financePlanItems.id));
       const totals=sumTitles(period.cumulative),view=buildRows(plans.filter(p=>p.parentId==null),id=>plans.filter(p=>p.parentId===id),totals);
       // Haushaltstitel mit eingerückten „davon …“-Positionen. davon-Positionen haben keine eigene Titelnummer und
@@ -67,7 +71,7 @@ export async function buildCashbookReport(user:User,bookId:number,options:Report
       for(const entry of period.rows){report.bookmark(entry.bookingNumber!,1);const files=[...entry.files,...(extra.get(entry.id)?.files??[])].filter(f=>!f.obsolete&&f.kind!=="protocol");const voucher=files.find(f=>f.kind==="voucher");if(!voucher)throw new Error(`Der Buchungsbeleg für ${entry.bookingNumber} konnte noch nicht erstellt werden. Bitte die Unterlagen am Vorgang prüfen.`);const priority=(file:CashbookFile)=>({voucher:0,decision:1,application:2,annex_a:3,annex_b:4,signed:5,prepared:5,form:5,receipt:6,protocol:7}[file.kind]);const sorted=files.sort((a,b)=>priority(a)-priority(b));await verifyCashbookFiles([sorted[0]]);await report.append(await readFile(absPath(sorted[0].path)),sorted[0].filename,2);
         // Antragsportal: Buchungsbeleg → Antragsdeckblatt → Bescheid → Antrag → Quittungen.
         // Live card state only with the report author's own (archive-aware) board read access.
-        const [source]=entry.data.cardId!=null?await db.select({card:cards,board:boards}).from(cards).innerJoin(boards,eq(boards.id,cards.boardId)).where(and(activeRows.cards,eq(cards.id,entry.data.cardId))):[];const sourceCard=source&&await canAccessBoard(user,source.board)?source.card:null;const sourceFields=sourceCard?await getVisibleFieldKeys(sourceCard.boardId):null;const cover=sourceCard?await portalCoverRows(sourceCard,sourceFields!):null;if(cover)await report.facts(`Antragsdeckblatt ${sourceFields!.has("number")?sourceCard!.number??"":""}`.trim(),entry.bookingNumber!,cover,2);
+        const [source]=entry.data.cardId!=null?await db.select({card:cards,board:boards}).from(cards).innerJoin(boards,eq(boards.id,cards.boardId)).where(and(activeRows.cards,eq(cards.id,entry.data.cardId))):[];const sourceCard=source&&await canAccessBoard(user,source.board)?source.card:null;const sourceFields=sourceCard?await getVisibleFieldKeys(sourceCard.boardId):null;const cover=sourceCard?await portalCoverRows(sourceCard,sourceFields!):null;if(cover){accessedSourceBoards.add(sourceCard!.boardId);await report.facts(`Antragsdeckblatt ${sourceFields!.has("number")?sourceCard!.number??"":""}`.trim(),entry.bookingNumber!,cover,2);}
         for(const file of sorted.slice(1)){await verifyCashbookFiles([file]);await report.append(await readFile(absPath(file.path)),file.filename,2);}}
     }
     if(section==="protocols"){
@@ -78,5 +82,18 @@ export async function buildCashbookReport(user:User,bookId:number,options:Report
       const missing=period.rows.filter(e=>!extra.get(e.id)?.meeting||!extra.get(e.id)?.files.some(f=>f.kind==="protocol"&&!f.obsolete));if(missing.length)await report.facts("Noch offene Sitzungsunterlagen",period.label,missing.map(e=>[e.bookingNumber!,extra.get(e.id)?.meeting?"Ergebnisprotokoll noch nicht vorhanden":"Keine Sitzung verknüpft"]));
     }
   }
-  return report.finish();
+  const output=await report.finish();
+  // Nach dem langsamen Rendern Konto, Sitzung und alle genutzten Freigaben live neu prüfen.
+  const live=await liveMeetingUser(user).catch(()=>{throw new Error("Kein Zugriff auf diesen Report.");});
+  const liveAccess=await requireCashbook(live,bookId);
+  if(liveAccess.permission==="office")throw new Error("Der Report benötigt mindestens lesenden Kassenbuchzugriff.");
+  if(accessedFinanceBoardId!=null){
+    const liveFb=await getFinanceBoardById(accessedFinanceBoardId);
+    if(!liveFb||!await canAccessFinanceBoard(live,liveFb))throw new Error("Kein Zugriff auf die verknüpfte Finanzübersicht.");
+  }
+  for(const boardId of accessedSourceBoards){
+    const liveBoard=await getBoardById(boardId);
+    if(!liveBoard||!await canAccessBoard(live,liveBoard))throw new Error("Kein Zugriff auf mindestens ein Quellantragsboard.");
+  }
+  return output;
 }

@@ -10,6 +10,8 @@ import { unlink } from "node:fs/promises";
 import { authorizeAttachmentTrash, attachmentTrashContext, prehashCardFiles } from "@/lib/attachment-trash";
 import { authorizeCardTrash, BOARD_TRASH_ENTRY_MISSING, trashEntryBoardId } from "@/lib/card-trash";
 import { canAccessBoard, getBoardById } from "@/lib/authz";
+import { getVisibleFieldKeys } from "@/lib/board-fields";
+import { isCardAttachmentVisible } from "@/lib/card-attachment-visibility";
 import { TrashError } from "@/lib/trash-error";
 import { cardFileFields, knownFileSha, logFileEvent, prehashStoredFiles, SYSTEM_ACTOR, userActor, type FileHashes } from "@/lib/file-audit";
 import { describeCardFile } from "@/lib/file-audit-display";
@@ -51,7 +53,10 @@ async function authorize(client:PoolClient,user:User,kind:TrashKind,row:Resource
  else if(kind==="inventory"){if(!await owns(client,user,kind,row))throw new TrashError("Kein Verwaltungszugriff.");}
  else if(kind==="cashbook"){if(user.role!=="admin")throw new TrashError("Kassenbücher dürfen nur durch Administrationskonten gelöscht werden.");}
  else if(kind==="meeting_area"){if(user.role!=="admin"&&row.owner_id!==user.id)throw new TrashError("Nur Eigentümer und Admins dürfen diesen Sitzungsbereich löschen.");}
- else if(kind==="resolution"){const level=await resolutionLevel(client,user,row.register_id!);if(level!=="write")throw new TrashError("Kein Schreibzugriff auf dieses Beschlussregister.");}
+ else if(kind==="resolution"){const level=await resolutionLevel(client,user,row.register_id!);
+  // Ohne Lesezugriff wie ein fehlender Eintrag (keine Bestätigung nicht öffentlicher Beschluss-IDs).
+  if(level===null)throw new TrashError("Der Eintrag ist nicht verfügbar oder liegt bereits im Papierkorb.");
+  if(level!=="write")throw new TrashError("Kein Schreibzugriff auf dieses Beschlussregister.");}
  else if(kind==="meeting")await requireMeeting(user,row.id,"manage");
  else if(kind==="topic")await requireTopic(user,row.id,true);
  else if(kind.endsWith("_template")){if(!["admin","template_manager"].includes(user.role))throw new TrashError("Keine Vorlagenverwaltung.");}
@@ -114,8 +119,8 @@ export async function moveToTrash(user:User,kind:TrashKind,id:number,confirmatio
    await routingBlocker(client,children);context.boards=children;
   }
   if(kind==="account"){
-   const used=(await client.query("select 1 from card_budget_positions where account_id=$1 union all select 1 from card_budget_plans where allocations @> jsonb_build_array(jsonb_build_object('accountId',$1::integer)) union all select 1 from card_budget_plan_corrections where before_allocations @> jsonb_build_array(jsonb_build_object('accountId',$1::integer)) or after_allocations @> jsonb_build_array(jsonb_build_object('accountId',$1::integer)) union all select 1 from finance_board_sources where account_id=$1 union all select 1 from finance_boards where account_id=$1 union all select 1 from cashbooks where account_id=$1 union all select 1 from board_accounts where account_id=$1 union all select 1 from fiscal_year_accounts where account_id=$1 limit 1",[id])).rowCount;
-   if(used)throw new TrashError("Dieses Konto wird in Haushaltspositionen, Einplanungen, Finanzübersichten, Kassenbüchern, Haushaltsjahren oder Antragsboards verwendet. Bitte dort zuerst ein anderes Konto zuordnen.");
+   const used=(await client.query("select 1 from card_budget_positions where account_id=$1 union all select 1 from card_budget_plans where allocations @> jsonb_build_array(jsonb_build_object('accountId',$1::integer)) union all select 1 from card_budget_plan_corrections where before_allocations @> jsonb_build_array(jsonb_build_object('accountId',$1::integer)) or after_allocations @> jsonb_build_array(jsonb_build_object('accountId',$1::integer)) union all select 1 from finance_board_sources where account_id=$1 union all select 1 from finance_boards where account_id=$1 union all select 1 from finance_board_accounts where account_id=$1 union all select 1 from finance_board_expense_accounts where account_id=$1 union all select 1 from cashbooks where account_id=$1 union all select 1 from board_accounts where account_id=$1 union all select 1 from fiscal_year_accounts where account_id=$1 union all select 1 from cards where account_id=$1 union all select 1 from boards where default_account_id=$1 limit 1",[id])).rowCount;
+   if(used)throw new TrashError("Dieses Konto wird in Haushaltspositionen, Einplanungen, Finanzübersichten, Kassenbüchern, Haushaltsjahren, Karten oder Boards verwendet. Bitte dort zuerst ein anderes Konto zuordnen.");
   }
   if(kind==="topic"){
    const children=(await client.query("select id,parent_id,confidential from meeting_topics where parent_id=$1 and deleted_at is null order by id for update",[id])).rows;
@@ -150,12 +155,13 @@ export async function restoreTrashEntry(user:User,id:number,confirmation:unknown
   const info=kindInfo(entry.kind),row=(await client.query<ResourceRow>(`select * from ${info.table} where id=$1 for update`,[entry.entity_id])).rows[0];if(!row)throw new TrashError("Die ursprünglichen Daten sind nicht mehr vorhanden.");
   if(entry.kind==="topic"&&(row.meeting_id??null)!==lockedMeetingId)throw new TrashError("Das Thema wurde zwischenzeitlich verschoben. Bitte neu laden.");
   const context=entry.context;
-  if(entry.kind==="topic"&&row.parent_id!=null){const parent=(await client.query("select deleted_at,is_finance_topic from meeting_topics where id=$1",[row.parent_id])).rows[0];if(!parent||parent.deleted_at||row.is_finance_item&&!parent.is_finance_topic)throw new TrashError("Bitte zuerst den zugehörigen übergeordneten TOP wiederherstellen bzw. wieder als Finanzanträge-TOP einrichten.");}
+  let restoreConfidentialParent=false;
+  if(entry.kind==="topic"&&row.parent_id!=null){const parent=(await client.query("select deleted_at,is_finance_topic,confidential from meeting_topics where id=$1",[row.parent_id])).rows[0];if(!parent||parent.deleted_at||row.is_finance_item&&!parent.is_finance_topic)throw new TrashError("Bitte zuerst den zugehörigen übergeordneten TOP wiederherstellen bzw. wieder als Finanzanträge-TOP einrichten.");restoreConfidentialParent=!!parent.confidential;}
   if(entry.kind==="finance"&&!row.legacy_sources&&(await client.query("select 1 from finance_boards where id<>$1 and deleted_at is null and not legacy_sources and account_id=$2 and year=$3",[row.id,row.account_id,row.year])).rowCount)throw new TrashError("Für dieses Konto und Jahr gibt es inzwischen eine andere Finanzübersicht. Bitte diese zuerst entfernen.");
   if(entry.kind==="cashbook"&&row.account_id!=null&&(await client.query("select 1 from cashbooks where id<>$1 and deleted_at is null and account_id=$2 and year=$3",[row.id,row.account_id,row.year])).rowCount)throw new TrashError("Für dieses Konto und Jahr gibt es inzwischen ein anderes Kassenbuch. Bitte dieses zuerst entfernen.");
   if(entry.kind==="board"&&row.inventory_board_id!=null){if(!(await client.query("select 1 from inventory_boards where id=$1 and deleted_at is null",[row.inventory_board_id])).rowCount)throw new TrashError("Bitte zuerst das zugehörige Inventar wiederherstellen.");}
   if(entry.kind==="meeting"||entry.kind==="topic"&&row.meeting_id!=null){const areaId=entry.kind==="meeting"?row.area_id:(await client.query("select area_id from meetings where id=$1",[row.meeting_id])).rows[0]?.area_id;if(areaId==null||!(await client.query("select 1 from meeting_areas where id=$1 and deleted_at is null",[areaId])).rowCount)throw new TrashError("Bitte zuerst den zugehörigen Sitzungsbereich wiederherstellen.");}
-  if(entry.kind==="topic"&&row.meeting_id!=null){if(!(await client.query("select 1 from meetings where id=$1 and deleted_at is null",[row.meeting_id])).rowCount)throw new TrashError("Bitte zuerst die zugehörige Sitzung wiederherstellen.");}
+  if(entry.kind==="topic"&&row.meeting_id!=null){const meeting=(await client.query<{state:string}>("select state from meetings where id=$1 and deleted_at is null",[row.meeting_id])).rows[0];if(!meeting)throw new TrashError("Bitte zuerst die zugehörige Sitzung wiederherstellen.");if(meeting.state==="closed")throw new TrashError("Die zugehörige Sitzung ist abgeschlossen. Bitte zuerst die Sitzung wieder öffnen.");}
   if(entry.kind==="resolution"&&!(await client.query("select 1 from resolution_registers where id=$1 and deleted_at is null",[row.register_id])).rowCount)throw new TrashError("Bitte zuerst das zugehörige Beschlussregister wiederherstellen.");
   if(context.tracking){
    const tracking=context.tracking,inv=(await client.query<ResourceRow>("select * from inventory_boards where id=$1 and deleted_at is null for update",[tracking.inventoryId])).rows[0];
@@ -164,6 +170,7 @@ export async function restoreTrashEntry(user:User,id:number,confirmation:unknown
   }
   await client.query("select set_config('orlina.trash_restore',$1,true)",[String(entry.id)]);
   await client.query(`update ${info.table} set deleted_at=null where id=$1`,[entry.entity_id]);
+  if(restoreConfidentialParent&&!row.confidential)await client.query("update meeting_topics set confidential=true where id=$1",[entry.entity_id]);
   // Routing kommt deaktiviert zurück: Ziel, Pflichtfelder und Pflichtspalten können sich im
   // Papierkorb geändert haben; das Aktivieren prüft sie erneut.
   if(entry.kind==="location"||entry.kind==="feedback")await client.query(`update ${info.table} set enabled=false where id=$1`,[entry.entity_id]);
@@ -243,8 +250,19 @@ export async function purgeTrashEntry(user:User|null,id:number,confirmation:unkn
  // gelesen werden; fehlende und fremde Einträge erhalten dieselbe Meldung.
  const boardEntry=(row:Pick<TrashRow,"kind"|"context">|undefined)=>!!row&&(row.kind==="attachment"||row.kind==="card")&&(expectedKind===undefined||row.kind===expectedKind)&&trashEntryBoardId(row.context)===boardId;
  if(boardId!==undefined){
-  if(user){const board=await getBoardById(boardId);if(!board||!await canAccessBoard(user,board,"write"))throw new TrashError("Kein Schreibzugriff auf dieses Board.");}
+  const board=user?await getBoardById(boardId):undefined;
+  if(user&&(!board||!await canAccessBoard(user,board,"write")))throw new TrashError("Kein Schreibzugriff auf dieses Board.");
   if(!boardEntry(candidate))throw new TrashError(BOARD_TRASH_ENTRY_MISSING);
+  // Dateien ausgeblendeter Felder oder inzwischen übertragener Karten weder lesen (Prüfsumme) noch als vorhanden verraten.
+  const file=(candidate?.context as {cardId?:unknown;attachment?:{kind?:unknown;uploadPurpose?:unknown}}|undefined)?.attachment;
+  const candidateCardId=(candidate?.context as {cardId?:unknown}|undefined)?.cardId;
+  if(user&&board&&candidate?.kind==="attachment"){
+   if(typeof file?.kind!=="string"||!isCardAttachmentVisible({kind:file.kind,uploadPurpose:typeof file.uploadPurpose==="string"?file.uploadPurpose:null},await getVisibleFieldKeys(board.id)))throw new TrashError(BOARD_TRASH_ENTRY_MISSING);
+   if(typeof candidateCardId==="number"&&Number.isSafeInteger(candidateCardId)){
+    const cardRow=(await pool.query<{board_id:number}>("select board_id from cards where id=$1",[candidateCardId])).rows[0];
+    if(cardRow&&Number(cardRow.board_id)!==board.id)throw new TrashError(BOARD_TRASH_ENTRY_MISSING);
+   }
+  }
  }
  const candidateFile=(candidate?.context as {attachment?:{id?:unknown;path?:unknown}}|undefined)?.attachment;
  const hashes:FileHashes=candidate?.kind==="attachment"&&typeof candidateFile?.path==="string"&&Number.isSafeInteger(candidateFile.id)?await prehashStoredFiles([{fileTable:"attachments",fileId:candidateFile.id as number,path:candidateFile.path}]):candidate?.kind==="card"?await prehashCardFiles([candidate.entity_id]):new Map();

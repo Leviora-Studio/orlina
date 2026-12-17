@@ -25,6 +25,10 @@ import { withArchiveDeliverySlot } from "@/lib/archive-delivery-slots";
 import { loadBudgetPositions } from "@/lib/card-budget-db";
 import { budgetTitles } from "@/lib/card-budget";
 import { isBoardTriggerAvailable } from "@/lib/board-trigger-policy";
+import { getVisibleFieldKeys } from "@/lib/board-fields";
+import { isCardAttachmentVisible } from "@/lib/card-attachment-visibility";
+import { maskHiddenCardFields } from "@/lib/card-field-projection";
+import { verifyStoredApplicationPdf } from "@/lib/application-portal/verify";
 import {
   DEFAULT_ARCHIVE_FOLDER_FIELDS,
   DEFAULT_ARCHIVE_FOLDER_SEPARATOR,
@@ -186,12 +190,17 @@ async function archiveLocked(cardId: number, connection: ArchiveDb): Promise<voi
     return;
   }
 
-  const files = await connection
+  // Ausgeblendete Dateibereiche (z. B. Studierendenausweis) und Felder verlassen das Board nicht.
+  const visible = await getVisibleFieldKeys(board.id, connection);
+  const files = (await connection
     .select()
     .from(attachments)
-    .where(trashAnd(activeRows.attachments, eq(attachments.cardId, cardId)));
+    .where(trashAnd(activeRows.attachments, eq(attachments.cardId, cardId))))
+    .filter((f) => isCardAttachmentVisible(f, visible));
 
-  const folders = await connection.select().from(attachmentFolders).where(trashAnd(activeRows.attachmentFolders, eq(attachmentFolders.cardId, cardId)));
+  const usedFolderIds = new Set(files.flatMap((f) => (f.folderId != null ? [f.folderId] : [])));
+  const folders = (await connection.select().from(attachmentFolders).where(trashAnd(activeRows.attachmentFolders, eq(attachmentFolders.cardId, cardId))))
+    .filter((folder) => usedFolderIds.has(folder.id));
 
   const now = new Date();
   const [attempt] = await connection.update(nextcloudArchiveJobs).set({
@@ -200,10 +209,16 @@ async function archiveLocked(cardId: number, connection: ArchiveDb): Promise<voi
   if (!attempt) return;
   try {
     const password = decryptSecret(archive.ncPasswordEnc);
-    // Ordnername aus der Board-Konfiguration (Felder + Trennzeichen);
-    // sanitizeSegment in uploadAntragArchive säubert ihn final.
+    // Ordnername aus der Board-Konfiguration (Felder + Trennzeichen); ausgeblendete Felder
+    // bleiben maskiert, sanitizeSegment in uploadAntragArchive säubert ihn final.
+    const maskedCard = maskHiddenCardFields(
+      card.budgetMode === "positions" && visible.has("budget_title")
+        ? { ...card, budgetTitle: budgetTitles(await loadBudgetPositions(card.id, connection)) }
+        : card,
+      visible,
+    );
     const subfolder = buildArchiveFolderName(
-      card.budgetMode === "positions" ? { ...card, budgetTitle: budgetTitles(await loadBudgetPositions(card.id, connection)) } : card,
+      maskedCard,
       archive.folderFields,
       archive.folderSeparator,
     );
@@ -213,6 +228,7 @@ async function archiveLocked(cardId: number, connection: ArchiveDb): Promise<voi
       subfolder,
       folders,
       files: files.map((f) => ({ id: f.id, relPath: f.path, filename: f.filename, folderId: f.folderId })),
+      verifyFile: verifyStoredApplicationPdf,
     });
     // Commit success, visible history and acknowledgement together. A crash
     // after remote PUT but before this commit leaves the job retryable.

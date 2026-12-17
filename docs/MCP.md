@@ -61,7 +61,9 @@ all selected boards have been deleted. It never means unrestricted access.
   after 15 minutes.
 - Refresh tokens rotate at every use, expire after 30 days, and cannot be reused.
   Replay revokes the connection. Concurrent reuse can therefore require reconnecting;
-  clients must serialize refresh. Only credential hashes are stored.
+  clients must serialize refresh. Refresh rotation is additionally rate-limited per
+  connection (20 per hour) and bounded in stored token history; previous access tokens
+  of the connection are removed on rotation. Only credential hashes are stored.
 - Revocation: `/oauth/revoke`; revokes the entire connection associated with a
   matching client/token. Account UI revocation has the same effect.
 - Expired credentials are cleaned at startup and hourly. Consumed refresh records

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Leviora Studio
 
-import { exchangeMcpToken } from "@/lib/mcp-oauth";
+import { exchangeMcpToken, McpTokenRateLimitError } from "@/lib/mcp-oauth";
 import { oauthError, oauthForm, oauthJson, oauthRate } from "@/lib/mcp-http";
 export const runtime = "nodejs";
 export async function POST(req: Request) {
@@ -13,8 +13,15 @@ export async function POST(req: Request) {
       "invalid_request",
       "Public Client mit PKCE erforderlich.",
     );
-  const result = await exchangeMcpToken(p);
-  return result
-    ? oauthJson(result)
-    : oauthError("invalid_grant", "Ungültige oder abgelaufene Freigabe.");
+  try {
+    const result = await exchangeMcpToken(p);
+    return result
+      ? oauthJson(result)
+      : oauthError("invalid_grant", "Ungültige oder abgelaufene Freigabe.");
+  } catch (error) {
+    if (error instanceof McpTokenRateLimitError) {
+      return oauthError("temporarily_unavailable", "Zu viele Anfragen.", 429);
+    }
+    throw error;
+  }
 }

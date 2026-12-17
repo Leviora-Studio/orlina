@@ -18,18 +18,51 @@ export function organizationName(raw: unknown): string | null {
 /** The WebDAV client turns these literal placeholders into real `/` or `\\` separators (see lib/nextcloud-config.ts). */
 const WEBDAV_SENTINELS = /__PATH_SEPARATOR_(?:POSIX|WINDOWS)__/gi;
 
-export function sanitizeSegment(s: string): string {
+function cleanSegmentText(s: string): string {
   let cleaned = s.replace(/[\\/:*?"<>|\x00-\x1f\x7f]+/g, "_")
     .replace(/\.{2,}/g, "_").replace(/^\.+/, "")
     .replace(/\s+/g, " ").trim();
   // Last, and until stable: the replacements above or a removed placeholder can join a new one.
   for (let next = cleaned.replace(WEBDAV_SENTINELS, "_"); next !== cleaned; next = cleaned.replace(WEBDAV_SENTINELS, "_")) cleaned = next;
+  return cleaned;
+}
+
+function truncateSegment(value: string, maxChars: number, maxBytes: number): string {
   let result = "";
-  for (const char of cleaned) {
-    if (result.length + char.length > 120 || Buffer.byteLength(result + char, "utf8") > 255) break;
+  for (const char of value) {
+    if (result.length + char.length > maxChars || Buffer.byteLength(result + char, "utf8") > maxBytes) break;
     result += char;
   }
-  return result || "ordner";
+  return result;
+}
+
+export function sanitizeSegment(s: string): string {
+  return truncateSegment(cleanSegmentText(s), 120, 255) || "ordner";
+}
+
+/**
+ * Wie `sanitizeSegment`, bewahrt aber eine kurze Dateiendung beim Kürzen: ein Name wie
+ * `<115 Zeichen>.html.pdf` verliert beim Kürzen auf 120 Zeichen sonst `.pdf` und würde im ZIP
+ * oder in Nextcloud als `.html` landen.
+ */
+export function sanitizeArchiveFilename(s: string): string {
+  const cleaned = cleanSegmentText(s);
+  if (!cleaned) return "ordner";
+  const dot = cleaned.lastIndexOf(".");
+  if (dot <= 0) return truncateSegment(cleaned, 120, 255) || "ordner";
+  const ext = cleaned.slice(dot);
+  if (ext.length > 16 || Buffer.byteLength(ext, "utf8") > 32) {
+    return truncateSegment(cleaned, 120, 255) || "ordner";
+  }
+  const baseChars = Math.max(1, 120 - ext.length);
+  const baseBytes = Math.max(1, 255 - Buffer.byteLength(ext, "utf8"));
+  let base = truncateSegment(cleaned.slice(0, dot), baseChars, baseBytes).replace(/\.+$/, "").trim();
+  let joined = `${base || "d"}${ext}`;
+  if (WEBDAV_SENTINELS.test(joined)) {
+    base = cleanSegmentText(base).replace(/\.+$/, "").trim();
+    joined = `${truncateSegment(base || "d", baseChars, baseBytes).replace(/\.+$/, "").trim() || "d"}${ext}`;
+  }
+  return joined;
 }
 
 function shortenUtf8(value: string, budget: number): string {
@@ -57,8 +90,8 @@ export function archiveConflictName(filename: string, sequence: number): string 
 export function attachmentArchiveLayout<T extends { id: number; filename: string; folderId: number | null }>(
   folders: AttachmentFolder[], files: T[],
 ): { directories: string[]; files: { attachment: T; name: string }[] } {
-  function reserve(raw: string, id: number, used: Set<string>): string {
-    const name = sanitizeSegment(raw);
+  function reserve(raw: string, id: number, used: Set<string>, isFile: boolean): string {
+    const name = isFile ? sanitizeArchiveFilename(raw) : sanitizeSegment(raw);
     let candidate = shortenUtf8(name, 255);
     let count = 0;
     const dot = name.lastIndexOf(".");
@@ -77,14 +110,14 @@ export function attachmentArchiveLayout<T extends { id: number; filename: string
   const rootUsed = new Set<string>();
   const names = new Map<number, string>();
   for (const folder of [...folders].sort((a, b) => a.id - b.id)) {
-    names.set(folder.id, reserve(folder.name, folder.id, rootUsed));
+    names.set(folder.id, reserve(folder.name, folder.id, rootUsed, false));
   }
   const folderUsed = new Map<number, Set<string>>();
   const entries = [...files].sort((a, b) => a.id - b.id).map((attachment) => {
     const folder = attachment.folderId == null ? null : names.get(attachment.folderId);
     if (attachment.folderId != null && !folder) throw new Error("Unknown attachment folder");
     const occupied = folder ? (folderUsed.get(attachment.folderId!) ?? new Set<string>()) : rootUsed;
-    const filename = reserve(attachment.filename, attachment.id, occupied);
+    const filename = reserve(attachment.filename, attachment.id, occupied, true);
     if (folder) folderUsed.set(attachment.folderId!, occupied);
     return { attachment, name: folder ? `${folder}/${filename}` : filename };
   });

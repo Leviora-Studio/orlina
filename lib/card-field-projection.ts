@@ -54,17 +54,36 @@ function projectLifecycleDetail(detail: string | null): string | null {
 
 /**
  * Externe API: Antragspositionen (Bezeichnungen) und davon-Positionen des Haushaltsplans gehören
- * nicht zum Vertrag; Beträge, Konten und Haushaltstitel bleiben (wie unter /budget-plan).
+ * nicht zum Vertrag; Beträge, Konten und Haushaltstitel bleiben (wie unter /budget-plan). Nur die
+ * bekannte Struktur (Kopfzeile, Begründung, Vorher/Nachher-Listen) wird ausgegeben; andere
+ * Zusammenfassungen (z. B. die Übernahme auf eine neue Portal-Fassung) werden verallgemeinert.
  */
 export function apiBudgetPlanDetail(detail: string | null): string | null {
   if (detail == null) return null;
-  return detail
-    .split("\n")
-    .map((line) => /^\d+\. /.test(line)
-      ? line.replace(/( · HT )(.*)$/, (_match, prefix: string, rest: string) =>
-          prefix + rest.replace(/ · Position (?:\d+: .*|einer früheren Fassung)$/, "").replace(/ \(.*\)$/, ""))
-      : line)
-    .join("\n");
+  const lines = detail.split("\n");
+  const out = [lines[0] === "Korrektureintrag" ? "Korrektureintrag" : "Haushaltstitel-Einplanung aktualisiert"];
+  let section: "reason" | "list" | null = null;
+  for (const line of lines.slice(1)) {
+    if (section === null && line.startsWith("Begründung: ")) { section = "reason"; out.push(line); continue; }
+    if (line === "Vorher:" || line === "Nachher:") { section = "list"; out.push(line); continue; }
+    if (section === "reason") { out.push(line); continue; }
+    if (/^\d+\. /.test(line)) out.push(line.replace(/( · HT )(.*)$/, (_match, prefix: string, rest: string) =>
+      prefix + rest.replace(/ · Position (?:\d+: .*|einer früheren Fassung)$/, "").replace(/ \(.*\)$/, "")));
+    else if (section === "list" && line === "Keine Einplanung") out.push(line);
+  }
+  return out.join("\n");
+}
+
+/**
+ * Ereignisarten, die die externe API nicht ausgibt: Antragsportal (Bescheid, genehmigte Beträge,
+ * Fassungen, Rückzug, Quittungszuordnung) und sessiongebundene Sitzungsverknüpfungen gehören nicht
+ * zum Vertrag; Zuständigen-/Deadline-Ereignisse entfallen bei ausgeblendetem Feld vollständig.
+ */
+export function apiHiddenActivityTypes(visible: ReadonlySet<string>): string[] {
+  const hidden = ["decision", "approved_amounts", "amendment", "withdrawn", "receipt_items", "meeting"];
+  if (!visible.has("assignee")) hidden.push("assignee");
+  if (!visible.has("deadline")) hidden.push("deadline");
+  return hidden;
 }
 
 /** Historical free-form details can retain disabled values and private paths. */

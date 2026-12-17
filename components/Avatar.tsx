@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Leviora Studio
 
+"use client";
+
+import { useState } from "react";
 import { clsx } from "clsx";
 
 function initials(username: string): string {
@@ -47,11 +50,16 @@ export function Avatar({
   size?: number;
   className?: string;
 }) {
-  if (src) {
+  // Nicht abrufbare Profilbilder (z. B. ohne gemeinsame Gruppe/Ressource) zeigen die Initialen.
+  const [failed, setFailed] = useState<string | null>(null);
+  if (src && failed !== src) {
     return (
       // eslint-disable-next-line @next/next/no-img-element
       <img
         src={src}
+        onError={() => setFailed(src)}
+        // Vor der Hydration fehlgeschlagene Bilder lösen kein onError mehr aus.
+        ref={(img) => { if (img?.complete && img.naturalWidth === 0) setFailed(src); }}
         alt={username}
         width={size}
         height={size}

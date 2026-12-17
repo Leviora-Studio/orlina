@@ -7,7 +7,7 @@ import { env } from "@/lib/env";
 import { eq } from "drizzle-orm";
 import { db } from "@/lib/db";
 import { meetingDocuments, type User } from "@/lib/db/schema";
-import { requireMeeting, visibleTopics } from "./access";
+import { liveMeetingUser, requireMeeting, visibleTopics } from "./access";
 import { agendaTopics, agendaSections, agendaSectionLabels } from "./agenda";
 import { topicKinds,topicStates } from "./validation";
 import { formatDateTime } from "@/lib/dates";
@@ -20,7 +20,7 @@ export async function buildMeetingAgendaListPdf(user:User,id:number):Promise<Uin
   const meeting=await requireMeeting(user,id,"manage");
   const topics=agendaTopics(await visibleTopics(user,id),meeting);
   const output=await renderAgendaListPdf(topics);
-  await requireMeeting(user,id,"manage");
+  await requireMeeting(await liveMeetingUser(user),id,"manage");
   return output;
 }
 /** Owner/admin export includes confidential TOPs; financial fields still use live board permissions. */
@@ -115,7 +115,7 @@ async function chromiumMeetingAgendaPdf(user: User, id: number): Promise<Uint8Ar
     footerTemplate: footerTemplate({ title: meeting.title, createdAt: formatDateTimeDe() }),
     metadata: { title: `Protokollvorlage ${meeting.title}` },
   });
-  await requireMeeting(user,id,"manage");
+  await requireMeeting(await liveMeetingUser(user),id,"manage");
   return output;
 }
 
@@ -194,6 +194,6 @@ async function legacyBuildMeetingAgendaPdf(user: User, id: number): Promise<Uint
     p.drawText(createdAt,{x:(W-regular.widthOfTextAtSize(createdAt,8))/2,y:30,size:8,font:regular,color:muted});
     const label=`Seite ${i+1} von ${pages.length}`;p.drawText(label,{x:W-M-regular.widthOfTextAtSize(label,8),y:30,size:8,font:regular,color:muted});
   });
-  await requireMeeting(user,id,"manage");
+  await requireMeeting(await liveMeetingUser(user),id,"manage");
   return pdf.save();
 }

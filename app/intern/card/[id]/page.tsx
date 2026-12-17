@@ -2,7 +2,8 @@
 // Copyright (C) 2026 Leviora Studio
 
 import { ClosedNotice } from "@/components/ui/ClosedNotice";
-import { isFiscalYearArchived } from "@/lib/archive-access";
+import { isAccountYearArchived, isArchiveReader, isFiscalYearArchived } from "@/lib/archive-access";
+import { cashbookPermission } from "@/lib/cashbook/access";
 import { MeetingLinkSelect } from "@/components/meetings/MeetingLinkSelect";
 import { meetingOptions, cardMeetingInfo } from "@/lib/meetings/card-links";
 import { activeRows } from "@/lib/trash-visibility";
@@ -16,6 +17,7 @@ import { db } from "@/lib/db";
 import {
   cards,
   cardBudgetPlans,
+  cashbooks,
   attachments,
   attachmentFolders,
   boardCardFields,
@@ -59,7 +61,7 @@ import { Download, CalendarPlus, MessageSquareText, BookOpenText, FilePlus2, Loc
 import type { AttachmentKind } from "@/lib/constants";
 import { getFeedbackByCardId } from "@/lib/public-feedback-submission";
 import { deleteCardAction, deleteCommentAction } from "./actions";
-import { isCardAttachmentVisible } from "@/lib/card-attachment-visibility";
+import { hasVisibleAttachmentField, isCardAttachmentVisible } from "@/lib/card-attachment-visibility";
 import { instructionTemplateVersion } from "@/lib/instruction-form";
 import { loadReview } from "@/lib/application-portal/review";
 import { ApplicationReviewPanel, ApplicationVersions } from "@/components/portal/ApplicationReviewPanel";
@@ -138,8 +140,11 @@ export default async function AntragDetailPage({
   const visibleAtts = atts.filter((attachment) =>
     isCardAttachmentVisible(attachment, visibleSet),
   );
-  const folders = await db.select({ id: attachmentFolders.id, name: attachmentFolders.name })
-    .from(attachmentFolders).where(trashAnd(activeRows.attachmentFolders, eq(attachmentFolders.cardId, card.id))).orderBy(asc(attachmentFolders.name));
+  const showAttachmentFolders = hasVisibleAttachmentField(visibleSet);
+  const folders = showAttachmentFolders
+    ? await db.select({ id: attachmentFolders.id, name: attachmentFolders.name })
+        .from(attachmentFolders).where(trashAnd(activeRows.attachmentFolders, eq(attachmentFolders.cardId, card.id))).orderBy(asc(attachmentFolders.name))
+    : [];
   const slot = (k: AttachmentKind) => {
     const a = visibleAtts.find((x) => x.kind === k);
     return a ? { id: a.id, filename: a.filename, mime: a.mime, folderId: a.folderId } : null;
@@ -205,7 +210,32 @@ export default async function AntragDetailPage({
   // im Namen der antragstellenden Person handeln.
   const feedback = await getFeedbackByCardId(card.id);
   const manage = (await canManageBoard(user, board));
-  const bookings = await postedCardBookings(card.id);
+  const rawBookings = await postedCardBookings(card.id);
+  const bookingBookIds = [...new Set(rawBookings.map((entry) => entry.cashbookId))];
+  const bookingBooks = bookingBookIds.length
+    ? new Map((await db.select().from(cashbooks).where(trashAnd(activeRows.cashbooks, inArray(cashbooks.id, bookingBookIds)))).map((book) => [book.id, book]))
+    : new Map<number, typeof cashbooks.$inferSelect>();
+  const archiveReader = bookingBooks.size ? await isArchiveReader(user) : false;
+  const bookAccessCache = new Map<number, { archived: boolean; readable: boolean }>();
+  const bookings: (typeof rawBookings[number] & { showBudgetTitle: boolean; showHolder: boolean; showPurpose: boolean })[] = [];
+  for (const entry of rawBookings) {
+    const book = bookingBooks.get(entry.cashbookId);
+    if (!book) continue;
+    let info = bookAccessCache.get(book.id);
+    if (!info) {
+      const bookArchived = await isAccountYearArchived(book.accountId, book.year);
+      const readable = (await cashbookPermission(user, book)) != null;
+      info = { archived: bookArchived, readable };
+      bookAccessCache.set(book.id, info);
+    }
+    if (info.archived && !archiveReader) continue;
+    bookings.push({
+      ...entry,
+      showBudgetTitle: info.readable || board.isApplicationBoard || visibleSet.has("budget_title"),
+      showHolder: info.readable || visibleSet.has("annex_b"),
+      showPurpose: info.readable || (visibleSet.has("annex_b") && visibleSet.has("number")),
+    });
+  }
   const [budgetPlan] = board.isApplicationBoard ? await db.select().from(cardBudgetPlans).where(trashAnd(activeRows.cardBudgetPlans, eq(cardBudgetPlans.cardId, card.id))) : [];
   const planAccounts = allowedAccountIds.length ? accounts.filter((a) => allowedAccountIds.includes(a.id) || budgetPlan?.allocations.some((row) => row.accountId === a.id)) : accounts;
 
@@ -242,11 +272,18 @@ export default async function AntragDetailPage({
   // Client-Props nur mit den am Board sichtbaren Bereichen: Anlage B (Zahlungsempfänger, IBAN) nur bei
   // sichtbarem Feld, Ausweisdaten nie, Antrags-PDFs und Bescheid nur mit dem Bereich „Finanzantrag“.
   const financeRequestVisible = isCardAttachmentVisible({ kind: "finance_request" }, visibleSet);
+  // Anlage A (Produkt, Links, Vergleichsangebote) nur bei sichtbarem Feld, ebenso Antragsteller,
+  // Kontaktadresse und Veranstaltungsdatum (ältere Antragsboards können diese Felder ausblenden).
+  const annexAVisible = visibleSet.has("annex_a");
   const review = fullReview && (() => {
     const { studentCard: _studentCard, ...payload } = fullReview.payload;
     return {
       ...fullReview,
-      payload: { ...payload, payee: visibleSet.has("annex_b") ? payload.payee : null },
+      items: annexAVisible ? fullReview.items : fullReview.items.map((item) => item.annex === "A" ? { ...item, productName: null, productUrl: null, offers: [], offerReason: null } : item),
+      payload: { ...payload,
+        applicant: { name: visibleSet.has("applicant") ? payload.applicant.name : "", email: visibleSet.has("submitter_email") ? payload.applicant.email : "" },
+        event: { ...payload.event, date: visibleSet.has("event_date") ? payload.event.date : "" },
+        payee: visibleSet.has("annex_b") ? payload.payee : null },
       decision: financeRequestVisible ? fullReview.decision : null,
       versions: fullReview.versions.map((entry) => ({ ...entry, pdf: financeRequestVisible ? entry.pdf : null })),
     };
@@ -258,7 +295,7 @@ export default async function AntragDetailPage({
   const boardArchived = await isFiscalYearArchived(board.fiscalYearId);
   const hasReceipts = board.attachmentFields == null || board.attachmentFields.includes("receipts");
   // Portal-Anträge planen Haushaltstitel je Position; Kataloge nur bei Schreibzugriff.
-  const budgetCatalogs = board.isApplicationBoard && canMove ? await getAccountBudgetCatalogs(planYear) : {};
+  const budgetCatalogs = board.isApplicationBoard && canMove ? await getAccountBudgetCatalogs(planYear, planAccounts.map((a) => a.id)) : {};
   const receiptLinks = review ? await receiptItemMap(card.id) : new Map<number, number[]>();
   const receiptItemOptions = review ? review.items.map((item, index) => ({ id: item.id, number: index + 1, annex: item.annex, label: item.label, productName: item.productName })) : [];
   const itemTitleLabels = review ? Object.fromEntries([...(await itemPlanTitles(card.id))].map(([itemId, title]) => [itemId, title.label])) : {};
@@ -394,7 +431,7 @@ export default async function AntragDetailPage({
       <div className="min-w-0 space-y-4 lg:col-start-1 lg:row-span-2 lg:row-start-1">
       {review && <ApplicationReviewPanel
         cardId={card.id} canEdit={canMove} hasCert={hasCert} locked={!!card.lockedAt}
-        payload={review.payload} items={review.items.map((item) => ({ id: item.id, annex: item.annex, label: item.label, productName: item.productName, productUrl: item.productUrl, offers: item.offers, offerReason: item.offerReason, requestedCents: item.requestedCents, approvedCents: item.approvedCents }))}
+        payload={review.payload} annexAVisible={annexAVisible} items={review.items.map((item) => ({ id: item.id, annex: item.annex, label: item.label, productName: item.productName, productUrl: item.productUrl, offers: item.offers, offerReason: item.offerReason, requestedCents: item.requestedCents, approvedCents: item.approvedCents }))}
         totals={review.totals} version={{ number: review.version.number, submittedAt: review.version.submittedAt.toISOString(), pdfState: review.version.pdfState }}
         decision={review.decision} decisionHidden={!financeRequestVisible} currentDecision={card.applicationDecision}
         withdrawn={card.withdrawnAt ? { at: card.withdrawnAt.toISOString(), reason: card.withdrawalReason, source: card.withdrawalSource, inColumn: card.statusId === board.withdrawnStatusId, statusId: board.withdrawnStatusId } : null}
@@ -415,7 +452,7 @@ export default async function AntragDetailPage({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-lg font-semibold text-primary">Anhänge</h2>
         </div>
-        <AttachmentFolders canEdit={canEdit} cardId={card.id} folders={folders} />
+        {showAttachmentFolders && <AttachmentFolders canEdit={canEdit} cardId={card.id} folders={folders} />}
         {visible.includes("finance_request") && (
           <AttachmentSlot
             canEdit={canEdit && !review && !(slot("finance_request") && portalPdfIds.has(slot("finance_request")!.id))}
@@ -567,7 +604,14 @@ export default async function AntragDetailPage({
                     <strong className="min-w-0 truncate font-semibold text-primary">{entry.bookingNumber || "Ohne Buchungsnummer"}</strong>
                     <span className="shrink-0 font-semibold tabular-nums text-primary">{formatCents(entry.data.amount)}</span>
                   </span>
-                  <span className="mt-0.5 block truncate text-small text-secondary">HT {entry.data.budgetTitle} · {entry.data.holder}{entry.data.purpose ? ` · ${entry.data.purpose}` : ""}</span>
+                  {(() => {
+                    const details = [
+                      entry.showBudgetTitle && entry.data.budgetTitle ? `HT ${entry.data.budgetTitle}` : null,
+                      entry.showHolder && entry.data.holder ? entry.data.holder : null,
+                      entry.showPurpose && entry.data.purpose ? entry.data.purpose : null,
+                    ].filter(Boolean);
+                    return details.length > 0 ? <span className="mt-0.5 block truncate text-small text-secondary">{details.join(" · ")}</span> : null;
+                  })()}
                   <span className="mt-0.5 block text-xs text-muted">Anweisung {entry.authorizedAt ? fmt(entry.authorizedAt) : "—"} · Buchungstag {entry.bookingDate ? entry.bookingDate.split("-").reverse().join(".") : "offen"}{entry.correctsId ? ` · Korrektur zu #${entry.correctsId}` : ""}</span>
                 </Link>
               </li>

@@ -13,12 +13,12 @@ import {
   applicationItems, applicationReplacements, applicationVersions, attachments, cardActivity, cards, decisionHashes, sealCertificates,
   type Board, type Card, type User,
 } from "@/lib/db/schema";
-import { canAccessBoard, canEditBoard, getBoardById } from "@/lib/authz";
+import { canAccessBoard, canEditBoard, getBoardById, lockLiveBoardWriter } from "@/lib/authz";
 import { absPath, deleteStoredFile, saveAntragBuffer } from "@/lib/attachments";
 import { activeRows } from "@/lib/trash-visibility";
 import { getVisibleFieldKeys } from "@/lib/board-fields";
 import { visibleCardNumber } from "@/lib/card-field-projection";
-import { documentHasSignatures } from "@/lib/pdf-incremental";
+import { hasCompletedSignature } from "@/lib/pdf-incremental";
 import { getReceiptBranding } from "@/lib/receipt-branding";
 import { renderDecisionPdf } from "@/lib/application-portal/pdf";
 import { cardFileFields, knownFileSha, logFileEvent, prehashStoredFiles, userActor } from "@/lib/file-audit";
@@ -47,9 +47,9 @@ async function decisionAttachment(cardId: number, reader: Reader = db) {
   return row ?? null;
 }
 
-/** Enthält das PDF bereits eine Signatur? Fehlerhafte PDFs gelten als nicht signiert. */
+/** Enthält das PDF eine vollzogene, verknüpfte Signatur? Fehlerhafte PDFs gelten als nicht signiert. */
 export async function pdfBytesSigned(bytes: Uint8Array): Promise<boolean> {
-  try { return documentHasSignatures(await PDFDocument.load(bytes, { ignoreEncryption: true, updateMetadata: false })); }
+  try { return hasCompletedSignature(await PDFDocument.load(bytes, { ignoreEncryption: true, updateMetadata: false }), bytes.length); }
   catch { return false; }
 }
 
@@ -58,13 +58,27 @@ async function pdfSigned(path: string): Promise<boolean> {
   catch { return false; }
 }
 
-/** Ist der Bescheid veraltet (andere Entscheidung, Fassung, Beträge, Haushaltstitel oder Hinweis)? */
-export async function decisionStale(card: Pick<Card, "id" | "applicationDecision" | "decisionDataHash" | "applicantNote">, reader: Reader = db): Promise<boolean> {
+/** Ist der Bescheid veraltet (andere Entscheidung, Fassung, Beträge, Haushaltstitel, Titel/Nummer oder Feldsichtbarkeit)? */
+export async function decisionStale(
+  card: Pick<Card, "id" | "boardId" | "number" | "title" | "applicationDecision" | "decisionDataHash" | "applicantNote">,
+  reader: Reader = db,
+): Promise<boolean> {
   if (!card.applicationDecision || !card.decisionDataHash) return false;
   const version = await currentVersion(card.id, reader);
   if (!version) return false;
   const items = await versionItems(version.id, reader);
-  return decisionFingerprint({ decision: card.applicationDecision, versionId: version.id, items, applicantNote: card.applicantNote, titles: await decisionTitles(card.applicationDecision, card.id, reader) }) !== card.decisionDataHash;
+  const visible = await getVisibleFieldKeys(card.boardId, reader);
+  return decisionFingerprint({
+    decision: card.applicationDecision,
+    versionId: version.id,
+    items,
+    applicantNote: visible.has("applicant_note") ? card.applicantNote : null,
+    titles: await decisionTitles(card.applicationDecision, card.id, reader),
+    number: visibleCardNumber(card.number, visible),
+    title: card.title,
+    annexAVisible: visible.has("annex_a"),
+    applicantVisible: visible.has("applicant"),
+  }) !== card.decisionDataHash;
 }
 
 export type ReviewData = Awaited<ReturnType<typeof loadReview>>;
@@ -105,12 +119,22 @@ export async function loadReview(user: User, card: Omit<Card, "token">) {
   };
 }
 
-async function editableCard(user: User, cardId: number, tx: Tx): Promise<{ card: Card; board: Board }> {
+/** Einheitlich für fehlende und fremde Karten: Die Meldung verrät nicht, ob es die Karte gibt. */
+const NO_WRITE_ACCESS = "Kein Schreibzugriff auf dieses Antragsboard.";
+
+/**
+ * Sperrt die Karte und liest Person und Board in der Transaktion live (lockLiveBoardWriter):
+ * Eine Deaktivierung, Herabstufung oder entzogene Freigabe während langsamer Vorarbeit
+ * (Bescheid rendern) wird nicht mit dem Sitzungsstand der Anfrage überholt.
+ */
+async function editableCard(user: User, cardId: number, tx: Tx, expectedBoardId?: number): Promise<{ card: Card; board: Board }> {
   const [card] = await tx.select().from(cards).where(and(activeRows.cards, eq(cards.id, cardId))).for("update");
-  if (!card) throw new ReviewError("Karte nicht gefunden.");
-  const board = await getBoardById(card.boardId);
-  if (!board || !board.isApplicationBoard || !(await canEditBoard(user, board))) throw new ReviewError("Kein Schreibzugriff auf dieses Antragsboard.");
+  if (!card) throw new ReviewError(NO_WRITE_ACCESS);
+  const live = await lockLiveBoardWriter(tx, user.id, card.boardId, expectedBoardId);
+  const board = live?.board;
+  if (!board || !board.isApplicationBoard || board.inventoryBoardId != null) throw new ReviewError(NO_WRITE_ACCESS);
   if (card.lockedAt) throw new ReviewError("Diese Karte ist dauerhaft gesperrt.");
+  if (card.withdrawnAt) throw new ReviewError("Der Antrag wurde zurückgezogen.");
   return { card, board };
 }
 
@@ -151,11 +175,13 @@ export async function fillApprovedAmounts(user: User, cardId: number, overwrite:
 }
 
 export async function markAmendmentSeen(user: User, cardId: number) {
-  const [card] = await db.select().from(cards).where(and(activeRows.cards, eq(cards.id, cardId)));
-  if (!card) throw new ReviewError("Karte nicht gefunden.");
-  const board = await getBoardById(card.boardId);
-  if (!board || !(await canEditBoard(user, board))) throw new ReviewError("Kein Schreibzugriff auf dieses Board.");
-  await db.update(cards).set({ amendmentSeenAt: new Date() }).where(eq(cards.id, cardId));
+  await db.transaction(async (tx) => {
+    const [card] = await tx.select().from(cards).where(and(activeRows.cards, eq(cards.id, cardId))).for("update");
+    if (!card) throw new ReviewError(NO_WRITE_ACCESS);
+    const live = await lockLiveBoardWriter(tx, user.id, card.boardId);
+    if (!live || !live.board.isApplicationBoard || live.board.inventoryBoardId != null) throw new ReviewError(NO_WRITE_ACCESS);
+    await tx.update(cards).set({ amendmentSeenAt: new Date() }).where(eq(cards.id, cardId));
+  });
 }
 
 export function decisionFileName(number: string | null, decision: "approved" | "rejected") {
@@ -168,13 +194,13 @@ export function decisionFileName(number: string | null, decision: "approved" | "
  */
 export async function generateDecision(user: User, cardId: number, decision: "approved" | "rejected", replace: boolean) {
   if (decision !== "approved" && decision !== "rejected") throw new ReviewError("Ungültige Entscheidung.");
-  if (!Number.isSafeInteger(cardId) || cardId < 1 || cardId > 2147483647) throw new ReviewError("Karte nicht gefunden.");
+  if (!Number.isSafeInteger(cardId) || cardId < 1 || cardId > 2147483647) throw new ReviewError(NO_WRITE_ACCESS);
   const [preview] = await db.select().from(cards).where(and(activeRows.cards, eq(cards.id, cardId)));
-  if (!preview) throw new ReviewError("Karte nicht gefunden.");
+  if (!preview) throw new ReviewError(NO_WRITE_ACCESS);
   // Berechtigung vor dem Rendern: sonst könnten Personen ohne Schreibzugriff Chromium
   // auslösen und an den Meldungen den Stand fremder Anträge ablesen.
   const previewBoard = await getBoardById(preview.boardId);
-  if (!previewBoard || !previewBoard.isApplicationBoard || !(await canEditBoard(user, previewBoard))) throw new ReviewError("Kein Schreibzugriff auf dieses Antragsboard.");
+  if (!previewBoard || !previewBoard.isApplicationBoard || previewBoard.inventoryBoardId != null || !(await canEditBoard(user, previewBoard))) throw new ReviewError(NO_WRITE_ACCESS);
   if (preview.lockedAt) throw new ReviewError("Diese Karte ist dauerhaft gesperrt.");
   const version = await currentVersion(cardId);
   if (!version) throw new ReviewError("Für diese Karte gibt es keinen Antrag aus dem Antragsportal.");
@@ -187,10 +213,17 @@ export async function generateDecision(user: User, cardId: number, decision: "ap
   // Der Bescheid ist nach der Sperre über den Status-Link abrufbar: ausgeblendete Felder bleiben draußen.
   const fieldKeys = await getVisibleFieldKeys(previewBoard.id);
   const number = visibleCardNumber(preview.number, fieldKeys);
+  const annexAVisible = fieldKeys.has("annex_a");
+  const applicantVisible = fieldKeys.has("applicant");
+  const visibleApplicantNote = fieldKeys.has("applicant_note") ? preview.applicantNote : null;
   const bytes = Buffer.from(await renderDecisionPdf({
-    decision, number, title: preview.title, applicant: payload.applicant.name, decidedAt,
-    items: items.map((item) => ({ position: item.position, annex: item.annex, label: item.label, productName: item.productName, requestedCents: item.requestedCents, approvedCents: item.approvedCents, productUrl: item.productUrl, offers: item.offers, offerReason: item.offerReason, budgetTitle: titles.get(item.id)?.label ?? null })),
-    applicantNote: fieldKeys.has("applicant_note") ? preview.applicantNote : null, branding: await getReceiptBranding(payload.locationId != null ? { kind: "location", id: payload.locationId } : undefined),
+    decision, number, title: preview.title, applicant: applicantVisible ? payload.applicant.name : "—", decidedAt,
+    items: items.map((item) => ({
+      position: item.position, annex: item.annex, label: item.label,
+      productName: item.annex === "A" && !annexAVisible ? null : item.productName,
+      requestedCents: item.requestedCents, approvedCents: item.approvedCents, productUrl: item.productUrl, offers: item.offers, offerReason: item.offerReason, budgetTitle: titles.get(item.id)?.label ?? null,
+    })),
+    applicantNote: visibleApplicantNote, branding: await getReceiptBranding(payload.locationId != null ? { kind: "location", id: payload.locationId } : undefined),
   }));
   const saved = await saveAntragBuffer(cardId, decisionFileName(number, decision), bytes, "application/pdf");
   // Prüfsumme eines zu ersetzenden Bescheids außerhalb der Kartensperre ermitteln.
@@ -199,8 +232,18 @@ export async function generateDecision(user: User, cardId: number, decision: "ap
   let removedPath: string | null = null;
   try {
     await db.transaction(async (tx) => {
-      const { card } = await editableCard(user, cardId, tx);
-      if (card.withdrawnAt) throw new ReviewError("Der Antrag wurde zurückgezogen.");
+      const { card, board } = await editableCard(user, cardId, tx, previewBoard.id);
+      // Der gerenderte Bescheid enthält Nummer, Titel, Antragsteller, Anlage A und Hinweis: Haben sich
+      // diese oder ihre Sichtbarkeit inzwischen geändert, gilt das PDF nicht (ausgeblendete Felder bleiben draußen).
+      const liveKeys = await getVisibleFieldKeys(board.id, tx);
+      if (
+        visibleCardNumber(card.number, liveKeys) !== number
+        || card.title !== preview.title
+        || liveKeys.has("applicant_note") !== fieldKeys.has("applicant_note")
+        || liveKeys.has("annex_a") !== annexAVisible
+        || liveKeys.has("applicant") !== applicantVisible
+      )
+        throw new ReviewError("Die Karte oder ihre sichtbaren Felder haben sich gerade geändert. Bitte erneut erzeugen.");
       const fresh = await currentVersion(cardId, tx);
       if (!fresh || fresh.id !== version.id) throw new ReviewError("Inzwischen ist eine neue Fassung eingegangen. Bitte neu laden.");
       const freshItems = await versionItems(version.id, tx);
@@ -214,7 +257,23 @@ export async function generateDecision(user: User, cardId: number, decision: "ap
       await logFileEvent(tx, { ...cardFileFields(attachment), action: before ? "decision_replace" : "decision_create", actor: userActor(user.id), sha256: saved.sha256,
         details: { source: "web", decision, ...(before ? { before } : {}) } });
       await recordDecisionHash(cardId, attachment.id, bytes, tx);
-      await tx.update(cards).set({ applicationDecision: decision, decidedAt, decidedBy: user.id, decisionDataHash: decisionFingerprint({ decision, versionId: version.id, items: freshItems, applicantNote: card.applicantNote, titles: freshTitles }), updatedAt: decidedAt }).where(eq(cards.id, cardId));
+      await tx.update(cards).set({
+        applicationDecision: decision,
+        decidedAt,
+        decidedBy: user.id,
+        decisionDataHash: decisionFingerprint({
+          decision,
+          versionId: version.id,
+          items: freshItems,
+          applicantNote: liveKeys.has("applicant_note") ? card.applicantNote : null,
+          titles: freshTitles,
+          number,
+          title: card.title,
+          annexAVisible,
+          applicantVisible,
+        }),
+        updatedAt: decidedAt,
+      }).where(eq(cards.id, cardId));
       await tx.insert(cardActivity).values({ cardId, userId: user.id, type: "decision", detail: existing ? `Antragsbescheid ersetzt: ${decision === "approved" ? "Antragsannahme" : "Antragsablehnung"} – ${describeCardFile(attachment)} (bisheriger Bescheid ${existing.filename} endgültig gelöscht)` : `Antragsbescheid erzeugt: ${decision === "approved" ? "Antragsannahme" : "Antragsablehnung"} – ${describeCardFile(attachment)}` });
     });
   } catch (error) { await deleteStoredFile(saved.relPath); throw error; }
@@ -228,7 +287,7 @@ export type LockGate = { blocking: string[]; unsigned: boolean };
  * `checkSignature: false` liest keine Datei (für die erneute Prüfung unter Sperren; der
  * Aufrufer stellt sicher, dass es derselbe, bereits außerhalb geprüfte Bescheid ist).
  */
-export async function portalLockGate(card: Pick<Card, "id" | "applicationDecision" | "decisionDataHash" | "applicantNote" | "withdrawnAt">, reader: Reader = db, options: { checkSignature?: boolean } = {}): Promise<LockGate | null> {
+export async function portalLockGate(card: Pick<Card, "id" | "boardId" | "number" | "title" | "applicationDecision" | "decisionDataHash" | "applicantNote" | "withdrawnAt">, reader: Reader = db, options: { checkSignature?: boolean } = {}): Promise<LockGate | null> {
   const version = await currentVersion(card.id, reader);
   if (!version) return null;
   const blocking: string[] = [];

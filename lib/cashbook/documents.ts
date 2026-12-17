@@ -27,7 +27,7 @@ const VOUCHER_LAYOUT=3;
 export async function cashbookDocumentState(entryId:number) {
   const [supplement]=await db.select().from(cashbookSupplements).where(eq(cashbookSupplements.entryId,entryId));
   const [job]=await db.select().from(cashbookDocumentJobs).where(eq(cashbookDocumentJobs.entryId,entryId));
-  return {meeting:supplement?.meeting??null,overrideId:supplement?.meetingOverrideId??null,revision:supplement?.revision??-1,files:supplement?.files??[],error:job?.lastError??null};
+  return {meeting:supplement?.meeting??null,overrideId:supplement?.meetingOverrideId??null,overrideBy:supplement?.meetingOverrideBy??null,revision:supplement?.revision??-1,files:supplement?.files??[],error:job?.lastError??null};
 }
 export async function entryWithDocuments<T extends {id:number;files:CashbookFile[]}>(entry:T) { const state=await cashbookDocumentState(entry.id); return {...entry,files:[...entry.files,...state.files],meeting:state.meeting,documentState:state}; }
 
@@ -44,7 +44,8 @@ export async function setCashbookMeeting(user:User,entryId:number,meetingId:numb
     await tx.execute(sql`select queue_cashbook_documents(${entryId})`);
     const [current]=await tx.select().from(cashbookSupplements).where(eq(cashbookSupplements.entryId,entryId)).for("update");
     if((current?.revision??-1)!==revision)throw new Error("Die Sitzungszuordnung wurde geändert. Bitte neu laden.");
-    await tx.insert(cashbookSupplements).values({entryId,meetingOverrideId:meetingId,revision:revision+1}).onConflictDoUpdate({target:cashbookSupplements.entryId,set:{meetingOverrideId:meetingId,revision:revision+1}});
+    const overrideBy=meetingId==null?null:actor.id;
+    await tx.insert(cashbookSupplements).values({entryId,meetingOverrideId:meetingId,meetingOverrideBy:overrideBy,revision:revision+1}).onConflictDoUpdate({target:cashbookSupplements.entryId,set:{meetingOverrideId:meetingId,meetingOverrideBy:overrideBy,revision:revision+1}});
     await tx.insert(cashbookActivity).values({cashbookId:book.id,entryId,userId:user.id,type:"meeting_link",detail:{before:current?.meeting??null,after:meeting?{title:meeting.title}:null,comment:meeting?"Sitzung manuell verknüpft":"Sitzung wieder aus dem Antrag übernehmen"}});
   });
   await syncCashbookDocuments(entry.id);
@@ -66,21 +67,31 @@ export async function syncCashbookDocuments(entryId:number) {
       const [row]=await db.select({entry:cashbookEntries,book:cashbooks}).from(cashbookEntries).innerJoin(cashbooks,eq(cashbooks.id,cashbookEntries.cashbookId)).where(and(activeRows.cashbookEntries,eq(cashbookEntries.id,entryId)));if(!row)return;
       const {entry,book}=row, state=await cashbookDocumentState(entryId);
       const [owner]=await db.select().from(users).where(eq(users.id,book.ownerId));
+      const [source]=entry.data.cardId!=null?await db.select({card:cards,board:boards}).from(cards).innerJoin(boards,eq(boards.id,cards.boardId)).where(and(activeRows.cards,eq(cards.id,entry.data.cardId))):[];
       const [link]=entry.data.cardId==null?[]:await db.select().from(cardMeetingLinks).where(eq(cardMeetingLinks.cardId,entry.data.cardId));
       const meetingId=state.overrideId??link?.meetingId??null;
       const [linkedMeeting]=meetingId==null?[]:await db.select({meeting:meetings,area:meetingAreas}).from(meetings).innerJoin(meetingAreas,eq(meetingAreas.id,meetings.areaId)).where(and(activeRows.meetings,eq(meetings.id,meetingId)));
-      // A meeting inherited from the card needs the book owner's current meeting read access (same
-      // boundary as retroactive annex copies); a manual override was authorized by its author.
-      const meetingRow=linkedMeeting&&(state.overrideId!=null||(owner&&await areaAccessLevel(asResourceViewer(owner),linkedMeeting.area)))?linkedMeeting:undefined;
-      const snapshot:CashbookMeetingSnapshot|null=meetingRow?{id:meetingRow.meeting.id,title:meetingRow.meeting.title,area:meetingRow.area.name,date:meetingRow.meeting.startsAt?berlinInputDate(meetingRow.meeting.startsAt).slice(0,10):null}:null;
+      // Person-owned cashbooks follow the owner's live meeting read access. System-owned
+      // (fiscal-year) cashbooks must never elevate to global meeting admin: manual overrides
+      // rely solely on `meeting_override_by`, and inherited card links copy protocols only when
+      // the meeting area is explicitly bound to the card's application board.
+      const ownerReads=!!linkedMeeting&&!!owner&&(owner.isSystem
+        ? state.overrideId==null&&!!source&&linkedMeeting.area.financeBoardId===source.card.boardId
+        : !!await areaAccessLevel(owner,linkedMeeting.area));
+      let overrideReads=false;
+      if(linkedMeeting&&!ownerReads&&state.overrideId!=null&&state.overrideBy!=null){const [author]=await db.select().from(users).where(eq(users.id,state.overrideBy));overrideReads=!!author&&!!await areaAccessLevel(author,linkedMeeting.area);}
+      const meetingRow=linkedMeeting&&(ownerReads||overrideReads)?linkedMeeting:undefined;
+      // Unauthorized override: keep what was copied while it was authorized, add nothing new.
+      const frozen=!meetingRow&&!!linkedMeeting&&state.overrideId!=null;
+      const snapshot:CashbookMeetingSnapshot|null=meetingRow?{id:meetingRow.meeting.id,title:meetingRow.meeting.title,area:meetingRow.area.name,date:meetingRow.meeting.startsAt?berlinInputDate(meetingRow.meeting.startsAt).slice(0,10):null}
+        :frozen&&state.meeting?.id===state.overrideId?state.meeting:null;
       const files:CashbookFile[]=state.files.filter(f=>!f.obsolete&&["annex_a","annex_b"].includes(f.kind)&&f.sourceCardId===entry.data.cardId);
       // Retroactive annex copies use the book owner's current board + field rights.
-      if(entry.data.cardId!=null){
-        const [source]=await db.select({card:cards,board:boards}).from(cards).innerJoin(boards,eq(boards.id,cards.boardId)).where(and(activeRows.cards,eq(cards.id,entry.data.cardId)));
+      if(source){
         // Archive boundary: an open book never copies from a board of an archived fiscal year, even
         // when its owner (system, admin) may read the archive.
-        const archiveAllowed=!!source&&(await isAccountYearArchived(book.accountId,book.year)||!await isFiscalYearArchived(source.board.fiscalYearId));
-        if(source&&owner&&archiveAllowed&&await canAccessBoard(asResourceViewer(owner),source.board)){
+        const archiveAllowed=await isAccountYearArchived(book.accountId,book.year)||!await isFiscalYearArchived(source.board.fiscalYearId);
+        if(owner&&archiveAllowed&&await canAccessBoard(asResourceViewer(owner),source.board)){
           const visible=await getVisibleFieldKeys(source.board.id);
           for(const attachment of await db.select().from(attachments).where(and(activeRows.attachments,eq(attachments.cardId,source.card.id)))){
             if(!["annex_a","annex_b"].includes(attachment.kind)||attachment.mime!=="application/pdf"||!isCardAttachmentVisible(attachment,visible))continue;
@@ -89,7 +100,8 @@ export async function syncCashbookDocuments(entryId:number) {
           }
         }
       }
-      if(snapshot){
+      if(frozen)files.push(...state.files.filter(f=>f.kind==="protocol"&&!f.obsolete&&f.sourceMeetingId===state.overrideId));
+      else if(snapshot){
         const [protocol]=await db.select().from(meetingResultProtocols).where(eq(meetingResultProtocols.meetingId,snapshot.id)).orderBy(desc(meetingResultProtocols.id)).limit(1);
         if(protocol){const path=`cashbooks/${book.id}/protocols/${snapshot.id}/${protocol.id}/${protocol.sha256}.pdf`;let bytes:Buffer;try{bytes=await readFile(absPath(path));}catch{bytes=await readFile(absPath(protocol.path));}if(digest(bytes)!==protocol.sha256)throw new Error("Die Prüfsumme des Ergebnisprotokolls stimmt nicht überein.");await publishCopy(path,bytes,protocol.sha256);files.push({id:`protocol-${protocol.id}`,kind:"protocol",filename:`${snapshot.date??"Termin-offen"}_${snapshot.title}_Ergebnisprotokoll.pdf`,path,mime:"application/pdf",sha256:protocol.sha256,sourceMeetingId:snapshot.id,sourceProtocolId:protocol.id});}
       }

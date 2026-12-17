@@ -22,11 +22,18 @@ import {
 import { env } from "@/lib/env";
 import { getAccessibleBoards } from "@/lib/authz";
 import type { ApiContext } from "@/lib/api-token";
+import { rateLimit } from "@/lib/rate-limit";
 import { sanitizeSingleLine } from "@/lib/text";
 /** Unicode-Bidi-Steuerzeichen (LRE … RLO, Isolates, LRM/RLM, ALM). */
 const BIDI_CONTROLS = /[\u202A-\u202E\u2066-\u2069\u200E\u200F\u061C]/g;
 
 export class McpGrantError extends Error {}
+export class McpTokenRateLimitError extends Error {}
+
+/** Höchstens so viele Refresh-Token-Rotationen je Freigabe und Stunde (Access-Tokens gelten 15 Min.). */
+export const MCP_REFRESH_PER_HOUR = 20;
+/** Obergrenze gespeicherter mcp_tokens-Zeilen je Freigabe (verhindert unbegrenztes Tabellenwachstum). */
+export const MAX_MCP_TOKENS_PER_GRANT = 1000;
 
 // Der Scope bezeichnet nur die Verbindung; die Rechte stehen in der Freigabe.
 export const oauthScope = "orlina";
@@ -139,12 +146,15 @@ export async function authorizeMcp(
   const code = secret(),
     grantId = randomUUID();
   await db.transaction(async (tx) => {
-    // Serialize per-user grant creation to keep the limit reliable.
-    await tx
-      .select({ id: users.id })
+    // Serialize per-user grant creation and re-verify live account & session state.
+    const [liveUser] = await tx
+      .select({ id: users.id, isActive: users.isActive, isSystem: users.isSystem, sessionVersion: users.sessionVersion })
       .from(users)
       .where(eq(users.id, user.id))
       .for("update");
+    if (!liveUser?.isActive || liveUser.isSystem || liveUser.sessionVersion !== user.sessionVersion) {
+      throw new McpGrantError("Sitzung abgelaufen — bitte erneut anmelden.");
+    }
     const [{ count }] = await tx
       .select({ count: sql<number>`count(*)::int` })
       .from(mcpGrants)
@@ -185,6 +195,10 @@ export async function authorizeMcp(
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 async function issueTokens(tx: Tx, grantId: string) {
+  // Ersetzte Access-Tokens der Freigabe sofort entfernen (je Freigabe höchstens ein aktives Access-Token).
+  await tx
+    .delete(mcpTokens)
+    .where(and(eq(mcpTokens.grantId, grantId), eq(mcpTokens.kind, "access")));
   const access = `omcp_a_${secret()}`,
     refresh = `omcp_r_${secret()}`;
   await tx.insert(mcpTokens).values([
@@ -285,6 +299,20 @@ export async function exchangeMcpToken(p: URLSearchParams) {
           .where(eq(mcpGrants.id, grant.id));
         return null;
       }
+      // Pro-Freigabe-Ratenbegrenzung und Zeilendeckel gegen unbegrenztes Tabellenwachstum.
+      if (!rateLimit(`mcp-refresh:${grant.id}`, MCP_REFRESH_PER_HOUR, 3_600_000)) {
+        throw new McpTokenRateLimitError("Zu viele Aktualisierungen für diese Verbindung.");
+      }
+      await tx
+        .delete(mcpTokens)
+        .where(and(eq(mcpTokens.grantId, grant.id), lt(mcpTokens.expiresAt, new Date())));
+      const [{ count }] = await tx
+        .select({ count: sql<number>`count(*)::int` })
+        .from(mcpTokens)
+        .where(eq(mcpTokens.grantId, grant.id));
+      if (count >= MAX_MCP_TOKENS_PER_GRANT) {
+        throw new McpTokenRateLimitError("Zu viele aktive Token-Rotationen für diese Verbindung.");
+      }
       await tx
         .update(mcpTokens)
         .set({ usedAt: new Date() })
@@ -357,6 +385,14 @@ export async function editMcpGrant(
 ) {
   const p = await validateSelection(user, selection);
   return db.transaction(async (tx) => {
+    const [liveUser] = await tx
+      .select({ isActive: users.isActive, isSystem: users.isSystem, sessionVersion: users.sessionVersion })
+      .from(users)
+      .where(eq(users.id, user.id))
+      .for("share");
+    if (!liveUser?.isActive || liveUser.isSystem || liveUser.sessionVersion !== user.sessionVersion) {
+      throw new McpGrantError("Sitzung abgelaufen — bitte erneut anmelden.");
+    }
     const [grant] = await tx
       .select()
       .from(mcpGrants)

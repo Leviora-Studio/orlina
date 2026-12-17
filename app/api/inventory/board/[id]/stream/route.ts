@@ -6,9 +6,11 @@ import {
   canAccessInventoryBoard,
   getInventoryBoardById,
 } from "@/lib/inventory";
-import { inventoryChangeSSE, userSseQuota } from "@/lib/sse";
+import { inventoryChangeSSE, userSseAttemptRejected, userSseQuota } from "@/lib/sse";
 
 import { getSession } from "@/lib/auth/session";
+
+import { parseApiId } from "@/lib/api";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -21,8 +23,11 @@ export async function GET(
   const user = await getCurrentUser();
   if (!user) return new Response("Unauthorized", { status: 401, headers: { "Cache-Control": "private, no-store" } });
 
+  const attempts = userSseAttemptRejected(user.id);
+  if (attempts) return attempts;
   const { id } = await params;
-  const boardId = Number(id);
+  const boardId = parseApiId(id);
+  if (boardId == null) return new Response("Forbidden", { status: 403, headers: { "Cache-Control": "private, no-store" } });
   const board = await getInventoryBoardById(boardId);
   if (!board || !(await canAccessInventoryBoard(user, board))) {
     return new Response("Forbidden", { status: 403, headers: { "Cache-Control": "private, no-store" } });

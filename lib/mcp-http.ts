@@ -5,7 +5,7 @@ import { createHmac } from "node:crypto";
 import { clientIpFromHeaders } from "@/lib/client-ip";
 import { rateLimit } from "@/lib/rate-limit";
 import { deriveKey } from "@/lib/crypto";
-import { readLimitedBody } from "@/lib/public-api";
+import { PUBLIC_JSON_READ_TIMEOUT_MS, readLimitedBody } from "@/lib/public-api";
 export function oauthJson(data: unknown, status = 200) {
   return Response.json(data, {
     status,
@@ -30,7 +30,7 @@ export async function oauthForm(req: Request) {
     "application/x-www-form-urlencoded"
   )
     return null;
-  const body = await readLimitedBody(req, 16384);
+  const body = await readLimitedBody(req, 16384, PUBLIC_JSON_READ_TIMEOUT_MS);
   if (!body.ok) return null;
   const params = new URLSearchParams(new TextDecoder().decode(body.body));
   for (const key of params.keys())

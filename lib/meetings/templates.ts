@@ -26,32 +26,65 @@ export async function deleteMeetingTemplate(user:User,id:number,rev:number,entit
   manager(user); revision(rev);
   await moveToTrash(user,"meeting_template",id,"LÖSCHEN",{revision:rev,entityName});
 }
-/** Confidential defaults (root or child) as comparable JSON; roots without their children. */
-function confidentialDefaults(defaults:DefaultTopic[]):string[]{
- const canonical=(value:Record<string,unknown>)=>JSON.stringify(value,Object.keys(value).sort());
- const out:string[]=[];
- for(const {children,...root} of defaults){if(root.confidential)out.push(canonical(root));for(const child of children)if(child.confidential)out.push(canonical({...child,section:root.section}));}
- return out;
+/**
+ * Standard-TOPs für die Anzeige in den Bereichseinstellungen: Personen ohne vollständige
+ * Bereichsverwaltung erhalten keine vertraulichen Haupt- oder Unter-TOPs.
+ */
+export function visibleDefaultTopics(defaults:DefaultTopic[],fullManager:boolean):DefaultTopic[]{
+ if(fullManager)return defaults;
+ return defaults.filter(root=>!root.confidential).map(root=>({...root,children:root.children.filter(child=>!child.confidential)}));
 }
+const hasConfidentialDefault=(defaults:DefaultTopic[])=>defaults.some(root=>root.confidential||root.children.some(child=>child.confidential));
 /**
  * Confidential default TOPs become TOPs that only the area management can see. Delegated settings
- * managers have no confidential-TOP rights: they may keep confidential defaults set by the management
- * unchanged, but neither add nor change one. The automatic "Sonstiges" TOP is never confidential.
+ * managers never see them in the UI and may not submit `confidential: true`; existing confidential
+ * defaults (roots and parent-bound sub-TOPs) are preserved unchanged server-side. The automatic
+ * "Sonstiges" TOP is never confidential.
  */
-export function checkConfidentialDefaults(defaults:DefaultTopic[],stored:unknown,fullManager:boolean,includeMiscellaneous:boolean){
+export function mergeConfidentialDefaults(defaults:DefaultTopic[],stored:unknown,fullManager:boolean,includeMiscellaneous:boolean):DefaultTopic[]{
  if(includeMiscellaneous&&defaults.some(root=>root.section==="public"&&root.confidential&&root.title.trim().toLocaleLowerCase("de")==="sonstiges"))throw new MeetingError("Der Sonstiges-TOP kann nicht vertraulich sein.");
- if(fullManager)return;
+ if(fullManager)return defaults;
+ if(hasConfidentialDefault(defaults))throw new MeetingError("Vertrauliche Standard-TOPs kann nur die Bereichsverwaltung festlegen, ändern oder entfernen.");
  const parsed=defaultTopicsInput.safeParse(stored);
- const allowed=parsed.success?confidentialDefaults(parsed.data):[];
- for(const entry of confidentialDefaults(defaults)){const index=allowed.indexOf(entry);if(index<0)throw new MeetingError("Vertrauliche Standard-TOPs kann nur die Bereichsverwaltung festlegen oder ändern.");allowed.splice(index,1);}
+ const prev=parsed.success?parsed.data:[];
+ if(!hasConfidentialDefault(prev))return defaults;
+ const nonConfPrev=prev.filter(root=>!root.confidential);
+ const mergedPublic=defaults.map(root=>({...root,children:[...root.children]}));
+ const keyOf=(root:DefaultTopic)=>`${root.section}\0${root.title}`;
+ const prevByKey=new Map<string,DefaultTopic[]>();
+ for(const root of nonConfPrev)prevByKey.set(keyOf(root),[...(prevByKey.get(keyOf(root))??[]),root]);
+ const nextByKey=new Map<string,DefaultTopic[]>();
+ for(const root of mergedPublic)nextByKey.set(keyOf(root),[...(nextByKey.get(keyOf(root))??[]),root]);
+ for(const [key,prevGroup] of prevByKey){
+  if(!prevGroup.some(root=>root.children.some(child=>child.confidential)))continue;
+  const nextGroup=nextByKey.get(key)??[];
+  if(nextGroup.length<prevGroup.length)throw new MeetingError("Vertrauliche Standard-TOPs kann nur die Bereichsverwaltung festlegen, ändern oder entfernen.");
+  for(let i=0;i<prevGroup.length;i++){
+   const confChildren=prevGroup[i].children.map((child,idx)=>({child,idx})).filter(entry=>entry.child.confidential);
+   if(!confChildren.length)continue;
+   const children=nextGroup[i].children;
+   for(const {child,idx} of confChildren)children.splice(Math.min(idx,children.length),0,child);
+  }
+ }
+ // Vertrauliche Haupt-TOPs behalten ihre ursprüngliche Position und Unter-TOPs unverändert.
+ const merged=[...mergedPublic];
+ for(let index=0;index<prev.length;index++){
+  if(prev[index].confidential)merged.splice(Math.min(index,merged.length),0,prev[index]);
+ }
+ const checked=defaultTopicsInput.safeParse(merged);
+ if(!checked.success)throw new MeetingError("Bitte Titel, Dauer und maximal 200 Standard-TOPs prüfen.");
+ return checked.data;
+}
+export function checkConfidentialDefaults(defaults:DefaultTopic[],stored:unknown,fullManager:boolean,includeMiscellaneous:boolean){
+ mergeConfidentialDefaults(defaults,stored,fullManager,includeMiscellaneous);
 }
 export async function saveAreaDefaults(user:User,areaId:number,raw:unknown,rev:number,includeMiscellaneous?:boolean){
  await requireArea(user,areaId,"settings");revision(rev);const defaults=topics(raw);
  await db.transaction(async tx=>{
  const area=await lockAreaSettings(tx,user,areaId);
  const [actor]=await tx.select().from(users).where(eq(users.id,user.id));
- checkConfidentialDefaults(defaults,area.defaultTopics,!!actor&&canManageArea(actor,area),includeMiscellaneous??area.includeMiscellaneous);
- const rows=await tx.update(meetingAreas).set({defaultTopics:defaults,...(includeMiscellaneous!==undefined?{includeMiscellaneous}:{}),defaultTopicsRevision:sql`${meetingAreas.defaultTopicsRevision}+1`}).where(and(eq(meetingAreas.id,areaId),eq(meetingAreas.defaultTopicsRevision,rev))).returning({id:meetingAreas.id});
+ const nextDefaults=mergeConfidentialDefaults(defaults,area.defaultTopics,!!actor&&canManageArea(actor,area),includeMiscellaneous??area.includeMiscellaneous);
+ const rows=await tx.update(meetingAreas).set({defaultTopics:nextDefaults,...(includeMiscellaneous!==undefined?{includeMiscellaneous}:{}),defaultTopicsRevision:sql`${meetingAreas.defaultTopicsRevision}+1`}).where(and(eq(meetingAreas.id,areaId),eq(meetingAreas.defaultTopicsRevision,rev))).returning({id:meetingAreas.id});
  if(!rows.length)throw new MeetingError("Die Standard-TOPs wurden zwischenzeitlich geändert. Bitte neu laden.");
  });
 }
@@ -62,6 +95,14 @@ export async function applyMeetingTemplate(user:User,areaId:number,templateId:nu
   if(!area||area.defaultTopicsRevision!==rev)throw new MeetingError("Die Standard-TOPs wurden zwischenzeitlich geändert. Bitte neu laden.");
   const [template]=templateId==null?[]:await tx.select().from(meetingAreaTemplates).where(trashAnd(activeRows.meetingAreaTemplates, eq(meetingAreaTemplates.id,templateId)));
   if(templateId!=null&&!template)throw new MeetingError("Die Vorlage existiert nicht mehr.");
-  await tx.update(meetingAreas).set({defaultTopics:topics(template?.topics??[]),defaultTopicsTemplateId:templateId,defaultTopicsRevision:rev+1}).where(eq(meetingAreas.id,areaId));
+  const defaults=topics(template?.topics??[]);
+  // Applying a template replaces all defaults: delegated settings managers may neither apply a
+  // template containing confidential TOPs nor overwrite existing confidential defaults.
+  const [actor]=await tx.select().from(users).where(eq(users.id,user.id));
+  const fullManager=!!actor&&canManageArea(actor,area);
+  const existing=defaultTopicsInput.safeParse(area.defaultTopics);
+  if(!fullManager&&(hasConfidentialDefault(defaults)||(existing.success&&hasConfidentialDefault(existing.data))))throw new MeetingError("Vertrauliche Standard-TOPs kann nur die Bereichsverwaltung festlegen, ändern oder entfernen.");
+  mergeConfidentialDefaults(defaults,area.defaultTopics,fullManager,area.includeMiscellaneous);
+  await tx.update(meetingAreas).set({defaultTopics:defaults,defaultTopicsTemplateId:templateId,defaultTopicsRevision:rev+1}).where(eq(meetingAreas.id,areaId));
  });
 }

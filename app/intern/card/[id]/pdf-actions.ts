@@ -18,8 +18,9 @@ import {
   absPath,
   deleteStoredFile,
   saveAntragBuffer,
+  withPdfSuffix,
 } from "@/lib/attachments";
-import { allowRequest } from "@/lib/rate-limit";
+import { rateLimit } from "@/lib/rate-limit";
 import { applyEditsAndSign, pdfErrorSummary, type EditSignInput } from "@/lib/pdf-apply";
 import { MAX_UPLOAD_BYTES, PUBLIC_ATTACHMENT_KINDS } from "@/lib/constants";
 import { cardFileFields, logFileEvent, prehashStoredFile, userActor } from "@/lib/file-audit";
@@ -41,13 +42,6 @@ export type SavePdfResult =
 /** Abbruch unter der Kartensperre mit einer Meldung für die Oberfläche. */
 class PdfSaveRejected extends Error {}
 const PDF_CHANGED = "Die PDF-Datei wurde inzwischen geändert oder gelöscht. Bitte neu öffnen.";
-
-/** Fügt vor der .pdf-Endung ein Suffix ein (z. B. „antrag_signiert.pdf"). */
-function withSuffix(filename: string, suffix: string): string {
-  const dot = filename.toLowerCase().lastIndexOf(".pdf");
-  const base = dot > 0 ? filename.slice(0, dot) : filename;
-  return `${base}_${suffix}.pdf`.slice(0, 180);
-}
 
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
@@ -91,7 +85,7 @@ export async function savePdfEditsAction(
   ) {
     return { ok: false, error: "Ungültige Eingabe." };
   }
-  if (!(await allowRequest(`pdf-save:${user.id}`, 30, 60_000))) {
+  if (!rateLimit(`pdf-save:${user.id}`, 30, 60_000)) {
     return { ok: false, error: "Zu viele Anfragen. Bitte kurz warten." };
   }
   const mode = input.mode;
@@ -211,7 +205,7 @@ export async function savePdfEditsAction(
     return { ok: true, attachmentId: att.id, signed, warning };
   }
 
-  const newName = withSuffix(att.filename, noun);
+  const newName = withPdfSuffix(att.filename, noun);
   const saved = await saveAntragBuffer(card.id, newName, pdf, "application/pdf");
   let attachmentId: number;
   try {

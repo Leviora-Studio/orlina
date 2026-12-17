@@ -136,14 +136,16 @@ export async function addYearAccount(user: User, yearId: number, accountId: numb
     await tx.insert(fiscalYearAccounts).values({ fiscalYearId: yearId, accountId });
 
     if (await cashbookAccountYearTaken(accountId, year.year, options.cashbookId ?? null, tx)) throw new FiscalYearError(`Für dieses Konto gibt es bereits ein Kassenbuch ${year.year}.`);
+    const sysId = await systemUserId(tx);
     if (options.cashbookId != null) {
       if (!validId(options.cashbookId)) throw new FiscalYearError("Ungültiges Kassenbuch.");
       const [book] = await tx.select().from(cashbooks).where(and(activeRows.cashbooks, eq(cashbooks.id, options.cashbookId))).for("update");
-      if (!book || book.closedAt || book.year !== year.year || (book.accountId != null && book.accountId !== accountId)) throw new FiscalYearError(`Bitte ein offenes Kassenbuch des Jahres ${year.year} ohne anderes Konto wählen.`);
-      await tx.update(cashbooks).set({ accountId, ownerId: await systemUserId(tx) }).where(eq(cashbooks.id, book.id));
+      // Personeneigene Kassenbücher anderer Personen dürfen auch durch Admins nicht übernommen werden (ORL-013).
+      if (!book || book.closedAt || book.year !== year.year || (book.accountId != null && book.accountId !== accountId) || (book.ownerId !== user.id && book.ownerId !== sysId)) throw new FiscalYearError(`Bitte ein offenes Kassenbuch des Jahres ${year.year} ohne anderes Konto wählen.`);
+      await tx.update(cashbooks).set({ accountId, ownerId: sysId }).where(eq(cashbooks.id, book.id));
       await cashbookActivityEntry(tx, user, book.id, null, "settings", { before: { accountId: book.accountId }, after: { accountId }, comment: `Dem Haushaltsjahr ${year.year} zugeordnet` });
     } else {
-      const [book] = await tx.insert(cashbooks).values({ name: `Kassenbuch ${account.name} ${year.year}`.slice(0, 120), year: year.year, ownerId: await systemUserId(tx), config: defaultCashbookConfig, accountId }).returning();
+      const [book] = await tx.insert(cashbooks).values({ name: `Kassenbuch ${account.name} ${year.year}`.slice(0, 120), year: year.year, ownerId: sysId, config: defaultCashbookConfig, accountId }).returning();
       await cashbookActivityEntry(tx, user, book.id, null, "created", { name: book.name, year: book.year, accountId });
     }
 
@@ -246,6 +248,8 @@ async function emptyBoardBlockers(list: Board[], reader: Pick<typeof db, "select
     if (board.closedAt) problems.push(`Das Antragsboard „${board.name}“ ist gesperrt.`);
     const [card] = await reader.select({ id: cards.id }).from(cards).where(eq(cards.boardId, board.id)).limit(1);
     if (card) problems.push(`Auf dem Antragsboard „${board.name}“ gibt es bereits Karten (auch im Papierkorb).`);
+    const [bin] = await reader.select({ id: trashEntries.id }).from(trashEntries).where(and(inArray(trashEntries.kind, ["card", "attachment"]), inArray(trashEntries.state, ["trashed", "purging"]), sql`${trashEntries.context}->>'boardId' = ${String(board.id)}`)).limit(1);
+    if (bin) problems.push(`Im Papierkorb des Antragsboards „${board.name}“ liegen noch Karten oder Dateien.`);
     const [form] = await reader.select({ boardId: boardInstructionForms.boardId }).from(boardInstructionForms).where(eq(boardInstructionForms.boardId, board.id)).limit(1);
     if (form) problems.push(`Für das Antragsboard „${board.name}“ ist ein Anweisungsformular hinterlegt.`);
   }
@@ -404,6 +408,7 @@ export async function transferCards(user: User, cardIds: number[], targetBoardId
     const targetYear = await lockOpenYear(tx, target.fiscalYearId);
     const [status] = await tx.select().from(boardStatuses).where(and(activeRows.boardStatuses, eq(boardStatuses.id, targetStatusId), eq(boardStatuses.boardId, target.id)));
     if (!status) throw new FiscalYearError("Bitte eine Spalte des Zielboards wählen.");
+    if (finalStatusIds(target).includes(status.id)) throw new FiscalYearError("Offene Karten können nicht direkt in eine Abschlussspalte übertragen werden.");
     const allowed = (await tx.select({ accountId: boardAccounts.accountId }).from(boardAccounts).where(eq(boardAccounts.boardId, target.id))).map(row => row.accountId);
     const hints: string[] = [];
     const [{ value: maxPosition }] = await tx.select({ value: max(cards.position) }).from(cards).where(and(eq(cards.boardId, target.id), eq(cards.statusId, status.id)));
@@ -411,14 +416,25 @@ export async function transferCards(user: User, cardIds: number[], targetBoardId
     for (const id of ids) {
       const [card] = await tx.select().from(cards).where(and(activeRows.cards, eq(cards.id, id))).for("update");
       if (!card) throw new FiscalYearError("Eine Karte ist nicht mehr verfügbar. Bitte neu laden.");
+      if (status.isLockColumn && !card.lockedAt) throw new FiscalYearError(`Karte ${card.number ?? card.id} ist nicht gesperrt und kann nicht in eine Sperrspalte übertragen werden.`);
       const [source] = await tx.select().from(boards).where(eq(boards.id, card.boardId)).for("update");
       if (!source?.isApplicationBoard || source.fiscalYearId == null || source.closedAt || source.id === target.id) throw new FiscalYearError(`Karte ${card.number ?? card.id} liegt nicht auf einem offenen Antragsboard eines anderen Haushaltsjahres.`);
       const sourceYear = await lockOpenYear(tx, source.fiscalYearId);
       if (sourceYear.id === targetYear.id) throw new FiscalYearError("Bitte ein Antragsboard eines anderen Haushaltsjahres wählen.");
       if (finalStatusIds(source).includes(card.statusId)) throw new FiscalYearError(`Karte ${card.number ?? card.id} ist bereits abgeschlossen, verfallen, abgelehnt oder zurückgezogen.`);
+      // Einträge im Datei-Papierkorb der Karte wandern mit auf das Zielboard, damit das alte Board
+      // keinen Zugriff auf fremde Dateien behält und Wiederherstellungen weiter möglich bleiben.
+      const trashedFiles = await tx.select({ id: trashEntries.id, state: trashEntries.state }).from(trashEntries)
+        .where(and(eq(trashEntries.kind, "attachment"), inArray(trashEntries.state, ["trashed", "purging"]), sql`${trashEntries.context}->>'cardId' = ${String(card.id)}`))
+        .orderBy(asc(trashEntries.id)).for("update");
+      if (trashedFiles.some((entry) => entry.state === "purging")) throw new FiscalYearError(`Für Karte ${card.number ?? card.id} läuft gerade eine endgültige Dateilöschung. Bitte kurz warten.`);
       await tx.execute(sql`select set_config('orlina.year_transfer', ${String(card.id)}, true)`);
       await tx.update(cards).set({ boardId: target.id, statusId: status.id, position: position++, updatedAt: new Date() }).where(eq(cards.id, card.id));
       await tx.execute(sql`select set_config('orlina.year_transfer', '', true)`);
+      if (trashedFiles.length) {
+        await tx.update(trashEntries).set({ context: sql`jsonb_set(${trashEntries.context}, '{boardId}', to_jsonb(${target.id}::integer))` })
+          .where(inArray(trashEntries.id, trashedFiles.map((entry) => entry.id)));
+      }
       await tx.insert(cardActivity).values({ cardId: card.id, userId: user.id, type: "status", detail: `In das Haushaltsjahr ${targetYear.year} übertragen: ${source.name} → ${target.name} (${status.name})` });
       const plan = await tx.execute<{ allocations: { accountId?: number | null }[] }>(sql`select allocations from card_budget_plans where card_id = ${card.id}`);
       const planned = (plan.rows[0]?.allocations ?? []).map(row => row.accountId).filter((value): value is number => value != null);
@@ -467,13 +483,19 @@ export async function moveCashbookEntries(user: User, entryIds: number[], target
   if (!ids.length || ids.length > 500 || !ids.every(validId) || !validId(targetCashbookId)) throw new FiscalYearError("Bitte Vorgänge und Ziel-Kassenbuch auswählen.");
   const result = await db.transaction(async tx => {
     await lockLiveAdmin(tx, user);
-    const [target] = await tx.select().from(cashbooks).where(and(activeRows.cashbooks, eq(cashbooks.id, targetCashbookId))).for("update");
-    if (!target || target.closedAt || target.accountId == null) throw new FiscalYearError("Bitte ein offenes Kassenbuch mit Konto als Ziel wählen.");
-    const [first] = await tx.select().from(cashbookEntries).where(eq(cashbookEntries.id, ids[0]));
+    const sysId = await systemUserId(tx);
+    const [first] = await tx.select({ cashbookId: cashbookEntries.cashbookId }).from(cashbookEntries).where(eq(cashbookEntries.id, ids[0]));
     if (!first) throw new FiscalYearError("Ein Vorgang ist nicht mehr verfügbar. Bitte neu laden.");
-    const [source] = await tx.select().from(cashbooks).where(and(activeRows.cashbooks, eq(cashbooks.id, first.cashbookId))).for("update");
-    if (!source || source.closedAt || source.accountId !== target.accountId || target.year <= source.year) throw new FiscalYearError("Vorgänge können nur in ein späteres, offenes Kassenbuch desselben Kontos verschoben werden.");
-    if (await isAccountYearArchived(target.accountId, target.year, tx)) throw new FiscalYearError("Das Ziel-Kassenbuch gehört zu einem archivierten Jahr.");
+    // Beide Kassenbücher in aufsteigender ID-Reihenfolge sperren (Deadlock-Schutz).
+    const pairIds = [...new Set([first.cashbookId, targetCashbookId])].sort((a, b) => a - b);
+    const lockedBooks = await tx.select().from(cashbooks).where(and(activeRows.cashbooks, inArray(cashbooks.id, pairIds))).orderBy(asc(cashbooks.id)).for("update");
+    const target = lockedBooks.find((book) => book.id === targetCashbookId);
+    const source = lockedBooks.find((book) => book.id === first.cashbookId);
+    // Nur Kassenbücher, die der Admin selbst verwaltet (System-Kassenbücher der Haushaltsjahre oder eigene).
+    const canManage = (book: typeof cashbooks.$inferSelect | undefined) => !!book && (book.ownerId === sysId || book.ownerId === user.id);
+    if (!target || target.closedAt || target.accountId == null || !canManage(target)) throw new FiscalYearError("Bitte ein offenes Kassenbuch mit Konto als Ziel wählen.");
+    if (!source || source.closedAt || source.accountId !== target.accountId || target.year <= source.year || !canManage(source)) throw new FiscalYearError("Vorgänge können nur in ein späteres, offenes Kassenbuch desselben Kontos verschoben werden.");
+    if (await isAccountYearArchived(source.accountId, source.year, tx) || await isAccountYearArchived(target.accountId, target.year, tx)) throw new FiscalYearError("Das Ziel-Kassenbuch gehört zu einem archivierten Jahr.");
     const all = await tx.select().from(cashbookEntries).where(eq(cashbookEntries.cashbookId, source.id)).for("update");
     const moving = new Map<number, EntryRow>();
     for (const id of ids) {
@@ -524,6 +546,10 @@ async function boardBlockers(tx: Tx, board: Board) {
   return problems;
 }
 
+/** Namensräume der Sperr-Wartesperren (wie closed_resource_wait in Migration 0141). */
+const CLOSE_BOARD_LOCK_NS = 0x4342;
+const CLOSE_CASHBOOK_LOCK_NS = 0x434b;
+
 export async function closeApplicationBoard(user: User, boardId: number, confirmation: unknown) {
   requireActiveAdmin(user); requireWord(confirmation, CLOSE_WORD);
   if (!validId(boardId)) throw new FiscalYearError("Ungültiges Board.");
@@ -533,6 +559,8 @@ export async function closeApplicationBoard(user: User, boardId: number, confirm
     if (!board?.isApplicationBoard || board.fiscalYearId == null) throw new FiscalYearError("Nur Antragsboards eines Haushaltsjahres können gesperrt werden.");
     if (board.closedAt) throw new FiscalYearError("Dieses Antragsboard ist bereits gesperrt.");
     await lockOpenYear(tx, board.fiscalYearId);
+    // Wartet auf laufende Änderungen unter dem Board (geteilte Sperre im Trigger closed_parent).
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(${CLOSE_BOARD_LOCK_NS}, ${board.id})`);
     const problems = await boardBlockers(tx, board);
     if (problems.length) throw new FiscalYearError(`Das Antragsboard kann noch nicht gesperrt werden:\n${problems.join("\n")}`);
     await tx.update(boards).set({ closedAt: new Date(), closedBy: user.id }).where(eq(boards.id, board.id));
@@ -554,6 +582,7 @@ export async function closeCashbook(user: User, cashbookId: number, confirmation
     const [book] = await tx.select().from(cashbooks).where(and(activeRows.cashbooks, eq(cashbooks.id, cashbookId))).for("update");
     if (!book) throw new FiscalYearError("Das Kassenbuch ist nicht verfügbar.");
     if (book.closedAt) throw new FiscalYearError("Dieses Kassenbuch ist bereits gesperrt.");
+    await tx.execute(sql`SELECT pg_advisory_xact_lock(${CLOSE_CASHBOOK_LOCK_NS}, ${book.id})`);
     const year = await yearOfAccount(tx, book.accountId, book.year);
     if (!year) throw new FiscalYearError("Nur Kassenbücher eines Kontos in einem Haushaltsjahr können gesperrt werden.");
     if (year.archivedAt) throw new FiscalYearError("Das Haushaltsjahr ist archiviert.");

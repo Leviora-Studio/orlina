@@ -86,21 +86,24 @@ export async function writeBudgetPositions(tx: Tx, card: Card, input: unknown, r
       if (!visible.has(field) && row[key] !== (before?.[key] ?? null)) throw new BudgetValidationError(`Feld '${field}' ist auf diesem Board nicht aktiviert.`);
     }
   }
-  for (const row of old.filter((r) => !rows.some((n) => n.id === r.id))) {
-    if (Object.entries(BUDGET_FIELDS).some(([key, field]) => !visible.has(field) && row[key as keyof BudgetPosition] != null)) throw new BudgetValidationError("Position enthält ausgeblendete Felder und kann nicht entfernt werden.");
+  // Unabhängig davon, ob das ausgeblendete Feld NULL oder befüllt ist (kein Existenzorakel).
+  if (old.some((r) => !rows.some((n) => n.id === r.id)) && AMOUNT_KEYS.some((key) => !visible.has(BUDGET_FIELDS[key]))) {
+    throw new BudgetValidationError("Position enthält ausgeblendete Felder und kann nicht entfernt werden.");
   }
   // The editor prefills position 1 from the card, but visible fields may already
   // be edited before the first save. Revision and hidden-field checks above
   // still protect concurrent changes and values the user cannot edit.
   const ids = [...new Set(rows.map((r) => r.accountId))];
   const valid = await tx.select({ id: accounts.id }).from(accounts).where(trashAnd(activeRows.accounts, inArray(accounts.id, ids))).for("key share");
-  if (valid.length !== ids.length) throw new BudgetValidationError("Ein ausgewähltes Konto existiert nicht mehr. Bitte für jede Position ein gültiges Konto wählen.");
-  // Wie beim direkten Konto und der Einplanung: nur die Konten des Boards (Auswahl, sonst Haushaltsjahr).
-  // Bereits gespeicherte Konten bleiben so oft zulässig, wie sie schon vorkommen.
+  // Wie beim direkten Konto und der Einplanung: nur vorhandene, für das Board freigegebene Konten
+  // (einheitliche Meldung gegen globales Konten-Existenzorakel). Bereits gespeicherte Konten bleiben
+  // so oft zulässig, wie sie schon vorkommen.
   const [board] = await tx.select({ id: boards.id, fiscalYearId: boards.fiscalYearId }).from(boards).where(eq(boards.id, card.boardId));
   const allowed = board ? await boardAllowedAccountIds(board, tx) : [];
   const stored = old.length ? old.map((r) => ({ accountId: r.accountId })) : card.accountId != null ? [{ accountId: card.accountId }] : [];
-  if (allowed !== null && !withinGrandfathered(rows, stored, allowed)) throw new BudgetValidationError("Bitte nur Konten wählen, die für dieses Board freigegeben sind.");
+  if (valid.length !== ids.length || (allowed !== null && !withinGrandfathered(rows, stored, allowed))) {
+    throw new BudgetValidationError("Bitte für jede Position ein vorhandenes, für dieses Board freigegebenes Konto wählen.");
+  }
   let totals;
   try { totals = budgetTotals(rows); } catch (e) { throw new BudgetValidationError((e as Error).message); }
   const single = canReturnToSingle(rows);

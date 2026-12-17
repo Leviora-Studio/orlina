@@ -7,6 +7,7 @@ import { db } from "@/lib/db";
 import { users } from "@/lib/db/schema";
 import { getCurrentUser } from "@/lib/auth";
 import { avatarAbsPath } from "@/lib/avatar";
+import { canViewAvatar } from "@/lib/avatar-visibility";
 import { parseApiId } from "@/lib/api";
 import { rateLimit } from "@/lib/rate-limit";
 
@@ -24,6 +25,8 @@ export async function GET(
   const { userId } = await params;
   const uid = parseApiId(userId);
   if (uid == null) return new Response("Not found", { status: 404 });
+  // Nur bei gemeinsamer Gruppe oder Ressource (fehlend und fremd antworten gleich).
+  if (!(await canViewAvatar(me, uid))) return new Response("Not found", { status: 404 });
   // Das Systemkonto ist keine Person (kein Profilbild). Deaktivierte Konten
   // bleiben abrufbar: Nutzerverwaltung und Verläufe zeigen sie weiter mit Bild.
   const [u] = await db

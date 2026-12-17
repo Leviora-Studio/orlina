@@ -68,12 +68,47 @@ export function draftFromVersion(version: ApplicationVersion, items: Application
 
 /**
  * Entwurf für den Status-Link (Änderung, Neu stellen): ohne Kontakt-E-Mail und IBAN.
- * Wer nur den Status-Link kennt, soll diese Angaben nicht in einen neuen, frei
- * abrufbaren Entwurf kopieren können; Antragstellende geben sie erneut ein.
+ * Wer nur den Status-Link kennt, soll diese Angaben sowie am Board ausgeblendete Felder
+ * nicht in einen neuen, frei abrufbaren Entwurf kopieren können; Antragstellende geben
+ * sie bei Bedarf erneut ein.
  */
-export function publicDraftFromVersion(version: ApplicationVersion, items: ApplicationItem[]): DraftData {
+export function publicDraftFromVersion(
+  version: ApplicationVersion,
+  items: ApplicationItem[],
+  visible?: ReadonlySet<string>,
+): DraftData {
   const data = draftFromVersion(version, items);
-  return { ...data, applicant: { ...data.applicant, email: "" }, payee: { ...data.payee, iban: "" } };
+  const hideApplicant = visible != null && !visible.has("applicant");
+  const hideEventDate = visible != null && !visible.has("event_date");
+  const hideAnnexA = visible != null && !visible.has("annex_a");
+  const hideAnnexB = visible != null && !visible.has("annex_b");
+  const hideFinancePdf = visible != null && !visible.has("finance_request");
+  const hideAnnexADetails = hideAnnexA || hideFinancePdf;
+  return {
+    ...data,
+    applicant: { name: hideApplicant ? "" : data.applicant.name, email: "" },
+    event: { ...data.event, date: hideEventDate ? "" : data.event.date },
+    items: data.items.map((item) =>
+      item.invoice && (hideAnnexA || hideAnnexADetails)
+        ? {
+            ...item,
+            productName: hideAnnexA ? "" : item.productName,
+            productUrl: hideAnnexADetails ? "" : item.productUrl,
+            offers: hideAnnexADetails ? [] : item.offers,
+            offerReason: hideAnnexADetails ? "" : item.offerReason,
+          }
+        : item,
+    ),
+    payee: hideAnnexB
+      ? { holder: "", iban: "", bank: "", reason: "" }
+      : {
+          ...data.payee,
+          holder: hideApplicant && !data.holderTouched ? "" : data.payee.holder,
+          iban: "",
+          reason: hideFinancePdf ? "" : data.payee.reason,
+        },
+    holderTouched: hideAnnexB ? false : data.holderTouched,
+  };
 }
 
 export const itemTotals = (items: Pick<ApplicationItem, "annex" | "requestedCents" | "approvedCents">[]) => {
@@ -89,12 +124,35 @@ export const itemTotals = (items: Pick<ApplicationItem, "annex" | "requestedCent
 };
 
 /**
- * Fingerabdruck der Daten, die ein Bescheid wiedergibt (Entscheidung, aktuelle
- * Fassung, genehmigte Beträge, Haushaltstitel je Position, Hinweis). Weicht er ab, ist der Bescheid veraltet.
+ * Fingerabdruck der Daten, die ein Bescheid wiedergibt (Entscheidung, aktuelle Fassung,
+ * genehmigte Beträge, Haushaltstitel je Position, sichtbarer Hinweis, sichtbare Nummer,
+ * Titel sowie Sichtbarkeit von Antragsteller/Anlage A). Weicht er ab, ist der Bescheid veraltet.
  */
-export function decisionFingerprint(input: { decision: string; versionId: number; items: Pick<ApplicationItem, "id" | "approvedCents">[]; applicantNote: string | null; titles?: ReadonlyMap<number, string> }): string {
-  // Eingeplante Haushaltstitel je Position (Migration 0131) stehen im Bescheid. Positionen
-  // ohne Titel behalten das bisherige Format, damit ältere Bescheide aktuell bleiben.
-  const lines = [input.decision, `v${input.versionId}`, ...input.items.map((item) => { const title = input.titles?.get(item.id); return `${item.id}:${item.approvedCents ?? "-"}${title ? `:ht=${title}` : ""}`; }), `note:${(input.applicantNote ?? "").trim()}`];
+export function decisionFingerprint(input: {
+  decision: string;
+  versionId: number;
+  items: Pick<ApplicationItem, "id" | "approvedCents">[];
+  applicantNote: string | null;
+  titles?: ReadonlyMap<number, string>;
+  number?: string | null;
+  title?: string;
+  annexAVisible?: boolean;
+  applicantVisible?: boolean;
+}): string {
+  // Eingeplante Haushaltstitel je Position (Migration 0131) stehen im Bescheid.
+  const lines = [
+    input.decision,
+    `v${input.versionId}`,
+    ...input.items.map((item) => { const title = input.titles?.get(item.id); return `${item.id}:${item.approvedCents ?? "-"}${title ? `:ht=${title}` : ""}`; }),
+    `note:${(input.applicantNote ?? "").trim()}`,
+  ];
+  if (input.number !== undefined || input.title !== undefined || input.annexAVisible !== undefined || input.applicantVisible !== undefined) {
+    lines.push(
+      `number:${input.number ?? ""}`,
+      `title:${input.title ?? ""}`,
+      `annexA:${input.annexAVisible ? "1" : "0"}`,
+      `applicant:${input.applicantVisible ? "1" : "0"}`,
+    );
+  }
   return createHash("sha256").update(lines.join("\n")).digest("hex");
 }

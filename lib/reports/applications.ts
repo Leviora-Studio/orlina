@@ -14,7 +14,7 @@ import { formatCents } from "@/lib/money";
 import { ReportPdf } from "./pdf";
 import { portalCoverRows } from "@/lib/application-portal/report";
 import { verifyStoredApplicationPdf } from "@/lib/application-portal/verify";
-import { requireMeeting, visibleTopics } from "@/lib/meetings/access";
+import { liveMeetingUser, requireMeeting, visibleTopics } from "@/lib/meetings/access";
 import { agendaTopics } from "@/lib/meetings/agenda";
 import { currentResultProtocol, protocolBytes } from "@/lib/meetings/result-protocol";
 import { getFinanceBoardById, canAccessFinanceBoard } from "@/lib/finance";
@@ -34,10 +34,12 @@ export async function reportImage(bytes:Uint8Array,filename:string):Promise<Buff
   } catch { throw error; }
 }
 
-async function addApplications(report:ReportPdf,user:User,ids:number[]) {
+async function addApplications(report:ReportPdf,user:User,ids:number[]):Promise<Set<number>> {
+  const accessedBoards=new Set<number>();
   for(const id of [...new Set(ids)]){
     const [card]=await db.select().from(cards).where(and(activeRows.cards,eq(cards.id,id)));const board=card?await getBoardById(card.boardId):null;
     if(!card||!board||!await canAccessBoard(user,board)){await report.facts("Antrag nicht freigegeben","Zugriffsgrenze",[["Hinweis","Der Quellantrag oder seine Unterlagen sind für dich nicht verfügbar."]]);continue;}
+    accessedBoards.add(board.id);
     const visible=await getVisibleFieldKeys(board.id),number=visible.has("number")?card.number??"Ohne Antragsnummer":"Antrag";
     const [plan]=board.isApplicationBoard?await db.select().from(cardBudgetPlans).where(and(activeRows.cardBudgetPlans,eq(cardBudgetPlans.cardId,id))):[];
     const positions=card.budgetMode==="positions"?await db.select().from(cardBudgetPositions).where(and(activeRows.cardBudgetPositions,eq(cardBudgetPositions.cardId,id))):[];
@@ -64,18 +66,35 @@ async function addApplications(report:ReportPdf,user:User,ids:number[]) {
       else throw new Error(`Die Unterlage „${file.filename}“ hat ein nicht unterstütztes Dateiformat.`);
     }
   }
+  return accessedBoards;
+}
+async function recheckSourceBoards(live:User,boardIds:ReadonlySet<number>){
+  for(const boardId of boardIds){
+    const board=await getBoardById(boardId);
+    if(!board||!await canAccessBoard(live,board))throw new Error("Kein Zugriff auf mindestens ein Quellantragsboard.");
+  }
 }
 export async function buildMeetingApplications(user:User,id:number,modules:("applications"|"protocols")[]) {
   const meeting=await requireMeeting(user,id),topics=agendaTopics(await visibleTopics(user,id),meeting),ids=topics.flatMap(t=>t.isFinanceItem&&t.financeCardId!=null&&["scheduled","treated"].includes(t.state)&&(t.parentId==null||["scheduled","treated"].includes(topics.find(p=>p.id===t.parentId)?.state??""))?[t.financeCardId]:[]),report=await ReportPdf.create(`Sitzungsunterlagen ${meeting.title}`);
   report.cover("Finanzanträge und Sitzungsunterlagen",`${meeting.committee} / ${meeting.title}`,[`${ids.length} zugängliche Finanzanträge in Tagesordnungsreihenfolge`,...modules.map((m,i)=>`${i+1}. ${m==="applications"?"Finanzanträge und Anlagen":"Ergebnisprotokoll"}`)]);
-  for(const section of modules){if(section==="applications"){report.cover("Finanzanträge und Anlagen",meeting.title,["Je Antrag: Deckblatt, Antragsbescheid, Finanzantrag, Anlage A, Anlage B und Studierendenausweis, soweit vorhanden und freigegeben."]);await addApplications(report,user,ids);if(!ids.length)await report.facts("Keine Finanzanträge",meeting.title,[["Hinweis","In der zugänglichen Tagesordnung sind keine Finanzanträge eingeplant."]]);}else{report.cover("Ergebnisprotokoll",meeting.title);const protocol=await currentResultProtocol(id);if(!protocol)throw new Error("Für diese Sitzung wurde noch kein Ergebnisprotokoll hochgeladen. Wähle nur Finanzanträge oder lade zuerst das Protokoll hoch.");await report.append(await protocolBytes(protocol),protocol.filename,1);}}
-  return report.finish();
+  let accessedBoards=new Set<number>();
+  for(const section of modules){if(section==="applications"){report.cover("Finanzanträge und Anlagen",meeting.title,["Je Antrag: Deckblatt, Antragsbescheid, Finanzantrag, Anlage A, Anlage B und Studierendenausweis, soweit vorhanden und freigegeben."]);accessedBoards=await addApplications(report,user,ids);if(!ids.length)await report.facts("Keine Finanzanträge",meeting.title,[["Hinweis","In der zugänglichen Tagesordnung sind keine Finanzanträge eingeplant."]]);}else{report.cover("Ergebnisprotokoll",meeting.title);const protocol=await currentResultProtocol(id);if(!protocol)throw new Error("Für diese Sitzung wurde noch kein Ergebnisprotokoll hochgeladen. Wähle nur Finanzanträge oder lade zuerst das Protokoll hoch.");await report.append(await protocolBytes(protocol),protocol.filename,1);}}
+  const output=await report.finish();
+  // Nach dem langsamen Zusammenstellen mit dem aktuellen Stand der Person erneut prüfen (Sitzung + Quellboards).
+  const live=await liveMeetingUser(user);
+  await requireMeeting(live,id);
+  await recheckSourceBoards(live,accessedBoards);
+  return output;
 }
 export async function buildFinanceApplications(user:User,id:number) {
   const fb=await getFinanceBoardById(id);if(!fb||!await canAccessFinanceBoard(user,fb))throw new Error("Kein Zugriff auf die Finanzübersicht.");
   const data=await loadFinanceData(fb),report=await ReportPdf.create(`Antragsunterlagen ${fb.name}`);
   report.cover("Antragsunterlagen",fb.name,[`${data.cardRows.length} Anträge aus der Antragsübersicht`,"Je Antrag: Deckblatt, Antragsbescheid, Finanzantrag, Anlage A, Anlage B und Studierendenausweis, soweit vorhanden und freigegeben."]);
   report.cover("Finanzanträge und Anlagen",fb.name);
-  await addApplications(report,user,data.cardRows.map(c=>c.id));if(!data.cardRows.length)await report.facts("Keine Anträge",fb.name,[["Hinweis","In dieser Finanzübersicht sind keine Anträge vorhanden."]]);
-  return report.finish();
+  const accessedBoards=await addApplications(report,user,data.cardRows.map(c=>c.id));if(!data.cardRows.length)await report.facts("Keine Anträge",fb.name,[["Hinweis","In dieser Finanzübersicht sind keine Anträge vorhanden."]]);
+  const output=await report.finish();
+  const live=await liveMeetingUser(user).catch(()=>null),current=await getFinanceBoardById(id);
+  if(!live||!current||!await canAccessFinanceBoard(live,current))throw new Error("Kein Zugriff auf die Finanzübersicht.");
+  await recheckSourceBoards(live,accessedBoards);
+  return output;
 }

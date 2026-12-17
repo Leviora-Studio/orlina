@@ -17,7 +17,7 @@ type UserLite = {
   email: string | null;
   role: Role;
   isActive: boolean;
-  avatarPath: string | null;
+  hasAvatar: boolean;
 };
 
 const ROLE_LABEL: Record<Role, string> = {
@@ -57,7 +57,7 @@ export function UserRow({
         <div className="flex min-w-0 items-center gap-3">
           <Avatar
             username={name}
-            src={user.avatarPath ? `/api/avatar/${user.id}` : null}
+            src={user.hasAvatar ? `/api/avatar/${user.id}` : null}
             size={36}
           />
           <div>

@@ -51,3 +51,18 @@ export function isCardAttachmentVisible(
   const field = CARD_ATTACHMENT_FIELD[attachment.kind as AttachmentKind];
   return !!field && visible.has(field);
 }
+
+/** Dateibereiche einer Karte, deren Dateien in Ordnern organisiert werden können. */
+export const FOLDER_ATTACHMENT_AREAS: readonly CardAttachmentVisibility[] = [
+  { kind: "other", uploadPurpose: null },
+  { kind: "other", uploadPurpose: "receipt" },
+  { kind: "finance_request", uploadPurpose: null },
+  { kind: "annex_a", uploadPurpose: null },
+  { kind: "annex_b", uploadPurpose: null },
+  { kind: "student_card", uploadPurpose: null },
+];
+
+/** Ist mindestens ein Dateifeld der Karte sichtbar (relevant für Ordner-Anzeige und -Anlage)? */
+export function hasVisibleAttachmentField(visible: ReadonlySet<string>): boolean {
+  return FOLDER_ATTACHMENT_AREAS.some((area) => isCardAttachmentVisible(area, visible));
+}

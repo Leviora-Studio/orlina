@@ -5,6 +5,7 @@ import { and as trashAnd } from "drizzle-orm";
 import {and,eq,isNull} from "drizzle-orm";
 import {db} from "@/lib/db";
 import {applicationFormModules,boards,boardStatuses,locations,type User} from "@/lib/db/schema";
+import {isLiveAdmin} from "@/lib/authz";
 import {missingBoardFields,requiredLocationFieldKeys} from "@/lib/location-board-fields";
 import {boardRoleIssues} from "@/lib/application-board-roles";
 export type ApplicationModule="locations"|"finance";
@@ -20,6 +21,7 @@ export async function setApplicationModule(user:User,module:ApplicationModule,en
  if(!["locations","finance"].includes(module)||!Number.isSafeInteger(revision)||revision<0||typeof enabled!=="boolean")throw new ApplicationModuleError("Ungültige Moduländerung.");
  if(confirmation!==(enabled?"BESTÄTIGEN":"DEAKTIVIEREN"))throw new ApplicationModuleError(`Bitte ${enabled?"BESTÄTIGEN":"DEAKTIVIEREN"} genau so eingeben.`);
  return db.transaction(async tx=>{
+  if(!await isLiveAdmin(tx,user.id))throw new ApplicationModuleError("Nur Administrationskonten dürfen Formularmodule verwalten.");
   const [state]=await tx.select().from(applicationFormModules).where(eq(applicationFormModules.id,1)).for("update");
   if(!state||state.revision!==revision)throw new ApplicationModuleError("Die Module wurden zwischenzeitlich geändert. Bitte die Seite aktualisieren.");
   if(enabled){

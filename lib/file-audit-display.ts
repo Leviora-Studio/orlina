@@ -98,6 +98,13 @@ const folderLabel = (value: unknown) => {
   return name ?? "Ordner (nicht mehr vorhanden)";
 };
 
+/** Dateibereiche einer Karte, deren Dateien in Ordnern liegen können. */
+const FOLDER_FILE_AREAS: { kind: string; uploadPurpose: string | null }[] = [
+  { kind: "other", uploadPurpose: null }, { kind: "other", uploadPurpose: "receipt" },
+  { kind: "finance_request", uploadPurpose: null }, { kind: "annex_a", uploadPurpose: null },
+  { kind: "annex_b", uploadPurpose: null }, { kind: "student_card", uploadPurpose: null },
+];
+
 /**
  * Projektion für die Anzeige. `isVisible` entscheidet anhand von Art/Zweck, ob
  * das Dateifeld aktuell sichtbar ist; ausgeblendete Felder zeigen nur einen
@@ -107,7 +114,13 @@ export function projectFileAudit(row: AuditRowLike, options: { isVisible: (file:
   const action = FILE_AUDIT_ACTION_LABELS[row.action as FileAuditAction] ?? row.action;
   const actor = row.actorKind === "public" ? options.publicActor : row.actorKind === "system" ? "System" : row.actorName ?? "Nicht mehr verfügbar";
   const base = { id: row.id, createdAt: row.createdAt, action, actor };
-  if (row.action === "folder_create") return { ...base, hidden: false, filename: null, area: null, folder: row.folderName, size: null, mime: null, sha256: "", lines: [] };
+  if (row.action === "folder_create") {
+    // Ordnernamen nur, wenn mindestens ein Dateibereich der Karte sichtbar ist.
+    const anyArea = FOLDER_FILE_AREAS.some((area) => options.isVisible({ ...area, fileTable: row.fileTable }));
+    return anyArea
+      ? { ...base, hidden: false, filename: null, area: null, folder: row.folderName, size: null, mime: null, sha256: "", lines: [] }
+      : { ...base, hidden: true, filename: null, area: null, folder: null, size: null, mime: null, sha256: "", lines: ["Ordner in einem ausgeblendeten Feld."] };
+  }
   const hidden = row.kind != null && !options.isVisible({ kind: row.kind, uploadPurpose: row.uploadPurpose, fileTable: row.fileTable });
   if (hidden) return { ...base, hidden: true, filename: null, area: null, folder: null, size: null, mime: null, sha256: "", lines: ["Datei in einem ausgeblendeten Feld."] };
   const d = row.details ?? {};
@@ -127,7 +140,9 @@ export function projectFileAudit(row: AuditRowLike, options: { isVisible: (file:
   }
   if (d.filenameBefore != null) lines.push(`Umbenannt: ${str(d.filenameBefore)} → ${str(d.filenameAfter)}`);
   if ("folderBefore" in d || "folderAfter" in d) lines.push(`Verschoben: ${folderLabel(d.folderBefore)} → ${folderLabel(d.folderAfter)}`);
-  if (d.kindBefore != null) lines.push(`Bereich: ${cardFileAreaLabel(str(d.kindBefore))} → ${cardFileAreaLabel(str(d.kindAfter))}`);
+  if (d.kindBefore != null) lines.push(fieldVisible({ kind: str(d.kindBefore) ?? "other" })
+    ? `Bereich: ${cardFileAreaLabel(str(d.kindBefore))} → ${cardFileAreaLabel(str(d.kindAfter))}`
+    : `Bereich: ausgeblendetes Feld → ${cardFileAreaLabel(str(d.kindAfter))}`);
   if (d.originalFilename != null) lines.push(`Ursprünglicher Dateiname: ${str(d.originalFilename)}`);
   const sourceFile = d.sourceFile as Record<string, unknown> | undefined;
   if (sourceFile?.filename != null) {

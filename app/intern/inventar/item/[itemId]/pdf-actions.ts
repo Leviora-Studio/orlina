@@ -14,11 +14,12 @@ import { isDbId } from "@/lib/db-id";
 import {
   canEditInventoryBoard,
   getInventoryBoardById,
+  lockLiveInventoryWriter,
 } from "@/lib/inventory";
 import { getInventoryItemById } from "@/lib/inventory-items";
 import { getInventoryAttachmentById } from "@/lib/inventory-attachments";
-import { absPath, deleteStoredFile, saveNamedBuffer } from "@/lib/attachments";
-import { allowRequest } from "@/lib/rate-limit";
+import { absPath, deleteStoredFile, saveNamedBuffer, withPdfSuffix } from "@/lib/attachments";
+import { rateLimit } from "@/lib/rate-limit";
 import { applyEditsAndSign, pdfErrorSummary } from "@/lib/pdf-apply";
 import { MAX_UPLOAD_BYTES } from "@/lib/constants";
 import { inventoryFileFields, logFileEvent, prehashStoredFile, userActor } from "@/lib/file-audit";
@@ -26,12 +27,6 @@ import type {
   SavePdfInput,
   SavePdfResult,
 } from "@/app/intern/card/[id]/pdf-actions";
-
-function withSuffix(filename: string, suffix: string): string {
-  const dot = filename.toLowerCase().lastIndexOf(".pdf");
-  const base = dot > 0 ? filename.slice(0, dot) : filename;
-  return `${base}_${suffix}.pdf`.slice(0, 180);
-}
 
 /**
  * Speichert die im In-App-Viewer vorgenommenen PDF-Änderungen (Freitext +
@@ -47,7 +42,7 @@ export async function saveInventoryPdfEditsAction(
   if (!input || !isDbId(input.attachmentId)) {
     return { ok: false, error: "Ungültige Eingabe." };
   }
-  if (!(await allowRequest(`pdf-save:${user.id}`, 30, 60_000))) {
+  if (!rateLimit(`pdf-save:${user.id}`, 30, 60_000)) {
     return { ok: false, error: "Zu viele Anfragen. Bitte kurz warten." };
   }
   const mode = input.mode === "replace" ? "replace" : "new";
@@ -96,6 +91,7 @@ export async function saveInventoryPdfEditsAction(
     const beforeSha = await prehashStoredFile("inventory_attachments", att.id, oldPath);
     try {
       await db.transaction(async (tx) => {
+        if (!(await lockLiveInventoryWriter(tx, user.id, board.id))) throw new Error("no-access");
         const [updated] = await tx
           .update(inventoryAttachments)
           .set({
@@ -114,6 +110,7 @@ export async function saveInventoryPdfEditsAction(
     } catch (error) {
       await deleteStoredFile(saved.relPath);
       if ((error as Error)?.message === "attachment-changed") return { ok: false, error: "Die PDF-Datei wurde inzwischen geändert oder gelöscht. Bitte neu öffnen." };
+      if ((error as Error)?.message === "no-access") return { ok: false, error: "Kein Zugriff." };
       console.error("[inventory-pdf-edit] replace failed:", pdfErrorSummary(error));
       return { ok: false, error: "Die PDF-Datei konnte nicht gespeichert werden." };
     }
@@ -122,7 +119,7 @@ export async function saveInventoryPdfEditsAction(
     return { ok: true, attachmentId: att.id, signed, warning };
   }
 
-  const newName = withSuffix(att.filename, noun);
+  const newName = withPdfSuffix(att.filename, noun);
   const saved = await saveNamedBuffer(
     subdir,
     newName,
@@ -132,6 +129,7 @@ export async function saveInventoryPdfEditsAction(
   let ins: { id: number };
   try {
     ins = await db.transaction(async (tx) => {
+      if (!(await lockLiveInventoryWriter(tx, user.id, board.id))) throw new Error("no-access");
       // Die Quelle muss unverändert vorhanden sein (sonst entstünde eine Kopie eines gelöschten/ersetzten Stands).
       const [current] = await tx.select({ id: inventoryAttachments.id }).from(inventoryAttachments)
         .where(and(eq(inventoryAttachments.id, att.id), eq(inventoryAttachments.itemId, item.id), eq(inventoryAttachments.path, att.path))).for("update");
@@ -156,6 +154,7 @@ export async function saveInventoryPdfEditsAction(
   } catch (error) {
     await deleteStoredFile(saved.relPath);
     if ((error as Error)?.message === "attachment-changed") return { ok: false, error: "Die PDF-Datei wurde inzwischen geändert oder gelöscht. Bitte neu öffnen." };
+    if ((error as Error)?.message === "no-access") return { ok: false, error: "Kein Zugriff." };
     console.error("[inventory-pdf-edit] copy failed:", pdfErrorSummary(error));
     return { ok: false, error: "Die PDF-Datei konnte nicht gespeichert werden." };
   }

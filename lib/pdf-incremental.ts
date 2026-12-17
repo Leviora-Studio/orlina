@@ -1,11 +1,46 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Leviora Studio
-import { PDFDict, PDFDocument, PDFName } from "pdf-lib";
+import { PDFArray, PDFDict, PDFDocument, PDFHexString, PDFName, PDFNumber, PDFRef, PDFString } from "pdf-lib";
+
+const isSignatureDict = (value: unknown): value is PDFDict => value instanceof PDFDict
+  && (value.get(PDFName.of("Type")) === PDFName.of("Sig") || value.has(PDFName.of("ByteRange")))
+  && value.has(PDFName.of("Contents"));
+/** Indirect signature dictionary, or a field/widget carrying a direct (inline) `/V << /Type /Sig … >>`. */
+const carriesSignature = (value: unknown) => isSignatureDict(value) || (value instanceof PDFDict && isSignatureDict(value.get(PDFName.of("V"))));
 
 export function documentHasSignatures(doc: PDFDocument): boolean {
-  return doc.context.enumerateIndirectObjects().some(([, value]) => value instanceof PDFDict
-    && (value.get(PDFName.of("Type")) === PDFName.of("Sig") || value.has(PDFName.of("ByteRange")))
-    && value.has(PDFName.of("Contents")));
+  return doc.context.enumerateIndirectObjects().some(([, value]) => carriesSignature(value));
+}
+
+/**
+ * Mindestens eine vollzogene Signatur: ein AcroForm-Signaturfeld (`/FT /Sig`), dessen `/V` nicht
+ * leere `/Contents` und eine syntaktisch gültige `/ByteRange` innerhalb der Datei trägt. Ein
+ * loses `/Type /Sig`-Objekt oder ein unausgefüllter Platzhalter zählt nicht.
+ */
+export function hasCompletedSignature(doc: PDFDocument, fileLength: number): boolean {
+  const acroForm = doc.catalog.lookupMaybe(PDFName.of("AcroForm"), PDFDict);
+  const fields = acroForm?.lookupMaybe(PDFName.of("Fields"), PDFArray);
+  if (!fields) return false;
+  const stack = [...fields.asArray()], seen = new Set<string>();
+  for (let visited = 0; stack.length && visited < 10_000; visited++) {
+    const entry = stack.pop()!;
+    if (entry instanceof PDFRef) { if (seen.has(entry.toString())) continue; seen.add(entry.toString()); }
+    const field = entry instanceof PDFRef ? doc.context.lookup(entry) : entry;
+    if (!(field instanceof PDFDict)) continue;
+    const kids = field.lookupMaybe(PDFName.of("Kids"), PDFArray);
+    if (kids) stack.push(...kids.asArray());
+    if (field.get(PDFName.of("FT")) !== PDFName.of("Sig")) continue;
+    const value = field.lookup(PDFName.of("V"));
+    if (!(value instanceof PDFDict)) continue;
+    const contents = value.lookup(PDFName.of("Contents")), range = value.lookup(PDFName.of("ByteRange"));
+    if (!(contents instanceof PDFHexString || contents instanceof PDFString) || !contents.asBytes().some(byte => byte !== 0)) continue;
+    if (!(range instanceof PDFArray) || range.size() !== 4) continue;
+    const [start, firstLength, second, secondLength] = range.asArray().map(item => item instanceof PDFNumber ? item.asNumber() : NaN);
+    if (![start, firstLength, second, secondLength].every(Number.isSafeInteger)) continue;
+    if (start !== 0 || firstLength <= 0 || second <= firstLength || secondLength < 0 || second + secondLength > fileLength) continue;
+    return true;
+  }
+  return false;
 }
 
 /** Append changed objects without rewriting bytes covered by existing signatures. */
@@ -13,8 +48,7 @@ export async function appendPdfRevision(pdf: Buffer, mutate: (doc: PDFDocument) 
   const doc = await PDFDocument.load(pdf, { updateMetadata: false });
   if (doc.isEncrypted) throw new Error("Verschlüsselte PDFs können nicht inkrementell signiert werden.");
   const before = new Map(doc.context.enumerateIndirectObjects().map(([ref, value]) => [ref.toString(), value.toString()]));
-  const signedObjects = new Set(doc.context.enumerateIndirectObjects().filter(([, value]) =>
-    value instanceof PDFDict && value.has(PDFName.of("ByteRange")) && value.has(PDFName.of("Contents"))).map(([ref]) => ref.toString()));
+  const signedObjects = new Set(doc.context.enumerateIndirectObjects().filter(([, value]) => carriesSignature(value)).map(([ref]) => ref.toString()));
   const previous = previousXref(pdf);
   // pdf-lib behält Objekt-Streams und Querverweis-Streams nicht als Objekte: Neue Objekte
   // dürfen deren Nummern nicht wiederverwenden (sonst zeigen komprimierte Objekte ins Leere).
@@ -63,15 +97,28 @@ export function previousXref(pdf: Buffer): { offset: number; kind: "table" | "st
   const offset = match ? Number(match[1]) : NaN;
   if (!Number.isSafeInteger(offset) || offset < 0 || offset >= pdf.length) throw new Error("Die PDF-Querverweistabelle ist nicht lesbar.");
   const read = (from: number) => pdf.subarray(from, Math.min(pdf.length, from + 4096)).toString("latin1");
-  const sizeOf = (text: string) => { const size = /\/Size\s+(\d+)/.exec(text); return size ? Number(size[1]) : 0; };
   const section = read(offset);
   if (/^xref\b/.test(section)) {
     const trailer = pdf.indexOf("trailer", offset, "latin1");
-    return { offset, kind: "table", size: trailer < 0 ? 0 : sizeOf(read(trailer).split(">>")[0]) };
+    return { offset, kind: "table", size: trailer < 0 ? 0 : topLevelSize(read(trailer)) };
   }
   // Wörterbuch bis zum Schlüsselwort „stream" (verschachtelte DecodeParms erlaubt).
   const end = section.search(/>>\s*stream\b/);
   const header = /^\d+\s+\d+\s+obj\s*<</.test(section) && end > 0 ? section.slice(0, end) : "";
-  if (/\/Type\s*\/XRef\b/.test(header)) return { offset, kind: "stream", size: sizeOf(header) };
+  if (/\/Type\s*\/XRef\b/.test(header)) return { offset, kind: "stream", size: topLevelSize(header) };
   throw new Error("Die PDF-Querverweistabelle ist nicht lesbar.");
+}
+
+/** `/Size` des ersten (äußeren) Wörterbuchs; verschachtelte Wörterbücher davor zählen nicht. */
+function topLevelSize(text: string): number {
+  let depth = 0;
+  for (let i = 0; i < text.length; i++) {
+    if (text.startsWith("<<", i)) { depth++; i++; continue; }
+    if (text.startsWith(">>", i)) { if (--depth <= 0) return 0; i++; continue; }
+    if (depth === 1 && text.startsWith("/Size", i)) {
+      const size = /^\/Size\s+(\d+)/.exec(text.slice(i, i + 32));
+      if (size) return Number(size[1]);
+    }
+  }
+  return 0;
 }

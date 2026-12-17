@@ -112,7 +112,10 @@ export async function deleteInventoryAttachmentConfirmedAction(attachmentId:numb
   const att=await getInventoryAttachmentById(attachmentId);
   const item=att?await editableItem(user,att.itemId):null;
   if(!att||!item)throw new Error(NO_ACCESS.error);
-  if(await deleteInventoryAttachment(att.id,user.id)==="changed")return {error:"Die Datei wurde inzwischen geändert. Bitte die Seite neu laden."};
+  if(att.kind==="student_card")return {error:"Der Studierendenausweis eines Leihvorgangs kann nicht einzeln gelöscht werden."};
+  const outcome=await deleteInventoryAttachment(att.id,user.id);
+  if(outcome==="forbidden")throw new Error(NO_ACCESS.error);
+  if(outcome==="changed")return {error:"Die Datei wurde inzwischen geändert. Bitte die Seite neu laden."};
   revalidatePath(`/intern/inventar/item/${item.id}`);
   revalidatePath("/intern/inventar/loan/[loanId]","page");
 }

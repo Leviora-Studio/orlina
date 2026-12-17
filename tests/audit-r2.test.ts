@@ -5,6 +5,7 @@ import "dotenv/config";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
+import { generateKeyPairSync } from "node:crypto";
 import forge from "node-forge";
 import { isCanonicalHost, isPublicHost, isSafeExternalUrl } from "../lib/url-guard";
 import { isAllowedNextcloudUrl } from "../lib/nextcloud-config";
@@ -132,7 +133,11 @@ test("ORL-R2-002: Word templates fail closed on quoted fields, deleted instructi
 });
 
 test("ORL-R2-001: .p12 files with excessive key-derivation iterations are rejected before deriving", { timeout: 120_000 }, async () => {
-  const keys = forge.pki.rsa.generateKeyPair(1024);
+  const pair = generateKeyPairSync("rsa", { modulusLength: 2048 });
+  const keys = {
+    privateKey: forge.pki.privateKeyFromPem(pair.privateKey.export({ type: "pkcs1", format: "pem" }).toString()),
+    publicKey: forge.pki.publicKeyFromPem(pair.publicKey.export({ type: "pkcs1", format: "pem" }).toString()),
+  };
   const cert = forge.pki.createCertificate();
   cert.publicKey = keys.publicKey;
   cert.serialNumber = "01";

@@ -26,7 +26,7 @@ export async function GET(
   const loanId = loan.id;
   return inventoryChangeSSE(
     request.signal,
-    (c) => c.loanId === loanId,
+    (c) => c.loanId === loanId && c.publicLoan === true,
     async () => (await getLoanByToken(token))?.id === loanId,
     quota,
   );

@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Leviora Studio
 
 import { systemUserId } from "@/lib/system-user";
+import { isLiveAdmin } from "@/lib/authz";
 import { activeRows } from "@/lib/trash-visibility";
 import { and as trashAnd } from "drizzle-orm";
 import { asc, eq } from "drizzle-orm";
@@ -141,6 +142,10 @@ export async function createBoardFromTemplate(
     : [];
 
   return executor.transaction(async (tx) => {
+    // Admin-Rolle in der schreibenden Transaktion neu prüfen (FOR SHARE).
+    if (application && !(await isLiveAdmin(tx, ownerId))) {
+      throw new BoardCreationError("Nur Administrationskonten dürfen Antragsboards erstellen.");
+    }
     // Haushaltsjahr (Migration 0119): nur offene, nicht archivierte Jahre.
     if (application?.fiscalYearId != null) {
       const [year] = await tx.select().from(fiscalYears).where(eq(fiscalYears.id, application.fiscalYearId)).for("share");

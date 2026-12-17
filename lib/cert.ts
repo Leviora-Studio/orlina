@@ -28,17 +28,6 @@ function cn(
   return typeof f?.value === "string" ? sanitizeSingleLine(f.value).slice(0, 500) || null : null;
 }
 
-/** Leaf-/Unterzeichner-Zertifikat: bevorzugt Nicht-CA, sonst das erste. */
-function pickLeaf(certs: forge.pki.Certificate[]): forge.pki.Certificate {
-  const leaf = certs.find((c) => {
-    const bc = c.getExtension("basicConstraints") as
-      | { cA?: boolean }
-      | undefined;
-    return !bc || bc.cA !== true;
-  });
-  return leaf ?? certs[0];
-}
-
 /**
  * Obergrenzen der Schlüsselableitung beim Öffnen einer .p12. node-forge prüft nur
  * die Untergrenze und rechnet synchron in reinem JavaScript; ohne Deckel blockiert
@@ -49,20 +38,21 @@ export const MAX_P12_ITERATIONS = 100_000;
 export const MAX_P12_TOTAL_ITERATIONS = 300_000;
 /** RSA-Signaturen rechnet node-forge in reinem JavaScript; größere Schlüssel werden abgewiesen. */
 export const MAX_RSA_KEY_BITS = 4096;
+/** Schwache Schlüssel (unter 2048 Bit) sind für prüfbare Signaturen nicht zulässig. */
+export const MIN_RSA_KEY_BITS = 2048;
+/** Passphrasen landen im Worker und in der Schlüsselableitung; übliche Werkzeuge bleiben weit darunter. */
+export const MAX_P12_PASSPHRASE_LENGTH = 1024;
 
 const CERT_OPEN_ERROR =
   "Zertifikat oder Passwort ungültig — die Datei ließ sich nicht öffnen.";
-const CERT_KEY_SIZE_ERROR = `Der Schlüssel des Zertifikats ist zu groß oder kein RSA-Schlüssel (höchstens ${MAX_RSA_KEY_BITS} Bit).`;
+const CERT_KEY_SIZE_ERROR = `Der Schlüssel des Zertifikats ist zu klein, zu groß oder kein RSA-Schlüssel (${MIN_RSA_KEY_BITS} bis ${MAX_RSA_KEY_BITS} Bit).`;
+const CERT_MATCH_ERROR = "Die .p12 muss genau ein Zertifikat zum privaten Schlüssel enthalten.";
 
-function certInfoFrom(hasKey: boolean, certs: forge.pki.Certificate[]): CertInfo {
-  // @signpdf benötigt einen pkcs8ShroudedKeyBag (OpenSSL-Standard für .p12).
-  if (!hasKey) {
-    throw new CertError(
-      "Die .p12 enthält keinen kompatiblen privaten Schlüssel (pkcs8ShroudedKeyBag erwartet).",
-    );
-  }
-  if (!certs.length) throw new CertError("Die .p12 enthält kein Zertifikat.");
-  const signer = pickLeaf(certs);
+// @signpdf benötigt einen pkcs8ShroudedKeyBag (OpenSSL-Standard für .p12).
+const CERT_NO_KEY_ERROR = "Die .p12 enthält keinen kompatiblen privaten Schlüssel (pkcs8ShroudedKeyBag erwartet).";
+
+/** `signer`: das Zertifikat, dessen öffentlicher Schlüssel zum privaten Schlüssel passt (dasselbe, mit dem signiert wird). */
+function certInfoFrom(signer: forge.pki.Certificate): CertInfo {
   return {
     subjectCN: cn(signer.subject.attributes),
     issuerCN: cn(signer.issuer.attributes),
@@ -79,7 +69,7 @@ function certInfoFrom(hasKey: boolean, certs: forge.pki.Certificate[]): CertInfo
 const P12_WORKER_SOURCE = `
 const { parentPort, workerData } = require("node:worker_threads");
 const forge = require("node-forge");
-const { perStep, total, maxKeyBits } = workerData;
+const { perStep, total, maxKeyBits, minKeyBits } = workerData;
 let used = 0;
 const check = (count) => {
   if (typeof count !== "number" || !Number.isInteger(count) || count < 1 || count > perStep || (used += count) > total) throw new Error("iterations");
@@ -96,21 +86,20 @@ try {
   const certs = (p12.getBags({ bagType: forge.pki.oids.certBag })[forge.pki.oids.certBag] || []).filter((bag) => bag.cert).map((bag) => bag.cert);
   const key = keys.length ? keys[0].key : null;
   stage = "key";
-  if (key && (!key.n || !key.e || typeof key.n.bitLength !== "function" || key.n.bitLength() > maxKeyBits)) throw new Error("key");
+  if (key && (!key.n || !key.e || typeof key.n.bitLength !== "function" || key.n.bitLength() > maxKeyBits || key.n.bitLength() < minKeyBits)) throw new Error("key");
+  // Inspection and signing use the same certificate: exactly one whose public key matches the key.
+  stage = "match";
+  const matching = key ? certs.filter((cert) => { const pub = cert.publicKey; return pub && pub.n && pub.e && key.n.compareTo(pub.n) === 0 && key.e.compareTo(pub.e) === 0; }) : [];
+  if (key && matching.length !== 1) throw new Error("match");
+  const certificate = matching[0];
   stage = "sign";
   if (workerData.mode === "inspect") {
-    parentPort.postMessage({ ok: true, hasKey: !!key, certs: certs.map((cert) => forge.pki.certificateToPem(cert)) });
+    parentPort.postMessage({ ok: true, hasKey: !!key, certs: certificate ? [forge.pki.certificateToPem(certificate)] : [] });
   } else {
-    if (!key) throw new Error("key");
+    if (!key || !certificate) throw new Error("key");
     const p7 = forge.pkcs7.createSignedData();
     p7.content = forge.util.createBuffer(Buffer.from(workerData.content).toString("binary"));
-    let certificate;
-    for (const cert of certs) {
-      p7.addCertificate(cert);
-      const pub = cert.publicKey;
-      if (pub && pub.n && pub.e && key.n.compareTo(pub.n) === 0 && key.e.compareTo(pub.e) === 0) certificate = cert;
-    }
-    if (!certificate) throw new Error("certificate");
+    for (const cert of certs) p7.addCertificate(cert);
     p7.addSigner({
       key, certificate, digestAlgorithm: forge.pki.oids.sha256,
       authenticatedAttributes: [
@@ -185,6 +174,7 @@ async function runP12Worker(
   data: { mode: "inspect" | "sign"; p12: Buffer; passphrase: string; content?: Buffer; signingTime?: number },
   slotKey: string | undefined,
 ): Promise<P12WorkerResult> {
+  if (data.passphrase.length > MAX_P12_PASSPHRASE_LENGTH) throw new CertError(CERT_OPEN_ERROR);
   const release = await acquireP12Slot(slotKey);
   let worker: Worker | undefined;
   let timer: NodeJS.Timeout | undefined;
@@ -203,6 +193,7 @@ async function runP12Worker(
           perStep: MAX_P12_ITERATIONS,
           total: MAX_P12_TOTAL_ITERATIONS,
           maxKeyBits: MAX_RSA_KEY_BITS,
+          minKeyBits: MIN_RSA_KEY_BITS,
         },
         transferList: content ? [bytes, content] : [bytes],
         execArgv: [],
@@ -221,11 +212,13 @@ async function runP12Worker(
       worker.once("error", () => reject(new CertError(CERT_OPEN_ERROR)));
       worker.once("exit", () => reject(new CertError(CERT_OPEN_ERROR)));
     });
-    if (!result.ok) throw new CertError(result.reason === "key-size" ? CERT_KEY_SIZE_ERROR : CERT_OPEN_ERROR);
+    if (!result.ok) throw new CertError(result.reason === "key-size" ? CERT_KEY_SIZE_ERROR : result.reason === "match" ? CERT_MATCH_ERROR : CERT_OPEN_ERROR);
     return result;
   } finally {
     if (timer) clearTimeout(timer);
-    void worker?.terminate();
+    // Erst nach dem Beenden freigeben: sonst startet ein neuer Worker, während ein
+    // abgelaufener noch Speicher hält (MAX_PARALLEL_P12_WORKERS).
+    await worker?.terminate().catch(() => {});
     release();
   }
 }
@@ -256,13 +249,15 @@ export async function inspectP12IsolatedWithLeaf(
 ): Promise<{ info: CertInfo; leaf: forge.pki.Certificate }> {
   const result = await runP12Worker({ mode: "inspect", p12: p12Der, passphrase }, slotKey);
   if (!("certs" in result)) throw new CertError(CERT_OPEN_ERROR);
-  let certs: forge.pki.Certificate[];
+  if (!result.hasKey) throw new CertError(CERT_NO_KEY_ERROR);
+  if (result.certs.length !== 1) throw new CertError(CERT_MATCH_ERROR);
+  let leaf: forge.pki.Certificate;
   try {
-    certs = result.certs.map((pem) => forge.pki.certificateFromPem(pem));
+    leaf = forge.pki.certificateFromPem(result.certs[0]);
   } catch {
     throw new CertError(CERT_OPEN_ERROR);
   }
-  return { info: certInfoFrom(result.hasKey, certs), leaf: pickLeaf(certs) };
+  return { info: certInfoFrom(leaf), leaf };
 }
 
 /**

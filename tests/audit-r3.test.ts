@@ -4,6 +4,7 @@
 import "dotenv/config";
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { generateKeyPairSync } from "node:crypto";
 import forge from "node-forge";
 import { inspectWordTemplate } from "../lib/meetings/word-template";
 import { unzipOffice, zip, zipAsync } from "../lib/zip";
@@ -66,8 +67,13 @@ test("ORL-SEC-003: Word parts placed under customXml/ are still validated as Wor
   assert.throws(() => inspectWordTemplate(template({ parts: { "customXml/item2.xml": vml } })), Error);
   const altChunk = `<data xmlns:w="${W}"><w:altChunk/></data>`;
   assert.throws(() => inspectWordTemplate(template({ parts: { "customXml/item2.xml": altChunk } })), Error);
-  // Plain custom data with its own vocabulary stays allowed.
-  assert.doesNotThrow(() => inspectWordTemplate(template({ parts: { "customXml/item2.xml": "<data><object>plain</object></data>" } })));
+  // Plain custom data with its own vocabulary stays allowed when referenced as customXml,
+  // while unreferenced XML under customXml/ is still checked as regular OOXML.
+  assert.doesNotThrow(() => inspectWordTemplate(template({
+    parts: { "customXml/item2.xml": "<data><object>plain</object></data>" },
+    rels: `<Relationship Id="cx2" Type="${R}/customXml" Target="../customXml/item2.xml"/>`,
+  })));
+  assert.throws(() => inspectWordTemplate(template({ parts: { "customXml/item2.xml": "<data><object>plain</object></data>" } })), Error);
 });
 
 test("ORL-SEC-010: VML o:relid cannot bind an external hyperlink relationship", () => {
@@ -142,7 +148,11 @@ test("ORL-SEC-034: SMTP targets are checked against their resolved addresses", a
 });
 
 test("ORL-SEC-011: certificate names are sanitized before storage", { timeout: 120_000 }, async () => {
-  const keys = forge.pki.rsa.generateKeyPair(1024);
+  const pair = generateKeyPairSync("rsa", { modulusLength: 2048 });
+  const keys = {
+    privateKey: forge.pki.privateKeyFromPem(pair.privateKey.export({ type: "pkcs1", format: "pem" }).toString()),
+    publicKey: forge.pki.publicKeyFromPem(pair.publicKey.export({ type: "pkcs1", format: "pem" }).toString()),
+  };
   const cert = forge.pki.createCertificate();
   cert.publicKey = keys.publicKey;
   cert.serialNumber = "01";

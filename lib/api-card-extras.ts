@@ -9,7 +9,7 @@ import { activeRows } from "@/lib/trash-visibility";
 import { and as trashAnd } from "drizzle-orm";
 import { readFile } from "node:fs/promises";
 import { NextResponse } from "next/server";
-import { and, asc, desc, eq, inArray } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, notInArray } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "@/lib/db";
 import {
@@ -28,7 +28,7 @@ import { canEditBoard, canManageBoard, getBoardMemberUsers, lockLiveBoardWriter 
 import { boardAllowedAccountIds } from "@/lib/fiscal-years";
 import { verifyStoredApplicationPdf } from "@/lib/application-portal/verify";
 import { getVisibleFieldKeys } from "@/lib/board-fields";
-import { visibleActivityDetail, visibleCardNumber } from "@/lib/card-field-projection";
+import { apiHiddenActivityTypes, visibleActivityDetail, visibleCardNumber } from "@/lib/card-field-projection";
 import { pagination } from "@/lib/api-query";
 import { sanitizeMultiLine } from "@/lib/text";
 import { readLimitedBody } from "@/lib/public-api";
@@ -244,7 +244,7 @@ export async function activityApi(req: Request, id: string) {
   const rows = await db
     .select()
     .from(cardActivity)
-    .where(trashAnd(activeRows.cardActivity, eq(cardActivity.cardId, r.card.id)))
+    .where(trashAnd(activeRows.cardActivity, eq(cardActivity.cardId, r.card.id), notInArray(cardActivity.type, apiHiddenActivityTypes(visible))))
     .orderBy(desc(cardActivity.id))
     .limit(limit + 1)
     .offset(offset);

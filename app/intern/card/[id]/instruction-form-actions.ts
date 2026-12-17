@@ -30,7 +30,7 @@ import {
   nextInstructionFilename,
 } from "@/lib/instruction-form";
 import { applyEditsAndSign, pdfErrorSummary } from "@/lib/pdf-apply";
-import { allowRequest } from "@/lib/rate-limit";
+import { rateLimit } from "@/lib/rate-limit";
 import { cardFileFields, logFileEvent, userActor } from "@/lib/file-audit";
 import { describeCardFile } from "@/lib/file-audit-display";
 import type { SavePdfInput, SavePdfResult } from "./pdf-actions";
@@ -56,18 +56,18 @@ export async function createInstructionPdfAction(
   ) {
     return { ok: false, error: "Ungültige Eingabe." };
   }
-  if (!(await allowRequest(`pdf-save:${user.id}`, 30, 60_000))) {
+  if (!rateLimit(`pdf-save:${user.id}`, 30, 60_000)) {
     return { ok: false, error: "Zu viele Anfragen. Bitte kurz warten." };
   }
 
   const [card] = await db.select().from(cards).where(trashAnd(activeRows.cards, eq(cards.id, cardId))).limit(1);
-  if (!card) return { ok: false, error: "Karte nicht gefunden." };
-  if (card.lockedAt) return {ok:false,error:"Diese Karte ist dauerhaft gesperrt."};
-  const board = await getBoardById(card.boardId);
+  const board = card ? await getBoardById(card.boardId) : undefined;
+  // Erst die Rechte, dann der Kartenzustand: Fehlende und fremde Karten antworten gleich.
   // Leih-Systemboards: Tracking-Karten werden ausschließlich über das Inventar verwaltet.
-  if (!board || board.inventoryBoardId != null || !(await canEditBoard(user, board))) {
+  if (!card || !board || board.inventoryBoardId != null || !(await canEditBoard(user, board))) {
     return { ok: false, error: "Kein Zugriff auf dieses Board." };
   }
+  if (card.lockedAt) return {ok:false,error:"Diese Karte ist dauerhaft gesperrt."};
 
   const [config] = await db
     .select()

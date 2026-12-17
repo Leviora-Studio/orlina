@@ -6,6 +6,7 @@ import { and as trashAnd } from "drizzle-orm";
 import {and,eq,inArray,isNull} from "drizzle-orm";
 import {db} from "@/lib/db";
 import {boards,financeBoards,inventoryBoards,boardOwners,financeBoardOwners,inventoryBoardOwners,users,type User} from "@/lib/db/schema";
+import {isDbId} from "@/lib/db-id";
 export type OwnershipKind="board"|"finance"|"inventory";
 const resources={board:boards,finance:financeBoards,inventory:inventoryBoards};
 const memberships={board:boardOwners,finance:financeBoardOwners,inventory:inventoryBoardOwners};
@@ -23,7 +24,7 @@ export async function resourceOwners(kind:OwnershipKind,id:number){
 /** Lock the resource to serialize appointments, departures and last-owner checks. */
 export async function changeOwnership(actor:User,kind:OwnershipKind,id:number,targetId:number,operation:"add"|"remove",confirmation:string){
   if(!Object.hasOwn(resources,kind))throw new OwnershipError("Ungültiges Board.");
-  if(!actor.isActive||!Number.isSafeInteger(id)||id<1||!Number.isSafeInteger(targetId)||targetId<1||!["add","remove"].includes(operation))throw new OwnershipError("Ungültige Eigentümeränderung.");
+  if(!actor.isActive||!isDbId(id)||!isDbId(targetId)||!["add","remove"].includes(operation))throw new OwnershipError("Ungültige Eigentümeränderung.");
   if(typeof confirmation!=="string"||confirmation.trim()!==(operation==="add"?"ERNENNEN":"ENTZIEHEN"))throw new OwnershipError("Bitte die Änderung durch Eingabe des Bestätigungsworts bestätigen.");
   if(kind==="board"){
     const [board]=await db.select({inventoryId:boards.inventoryBoardId}).from(boards).where(trashAnd(activeRows.boards, eq(boards.id,id)));
@@ -31,13 +32,14 @@ export async function changeOwnership(actor:User,kind:OwnershipKind,id:number,ta
   }
   const t=resources[kind],m=memberships[kind];
   await db.transaction(async tx=>{
-    const [resource]=await tx.select({id:t.id,ownerId:t.ownerId}).from(t).where(and(eq(t.id,id),isNull(t.deletedAt))).for("update");
-    if(!resource)throw new OwnershipError("Board nicht gefunden.");
-    if(resource.ownerId===await systemUserId(tx))throw new OwnershipError("Dieser Bereich gehört zu einem Haushaltsjahr und damit dem System; die Eigentümerschaft kann nicht geändert werden.");
+    // Konto und Sitzungsversion zuerst prüfen; fehlende und fremde Bereiche antworten gleich (kein Existenz-/Systemeigentums-Orakel).
     const [liveActor]=await tx.select().from(users).where(eq(users.id,actor.id)).for("share");
-    if(!liveActor?.isActive)throw new OwnershipError("Kein Zugriff.");
-    const extra=await tx.select({id:m.userId}).from(m).where(eq(m.boardId,id));const owners=new Set([resource.ownerId,...extra.map(x=>x.id)]);
-    if(liveActor.role!=="admin"&&!owners.has(actor.id))throw new OwnershipError("Nur Eigentümer und Admins dürfen Eigentümerschaften verwalten.");
+    if(!liveActor?.isActive||liveActor.isSystem||liveActor.sessionVersion!==actor.sessionVersion)throw new OwnershipError("Kein Zugriff.");
+    const [resource]=await tx.select({id:t.id,ownerId:t.ownerId}).from(t).where(and(eq(t.id,id),isNull(t.deletedAt))).for("update");
+    const extra=resource?await tx.select({id:m.userId}).from(m).where(eq(m.boardId,id)):[];
+    const owners=resource?new Set([resource.ownerId,...extra.map(x=>x.id)]):new Set<number>();
+    if(!resource||(liveActor.role!=="admin"&&!owners.has(actor.id)))throw new OwnershipError("Nur Eigentümer und Admins dürfen Eigentümerschaften verwalten.");
+    if(resource.ownerId===await systemUserId(tx))throw new OwnershipError("Dieser Bereich gehört zu einem Haushaltsjahr und damit dem System; die Eigentümerschaft kann nicht geändert werden.");
     if(operation==="add"){
       const [target]=await tx.select().from(users).where(and(eq(users.id,targetId),eq(users.isActive,true))).for("share");
       if(!target)throw new OwnershipError("Bitte eine aktive Person auswählen.");

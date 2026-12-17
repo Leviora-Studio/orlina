@@ -17,8 +17,9 @@ export async function GET(
   const { id } = await params;
   const boardId = parseApiId(id);
   if (boardId == null) return new Response("Not found", { status: 404 });
-  // Kein Kontingent je Board: Ein öffentliches Inventar sehen viele zugleich.
-  const quota = publicSseQuota(request);
+  // Kein Kontingent je Board: Ein öffentliches Inventar sehen viele zugleich. Eigenes Budget mit
+  // engerer Grenze je IP, damit die tokengebundenen Statusseiten-Streams frei bleiben.
+  const quota = publicSseQuota(request, undefined, "public-inventory");
   if (!quota) return tooManySseAttempts();
   const board = await getPublicInventoryBoardById(boardId);
   if (!board) return new Response("Not found", { status: 404 });
@@ -27,7 +28,7 @@ export async function GET(
   // Ereignis bzw. Heartbeat.
   return inventoryChangeSSE(
     request.signal,
-    (c) => c.boardId === boardId,
+    (c) => c.boardId === boardId && c.publicBoard === true,
     async () => !!(await getPublicInventoryBoardById(boardId)),
     quota,
   );

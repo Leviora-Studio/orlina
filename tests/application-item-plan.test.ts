@@ -43,16 +43,18 @@ test("carry-over moves account and title to matching new items, drops unmatched 
 
 test("normalisation forces item amounts, orders by position and validates item references", () => {
   const items = [item(1, "B", "Snacks", null, 4000, 3000), item(2, "A", "Grill", null, 15000)];
+  const storedFlat = [{ amount: 500, budgetTitle: "9000", accountId: 1 }];
   const rows = normalizeItemAllocations(parseBudgetPlan([
     { amount: "1", budgetTitle: "1300", accountId: 2, itemId: 2 },
     { amount: "1", budgetTitle: "1200", accountId: 1, itemId: 1 },
     { amount: "5", budgetTitle: "9000", accountId: 1 },
-  ]), items, [], true);
+  ]), items, storedFlat, true);
   assert.deepEqual(rows, [
     { amount: 3000, budgetTitle: "1200", accountId: 1, itemId: 1 },
     { amount: 15000, budgetTitle: "1300", accountId: 2, itemId: 2 },
     { amount: 500, budgetTitle: "9000", accountId: 1 },
   ]);
+  assert.throws(() => normalizeItemAllocations([{ amount: 500, budgetTitle: "9000", accountId: 1 }], items, [], true), BudgetPlanError, "new unbound flat rows are rejected even with explicitItems");
   assert.throws(() => normalizeItemAllocations([{ amount: 1, budgetTitle: "1", accountId: 1, itemId: 99 }], items, [], true), BudgetPlanError);
   assert.throws(() => normalizeItemAllocations([{ amount: 1, budgetTitle: "1", accountId: 1, itemId: 1 }, { amount: 1, budgetTitle: "2", accountId: 1, itemId: 1 }], items, [], true), BudgetPlanError);
   assert.throws(() => normalizeItemAllocations([{ amount: 1, budgetTitle: "1", accountId: 1, itemId: 1 }], [], [], true), BudgetPlanError, "manual cards have no item references");
@@ -67,9 +69,8 @@ test("API writes without item references inherit them from the stored plan", () 
   // Geänderter Titel bei gleicher Zeilenzahl: Zuordnung über die Stelle.
   const changed = normalizeItemAllocations([{ amount: 4000, budgetTitle: "1250", accountId: 1 }, { amount: 15000, budgetTitle: "1300", accountId: 2 }], items, before, false);
   assert.deepEqual(changed.map((row) => [row.itemId, row.budgetTitle]), [[1, "1250"], [2, "1300"]]);
-  // Die Weboberfläche sendet Bezüge ausdrücklich: keine Vererbung.
-  const explicit = normalizeItemAllocations([{ amount: 4000, budgetTitle: "1200", accountId: 1 }], items, before, true);
-  assert.equal(explicit[0].itemId, undefined);
+  // Die Weboberfläche sendet Bezüge ausdrücklich: keine Vererbung, und neue pauschale Zeilen sind unzulässig.
+  assert.throws(() => normalizeItemAllocations([{ amount: 4000, budgetTitle: "1200", accountId: 1 }], items, before, true), BudgetPlanError);
 });
 
 test("decision fingerprint covers planned titles but stays unchanged without titles", () => {

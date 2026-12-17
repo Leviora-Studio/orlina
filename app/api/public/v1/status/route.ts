@@ -5,6 +5,7 @@ import { NextResponse } from "next/server";
 import {
   enforceRateLimits,
   publicApiError,
+  PUBLIC_JSON_READ_TIMEOUT_MS,
   readLimitedBody,
   RL_STATUS,
   withPublicApi500,
@@ -79,7 +80,7 @@ export const POST = withPublicApi500(async function POST(req: Request) {
   // Beim Lesen begrenzen und Lesefehler abfangen: `req.text()` warf bei einem
   // abgebrochenen Client-Upload eine ungefangene Ausnahme — die Route
   // antwortete dann mit einem 500er statt mit einem sauberen 400.
-  const rawBody = await readLimitedBody(req, MAX_BODY_BYTES);
+  const rawBody = await readLimitedBody(req, MAX_BODY_BYTES, PUBLIC_JSON_READ_TIMEOUT_MS);
   if (!rawBody.ok) {
     return rawBody.reason === "too_large"
       ? publicApiError(413, "Die Anfrage ist zu groß.", {

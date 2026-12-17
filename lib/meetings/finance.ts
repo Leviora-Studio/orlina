@@ -56,9 +56,15 @@ export async function financeCandidates(user:User,topicId:number) {
   const area=await requireArea(user,meeting.areaId);
   const board=area.financeBoardId==null?null:await getBoardById(area.financeBoardId);
   if(!board||!await canAccessBoard(user,board,"write"))return [];
-  // Vertraulich eingeplante Karten bleiben für Personen ohne Verwaltungsrecht in der Liste (kein Hinweis auf sie).
-  const existing=await db.select({id:meetingTopics.financeCardId}).from(meetingTopics).where(trashAnd(activeRows.meetingTopics, and(eq(meetingTopics.meetingId,meeting.id),eq(meetingTopics.transferred,false),canManageMeeting(user,meeting)?undefined:eq(meetingTopics.confidential,false))));
-  const excluded=existing.flatMap(t=>t.id==null?[]:[t.id]);
+  // Vertraulich eingeplante Karten (auch geerbt vom Haupt-TOP) bleiben für Personen ohne Verwaltungsrecht in der Liste (kein Hinweis auf sie).
+  const allTopics=await db.select({id:meetingTopics.id,parentId:meetingTopics.parentId,financeCardId:meetingTopics.financeCardId,confidential:meetingTopics.confidential,transferred:meetingTopics.transferred}).from(meetingTopics).where(trashAnd(activeRows.meetingTopics, eq(meetingTopics.meetingId,meeting.id)));
+  const byId=new Map(allTopics.map(t=>[t.id,t]));
+  const manage=canManageMeeting(user,meeting);
+  const excluded=allTopics.flatMap(t=>{
+    if(t.transferred||t.financeCardId==null)return [];
+    const confidential=t.confidential||(t.parentId!=null&&!!byId.get(t.parentId)?.confidential);
+    return !manage&&confidential?[]:[t.financeCardId];
+  });
   return db.select({id:cards.id,title:cards.title,number:sql<string|null>`case when exists(select 1 from board_card_fields f where f.board_id=${board.id} and f.field_key='number' and f.visible) then ${cards.number} else null end`}).from(cards).where(trashAnd(activeRows.cards, and(eq(cards.boardId,board.id),isNull(cards.archivedAt),area.financeSourceStatusIds.length?inArray(cards.statusId,area.financeSourceStatusIds):undefined,excluded.length?notInArray(cards.id,excluded):undefined))).orderBy(asc(cards.position),asc(cards.id));
 }
 /** Meeting revision, duplicate check, TOP and card status/date are committed together. */
@@ -78,7 +84,11 @@ export async function planFinanceCard(user:User,topicId:number,cardId:number,rev
     const [card]=await tx.select().from(cards).where(trashAnd(activeRows.cards, and(eq(cards.id,cardId),eq(cards.boardId,board.id),isNull(cards.archivedAt)))).for("update");
     if(!card||(area.financeSourceStatusIds.length&&!area.financeSourceStatusIds.includes(card.statusId)))throw new MeetingError("Diese Karte ist nicht aus einer freigegebenen Quellspalte verfügbar.");
     const [existing]=await tx.select().from(meetingTopics).where(trashAnd(activeRows.meetingTopics, and(eq(meetingTopics.meetingId,meeting.id),eq(meetingTopics.financeCardId,card.id),eq(meetingTopics.transferred,false))));
-    if(existing)throw new MeetingError(existing.confidential&&!canManageMeeting(user,meeting)?"Kein Zugriff.":"Diese Karte ist in der Sitzung bereits eingeplant.");
+    if(existing){
+      const [existingParent]=existing.parentId==null?[]:await tx.select({confidential:meetingTopics.confidential}).from(meetingTopics).where(trashAnd(activeRows.meetingTopics, eq(meetingTopics.id,existing.parentId)));
+      const effectiveConfidential=existing.confidential||!!existingParent?.confidential;
+      throw new MeetingError(effectiveConfidential&&!canManageMeeting(user,meeting)?"Kein Zugriff.":"Diese Karte ist in der Sitzung bereits eingeplant.");
+    }
     const [max]=await tx.select({position:sql<number>`coalesce(max(${meetingTopics.position}),-1)+1`}).from(meetingTopics).where(trashAnd(activeRows.meetingTopics, eq(meetingTopics.meetingId,meeting.id)));
     const [created]=await tx.insert(meetingTopics).values({meetingId:meeting.id,parentId:topicId,section:parent.section,confidential:parent.confidential,title:"Finanzantrag",motion:area.financeMotionTemplate,isFinanceItem:true,financeCardId:card.id,state:"scheduled",kind:"decision",createdBy:user.id,position:max.position}).returning({id:meetingTopics.id});
     await tx.insert(meetingTopicCards).values({topicId:created.id,cardId:card.id});

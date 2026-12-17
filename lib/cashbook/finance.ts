@@ -17,9 +17,10 @@ import type { AntragRow } from "@/lib/finance-data";
 export async function cashbookFinanceProjection(fb:FinanceBoard,sourceIds:number[],fallbackAccounts:number[]) {
     const [book]=fb.cashbookId?await db.select().from(cashbooks).where(trashAnd(activeRows.cashbooks, eq(cashbooks.id,fb.cashbookId))):[];
     const [ownerRow]=await db.select().from(users).where(eq(users.id,fb.ownerId));
-    // System-owned overviews (fiscal years) read all sources; others need the owner's cashbook access.
+    // System-owned overviews (fiscal years) may only read system-owned cashbooks; person-owned
+    // cashbooks stay subject to cashbookPermission (same rule as accountFinanceProjection).
     const owner=ownerRow?asResourceViewer(ownerRow):undefined;
-    if(!book||!owner||!ownerRow?.isSystem&&!["manage","read","write"].includes(await cashbookPermission(owner,book)??"")) throw new Error("Der Eigentümer der Finanzübersicht benötigt weiterhin Lesezugriff auf das verknüpfte Kassenbuch.");
+    if(!book||!owner||!["manage","read","write"].includes(await cashbookPermission(owner,book)??"")) throw new Error("Der Eigentümer der Finanzübersicht benötigt weiterhin Lesezugriff auf das verknüpfte Kassenbuch.");
     // Archivgrenze: Eine offene Übersicht liest weder archivierte Kassenbücher noch Karten archivierter
     // Antragsboards, auch wenn ihr Eigentümer (Admin, System) das Archiv sehen darf.
     const financeArchived=await isAccountYearArchived(fb.accountId,fb.year);

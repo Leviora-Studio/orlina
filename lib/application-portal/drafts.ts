@@ -139,7 +139,7 @@ export async function requireDraft(token: string): Promise<ApplicationDraft> {
 export async function draftLocations(draft: Pick<ApplicationDraft, "mode" | "sourceCardId">): Promise<PortalLocation[]> {
   const rows = await listPortalLocations();
   if (draft.mode !== "amendment" || draft.sourceCardId == null) return rows;
-  const [source] = await db.select({ boardId: cards.boardId }).from(cards).where(eq(cards.id, draft.sourceCardId));
+  const [source] = await db.select({ boardId: cards.boardId }).from(cards).where(and(activeRows.cards, eq(cards.id, draft.sourceCardId)));
   return source ? rows.filter((row) => row.boardId === source.boardId) : [];
 }
 
@@ -213,8 +213,16 @@ export async function purgeExpiredDrafts(now = new Date()): Promise<number> {
  * Der Studierendenausweis wird als eigene Kopie übernommen.
  */
 export async function createDraftFromCard(cardId: number, mode: "amendment" | "replacement", data: DraftData, locationId: number | null): Promise<string> {
-  const [card] = await db.select({ id: cards.id }).from(cards).where(and(activeRows.cards, eq(cards.id, cardId)));
+  const [card] = await db.select({ id: cards.id, boardId: cards.boardId }).from(cards).where(and(activeRows.cards, eq(cards.id, cardId)));
   if (!card) throw new DraftError("Antrag nicht gefunden.");
+  // Kein Entwurf (und keine Ausweiskopie auf Platte), wenn das Antragsportal deaktiviert ist
+  // oder bei einer Änderung kein Standort auf das Board des Antrags leitet.
+  const portalLocations = await listPortalLocations();
+  const allowedLocations = mode === "amendment" ? portalLocations.filter((loc) => loc.boardId === card.boardId) : portalLocations;
+  if (!allowedLocations.length) {
+    throw new DraftError(mode === "amendment" ? "Änderungen über das Antragsportal sind derzeit nicht möglich." : "Anträge können derzeit nicht gestellt werden.");
+  }
+  const safeLocationId = locationId != null && allowedLocations.some((loc) => loc.id === locationId) ? locationId : null;
   const clientHash = await draftClientHash();
   takeDraftQuota(clientHash);
   const [studentCard] = await db.select().from(attachments).where(and(eq(attachments.cardId, cardId), eq(attachments.kind, "student_card")));
@@ -229,6 +237,6 @@ export async function createDraftFromCard(cardId: number, mode: "amendment" | "r
     const bytes = await readFile(absPath(rel));
     prepared = { path: rel, name, mime: studentCard.mime, size: bytes.length, sha256: createHash("sha256").update(bytes).digest("hex") };
   }
-  return insertDraft({ mode, sourceCardId: cardId, locationId, data: { ...data, invoiceChosen: true, receiptConfirmed: true }, card: prepared }, clientHash);
+  return insertDraft({ mode, sourceCardId: cardId, locationId: safeLocationId, data: { ...data, invoiceChosen: true, receiptConfirmed: true }, card: prepared }, clientHash);
 }
 

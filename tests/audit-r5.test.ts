@@ -135,11 +135,13 @@ test("AUD-020/032/022: log summaries, proxy host entries and confidential defaul
   assert.equal(planResolutionHostRedirect("beschluesse.example.org, antrag.example.org", "/status/abc", ""), null);
   assert.equal(planResolutionHostRedirect("antrag.example.org, beschluesse.example.org", "/status/abc", ""), "https://antrag.example.org/status/abc");
 
-  const { checkConfidentialDefaults } = await import("../lib/meetings/templates");
+  const { checkConfidentialDefaults, mergeConfidentialDefaults } = await import("../lib/meetings/templates");
   const { newDefaultTopic } = await import("../lib/meetings/presets");
   const secret = { ...newDefaultTopic("Personalien"), section: "non_public" as const, confidential: true };
   assert.throws(() => checkConfidentialDefaults([secret], [], false, false), /Bereichsverwaltung/);
-  assert.doesNotThrow(() => checkConfidentialDefaults([secret], [secret], false, false));
+  // Delegated managers never submit confidential entries; stored confidential defaults are preserved server-side.
+  assert.throws(() => checkConfidentialDefaults([secret], [secret], false, false), /Bereichsverwaltung/);
+  assert.deepEqual(mergeConfidentialDefaults([], [secret], false, false), [secret]);
   assert.doesNotThrow(() => checkConfidentialDefaults([secret], [], true, false));
   const miscellaneous = { ...newDefaultTopic("Sonstiges"), section: "public" as const, confidential: true };
   assert.throws(() => checkConfidentialDefaults([miscellaneous], [], true, true), /Sonstiges/);

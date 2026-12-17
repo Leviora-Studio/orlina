@@ -23,7 +23,7 @@ import { and, asc, eq, isNull, max, ne, sql } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "@/lib/db";
 import { accounts, boardAccess, boardOfficeRoles, boardOfficeStatuses, boardArchive, boardCardFields, boardInstructionForms, boardNumbering, boards, boardStatuses, cards, groups, users } from "@/lib/db/schema";
-import { canAccessBoard, requireBoardManage, requireBoardSettingsAccess } from "@/lib/authz";
+import { canAccessBoard, lockLiveBoardManager, requireBoardManage, requireBoardSettingsAccess } from "@/lib/authz";
 import { isForeignKeyViolation } from "@/lib/db-errors";
 
 import { ARCHIVE_FOLDER_FIELD_KEYS, CARD_FIELD_KEYS, ATTACHMENT_FIELD_KEYS, LEGACY_FINANCE_FIELD_KEYS, DEFAULT_ARCHIVE_FOLDER_SEPARATOR, PDF_MIME } from "@/lib/constants";
@@ -592,12 +592,7 @@ export async function setInstructionFormAction(
 
   if (!file) {
     const result = await db.transaction(async (tx) => {
-      const [lockedBoard] = await tx
-        .select({ id: boards.id })
-        .from(boards)
-        .where(trashAnd(activeRows.boards, eq(boards.id, boardId)))
-        .for("update");
-      if (!lockedBoard) return "board-missing" as const;
+      if (!(await lockLiveBoardManager(tx, user.id, boardId))) return "board-missing" as const;
       const [current] = await tx
         .select({ boardId: boardInstructionForms.boardId })
         .from(boardInstructionForms)
@@ -613,7 +608,7 @@ export async function setInstructionFormAction(
       return "ok" as const;
     });
     if (result === "board-missing") {
-      return { error: "Das Board existiert nicht mehr." };
+      return { error: "Das Board existiert nicht mehr oder du darfst es nicht mehr verwalten." };
     }
     if (result === "template-missing") {
       return { error: "Bitte zuerst eine PDF-Vorlage hochladen." };
@@ -647,12 +642,7 @@ export async function setInstructionFormAction(
   let oldPath: string | null = null;
   try {
     oldPath = await db.transaction(async (tx) => {
-      const [lockedBoard] = await tx
-        .select({ id: boards.id })
-        .from(boards)
-        .where(trashAnd(activeRows.boards, eq(boards.id, boardId)))
-        .for("update");
-      if (!lockedBoard) throw new Error("board-missing");
+      if (!(await lockLiveBoardManager(tx, user.id, boardId))) throw new Error("board-missing");
       const [current] = await tx
         .select({ path: boardInstructionForms.path })
         .from(boardInstructionForms)
@@ -701,16 +691,11 @@ export async function setInstructionFormAction(
 export async function deleteInstructionFormAction(
   boardId: number,confirmation?:unknown,templateName?:unknown,
 ): Promise<State> {
-  await requireBoardManage(boardId);
+  const { user } = await requireBoardManage(boardId);
   const invalid=deleteConfirmationError(confirmation);if(invalid)return invalid;
   try{
   const oldPath = await db.transaction(async (tx) => {
-    const [lockedBoard] = await tx
-      .select({ id: boards.id })
-      .from(boards)
-      .where(trashAnd(activeRows.boards, eq(boards.id, boardId)))
-      .for("update");
-    if (!lockedBoard) return null;
+    if (!(await lockLiveBoardManager(tx, user.id, boardId))) return null;
     const [current] = await tx
       .select({ path: boardInstructionForms.path,filename:boardInstructionForms.filename })
       .from(boardInstructionForms)
@@ -718,7 +703,6 @@ export async function deleteInstructionFormAction(
       .limit(1);
     if (!current) return null;
     if(typeof templateName!=="string"||templateName!==current.filename)throw new SettingsInputError("Bitte den aktuellen Namen der PDF-Vorlage exakt eingeben.");
-    await requireBoardManage(boardId);
     await tx
       .delete(boardInstructionForms)
       .where(eq(boardInstructionForms.boardId, boardId));

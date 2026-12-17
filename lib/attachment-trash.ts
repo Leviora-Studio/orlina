@@ -69,7 +69,11 @@ export async function authorizeAttachmentTrash(client: PoolClient, user: User, r
   const locked = await client.query("select id from boards where id=$1 and deleted_at is null for share", [context.boardId]);
   const board = await getBoardById(context.boardId);
   if (!locked.rowCount || !person?.is_active || !board || !await canAccessBoard(live, board, "write")) throw new TrashError("Kein Schreibzugriff auf dieses Board.");
-  if (!isCardAttachmentVisible(context.attachment, await getVisibleFieldKeys(board.id))) throw new TrashError("Diese Datei ist nicht freigegeben.");
+  // Wurde die Karte inzwischen auf ein anderes Board übertragen, gehört der Dateieintrag nicht mehr hierher.
+  const cardRow = (await client.query<{ board_id: number }>("select board_id from cards where id=$1 for share", [context.cardId])).rows[0];
+  if (cardRow && Number(cardRow.board_id) !== context.boardId) throw new TrashError(BOARD_TRASH_ENTRY_MISSING);
+  // Ausgeblendete Dateifelder: dieselbe Meldung wie für fehlende Einträge (kein Rückschluss).
+  if (!isCardAttachmentVisible(context.attachment, await getVisibleFieldKeys(board.id))) throw new TrashError(BOARD_TRASH_ENTRY_MISSING);
   return context;
 }
 

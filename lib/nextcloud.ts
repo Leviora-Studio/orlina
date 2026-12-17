@@ -209,6 +209,8 @@ export async function uploadAntragArchive(opts: {
   subfolder: string;
   folders: AttachmentFolder[];
   files: { id: number; relPath: string; filename: string; folderId: number | null }[];
+  /** Optional integrity check on the read bytes before upload (e.g. sealed portal PDFs). */
+  verifyFile?: (id: number, bytes: Buffer) => Promise<boolean>;
 }): Promise<string> {
   assertSafeNcUrl(opts.creds.url);
   return withConnection(opts.creds.url, ARCHIVE_DEADLINE_MS, () => uploadWithinDeadline(opts));
@@ -228,6 +230,9 @@ async function uploadWithinDeadline(opts: Parameters<typeof uploadAntragArchive>
   }
   for (const f of layout.files) {
     const buf = await readFile(absPath(f.attachment.relPath));
+    if (opts.verifyFile && !(await opts.verifyFile(f.attachment.id, buf))) {
+      throw new Error("Die Prüfsumme eines Antragsdokuments stimmt nicht überein.");
+    }
     const slash = f.name.lastIndexOf("/");
     const directory = f.name.slice(0, slash + 1);
     const filename = f.name.slice(slash + 1);

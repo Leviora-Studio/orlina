@@ -41,7 +41,22 @@ function parse(xml:string):Part{
     // attribute/text check below would compare against the undecoded reference. Named HTML entities
     // are excluded above, so this adds only numeric references.
     htmlEntities:true}).parse(xml) as Node[];
+  rejectAmbiguousAttributes(nodes);
   return {xml,nodes,positions};
+}
+/**
+ * Every check reads attributes by local name. Two attributes with the same local name in different
+ * namespaces (e.g. an ignorable decoy before the real `w:instr`, `Type` or `ContentType`) would let a
+ * check inspect the decoy while Word uses the other one: such elements are rejected outright.
+ */
+function rejectAmbiguousAttributes(nodes:Node[]){
+  const stack=[...nodes];
+  while(stack.length){
+    const node=stack.pop()!;
+    const names=Object.keys((node[":@"]??{}) as Record<string,unknown>).map(key=>key.replace(/^@_/,"")).filter(key=>key!=="xmlns"&&!key.startsWith("xmlns:")).map(local);
+    if(new Set(names).size!==names.length)throw new Error("Ungültige Word-XML-Struktur.");
+    stack.push(...children(node));
+  }
 }
 function bounds(part:Part,node:Node){const data=(node as unknown as Record<symbol,{startIndex:number;endIndex:number}>)[meta];if(!data)throw new Error("Word-Element nicht lesbar.");return {start:part.positions[data.startIndex],end:part.positions[data.endIndex]};}
 function raw(part:Part,node:Node){const {start,end}=bounds(part,node);return part.xml.slice(start,end);}
@@ -94,17 +109,23 @@ const RELATIONSHIP_NS=new Set(["http://schemas.openxmlformats.org/officeDocument
 const HYPERLINK_SOURCES=/^word\/(?:glossary\/)?_rels\/(?:document|header\d+|footer\d+|footnotes|endnotes|comments)\.xml\.rels$/;
 const MC_NS="http://schemas.openxmlformats.org/markup-compatibility/2006";
 const FIELD_MARKUP=new Set(["fldChar","fldSimple","instrText","delInstrText"]);
-/** Any complex/simple field marker or instruction below this element. */
-const containsFieldMarkup=(node:Node):boolean=>children(node).some(child=>FIELD_MARKUP.has(local(tag(child)))||containsFieldMarkup(child));
+/** Any complex/simple field marker or instruction at or below this element. */
+const containsFieldMarkup=(node:Node):boolean=>FIELD_MARKUP.has(local(tag(node)))||children(node).some(containsFieldMarkup);
 /** Elements that load or run external/embedded content (templates, subdocuments, frames, ActiveX/OLE, HTML imports, mail-merge queries). */
-const ACTIVE_ELEMENTS=new Set(["altChunk","attachedTemplate","subDoc","frameset","control","object","OLEObject","mailMerge","webVideoPr"]);
+const ACTIVE_ELEMENTS=new Set(["altChunk","attachedTemplate","subDoc","frameset","frame","sourceFileName","control","object","OLEObject","mailMerge","webVideoPr","saveThroughXslt","attachedSchema"]);
+/** Package metadata (content types, relationships): OPC defines only unqualified attributes. */
+const OPC_ELEMENTS=new Set(["Types","Default","Override","Relationships","Relationship"]);
+const OPC_PART=/^\[content_types\]\.xml$|(?:^|\/)_rels\/[^/]*\.rels$/;
 /** Passive field allowlist; everything else (DDE, INCLUDETEXT, LINK, IMPORT, RD, DATA, MACROBUTTON, EMBED, PRINT, nested-built keywords …) is rejected. */
 const PASSIVE_FIELDS=new Set(["=","ADVANCE","AUTHOR","AUTONUM","AUTONUMLGL","AUTONUMOUT","BIBLIOGRAPHY","CITATION","COMMENTS","CREATEDATE","DATE","DOCPROPERTY","DOCVARIABLE","EDITTIME","EQ","FILENAME","FILESIZE","FORMCHECKBOX","FORMDROPDOWN","FORMTEXT","GOTOBUTTON","HYPERLINK","IF","INDEX","INFO","KEYWORDS","LASTSAVEDBY","LISTNUM","NOTEREF","NUMCHARS","NUMPAGES","NUMWORDS","PAGE","PAGEREF","PRINTDATE","QUOTE","REF","REVNUM","SAVEDATE","SECTION","SECTIONPAGES","SEQ","SET","STYLEREF","SUBJECT","SYMBOL","TA","TC","TEMPLATE","TIME","TITLE","TOA","TOC","USERADDRESS","USERINITIALS","USERNAME","XE"]);
 const VML_NS=new Set(["urn:schemas-microsoft-com:vml","urn:schemas-microsoft-com:office:office"]);
+/** WordprocessingML main namespaces (transitional and strict OOXML). */
+const WORD_MAIN_NS=new Set([WORD_NS,"http://purl.oclc.org/ooxml/wordprocessingml/main"]);
 /** Word vocabulary: checked even inside parts that are otherwise treated as opaque custom XML data. */
-const WORD_VOCABULARY_NS=new Set([WORD_NS,"http://purl.oclc.org/ooxml/wordprocessingml/main",...VML_NS,...RELATIONSHIP_NS]);
+const WORD_VOCABULARY_NS=new Set([...WORD_MAIN_NS,...VML_NS,...RELATIONSHIP_NS]);
 /** Elements that may reference an external hyperlink relationship (followed only on click). */
 const HYPERLINK_ELEMENTS=new Set(["hyperlink","hlinkClick","hlinkHover"]);
+const webLink=(target:string)=>{try{const url=new URL(target);return ["http:","https:"].includes(url.protocol)&&!url.username&&!url.password;}catch{return false;}};
 const safeLinkTarget=(target:string)=>{try{const url=new URL(target);return ["http:","https:","mailto:","tel:"].includes(url.protocol)&&!url.username&&!url.password;}catch{return false;}};
 /** Split a field instruction into Word tokens: quoted arguments keep their content, backslash pairs are unescaped. */
 function fieldTokens(instruction:string){
@@ -163,10 +184,13 @@ function validatePassivePart(part:Part,key:string,externalIds:ReadonlySet<string
     const elementNs=namespaces.get(qualified.includes(":")?qualified.slice(0,qualified.indexOf(":")):"")??"";
     const content=!customData||WORD_VOCABULARY_NS.has(elementNs);
     if(content&&ACTIVE_ELEMENTS.has(name))unsafe();
+    // Smart tag recognizer downloads: only plain web links (no file, UNC or other schemes).
+    if(content&&name==="smartTagType"&&attr(node,"url").trim()&&!webLink(attr(node,"url").trim()))unsafe();
+    if(OPC_PART.test(key)&&OPC_ELEMENTS.has(name)&&attributes.some(([attribute])=>attribute.includes(":")&&!attribute.startsWith("xmlns:")))unsafe();
     for(const [key,value] of attributes)if(local(key)==="Ignorable"&&namespaces.get(key.includes(":")?key.slice(0,key.indexOf(":")):"")===MC_NS)for(const prefix of value.trim().split(/\s+/))if(namespaces.has(prefix))ignorable.add(namespaces.get(prefix)!);
-    // Field markup Word might skip (ignorable or tracked change) would desynchronize the field stack below.
+    // Field markup Word might skip (ignorable, foreign namespace or tracked change) would desynchronize the field stack below.
     if(ignorable.has(elementNs)&&!WORD_VOCABULARY_NS.has(elementNs)&&containsFieldMarkup(node))unsafe();
-    if(content&&FIELD_MARKUP.has(name)&&(inserted||deleted))unsafe();
+    if(content&&FIELD_MARKUP.has(name)&&(!WORD_MAIN_NS.has(elementNs)||inserted||deleted))unsafe();
     for(const [key,value] of attributes){
       const colon=key.indexOf(":"),prefix=colon>0?key.slice(0,colon):"",attribute=colon>0?key.slice(colon+1):key;
       if(prefix==="xmlns"||key==="xmlns")continue;
@@ -180,13 +204,26 @@ function validatePassivePart(part:Part,key:string,externalIds:ReadonlySet<string
       // VML/Office VML src, href and althref (any prefix) load or link external resources.
       if(VML_NS.has(elementNs)&&["src","href","althref"].includes(attribute))unsafe();
     }
-    if(content){
-      if(name==="fldSimple"){nestInParent();const instr=attr(node,"instr");field({text:instr,base:instr,all:instr,nested:false,separated:true,leadingNested:false});}
+    const wordAttr=(target:string):string|undefined=>{
+      let found:string|undefined;
+      for(const [key,value] of attributes){
+        if(key==="xmlns"||key.startsWith("xmlns:"))continue;
+        const colon=key.indexOf(":"),prefix=colon>0?key.slice(0,colon):"",attribute=colon>0?key.slice(colon+1):key;
+        if(attribute!==target)continue;
+        const attributeNs=prefix!==""?namespaces.get(prefix)??"":"";
+        if(!WORD_MAIN_NS.has(attributeNs))unsafe();
+        found=value;
+      }
+      return found;
+    };
+    if(content&&WORD_MAIN_NS.has(elementNs)){
+      if(name==="fldSimple"){nestInParent();const instr=wordAttr("instr")??"";field({text:instr,base:instr,all:instr,nested:false,separated:true,leadingNested:false});}
       if(name==="fldChar"){
-        const type=attr(node,"fldCharType");
+        const type=wordAttr("fldCharType");
         if(type==="begin"){nestInParent();fields.push({text:"",base:"",all:"",nested:false,separated:false,leadingNested:false});}
         else if(type==="separate"){const current=fields.at(-1);if(current){current.separated=true;field(current);}}
         else if(type==="end"){if(fields.length)field(fields.pop()!);}
+        else unsafe();
       }
       const value=()=>children(node).map(child=>String(child["#text"]??"")).join("");
       if(name==="instrText"){if(!fields.length)unsafe();const current=fields[fields.length-1];if(!deleted)current.text+=value();if(!inserted)current.base+=value();current.all+=value();}
@@ -197,24 +234,40 @@ function validatePassivePart(part:Part,key:string,externalIds:ReadonlySet<string
       const type=attr(node,"Type").trim(),target=attr(node,"Target").trim();
       // Embedded objects/macros and Office web add-ins (task panes load remote code when the document opens).
       // Also RibbonX (ui/extensibility), toolbars, key maps and VBA data/signatures, which customize or hijack Word commands.
-      if(/\/(?:oleObject|package|control|activeXControlBinary|aFChunk|vbaProject|vbaData|wordVbaData|vbaProjectSignature\w*|attachedToolbars|keyMapCustomizations|extensibility|webextension|webextensiontaskpanes)$/i.test(type))unsafe();
+      if(/\/(?:oleObject|package|control|activeXControlBinary|aFChunk|vbaProject|vbaData|wordVbaData|vbaProjectSignature\w*|attachedToolbars|keyMapCustomizations|extensibility|userCustomization|transform|webextension|webextensiontaskpanes)$/i.test(type))unsafe();
       if(attr(node,"TargetMode").trim().toLowerCase()==="external"||/^[a-z][a-z0-9+.-]*:|^[\\/]{2}/i.test(target)){
         if(type!==HYPERLINK_TYPE||!HYPERLINK_SOURCES.test(key)||!safeLinkTarget(target))unsafe();
       }
     }
     const insertedChildren=inserted||name==="ins"||name==="moveTo",deletedChildren=deleted||name==="del"||name==="moveFrom";
     if(name==="AlternateContent"&&elementNs===MC_NS){
-      // Word evaluates exactly one branch (first understood Choice, else Fallback): check each branch
-      // on its own copy of the field stack; branches that leave different stacks are ambiguous.
+      // Word evaluates at most one branch (first understood mc:Choice, else mc:Fallback, else skips
+      // the element completely). Reject field markup inside AlternateContent or invalid/ambiguous
+      // branches so no branch can diverge from Word's field stack.
+      if(containsFieldMarkup(node))unsafe();
+      const branches=children(node).filter(child=>tag(child)!=="");
+      let hasFallback=false;
+      for(const branch of branches){
+        const branchTag=tag(branch),branchName=local(branchTag);
+        let branchNsMap=namespaces;
+        for(const [k,v] of Object.entries((branch[":@"]??{}) as Record<string,unknown>)){
+          const ak=k.replace(/^@_/,"");
+          if(ak==="xmlns"||ak.startsWith("xmlns:")){if(branchNsMap===namespaces)branchNsMap=new Map(namespaces);branchNsMap.set(ak==="xmlns"?"":ak.slice(6),String(v));}
+        }
+        const branchNs=branchNsMap.get(branchTag.includes(":")?branchTag.slice(0,branchTag.indexOf(":")):"")??"";
+        if(branchNs!==MC_NS||(branchName!=="Choice"&&branchName!=="Fallback"))unsafe();
+        if(branchName==="Fallback"){if(hasFallback)unsafe();hasFallback=true;}
+      }
       const before=JSON.stringify(fields);
-      let after:string|undefined;
-      for(const branch of children(node).filter(child=>tag(child)!=="")){
+      let after:string|undefined=hasFallback?undefined:before;
+      for(const branch of branches){
         fields.splice(0,fields.length,...(JSON.parse(before) as Field[]));
         visit(branch,namespaces,insertedChildren,deletedChildren);
         const state=JSON.stringify(fields);
         if(after!==undefined&&state!==after)unsafe();
         after=state;
       }
+      if(!hasFallback)fields.splice(0,fields.length,...(JSON.parse(before) as Field[]));
       return;
     }
     for(const child of children(node))visit(child,namespaces,insertedChildren,deletedChildren);
@@ -281,7 +334,7 @@ function load(buffer:Buffer){
     if(BINARY_TYPES.has(mediaType)&&!looksXml(file.data))continue;
     // Custom XML data items: plain XML under customXml/, reached only through customXml relationships.
     const sources=incoming.get(key)??[];
-    const customData=/^customxml\/[^/]+$/.test(key)&&["application/xml","text/xml"].includes(mediaType)&&sources.every(source=>CUSTOM_XML_TYPE.test(source));
+    const customData=/^customxml\/[^/]+$/.test(key)&&["application/xml","text/xml"].includes(mediaType)&&sources.length>0&&sources.every(source=>CUSTOM_XML_TYPE.test(source));
     validatePassivePart(parse(file.data.toString("utf8")),key,externals.get(key),customData);
   }
   return {files,types,document,styles};
@@ -299,8 +352,11 @@ function chooseStyles(styles:Part):WordStyleMapping{
     nonPublicSubtopic:attr(pick(["NTOP2","NÖ TOP 2","TOP2","TOP 2","Heading2","berschrift2"],body),"styleId"),
   };
 }
-export function inspectWordTemplate(buffer:Buffer):WordTemplateInfo{
-  const source=load(buffer),body=children(mainBody(source.document)).filter(node=>tag(node)),styles=chooseStyles(source.styles);
+type LoadedTemplate=ReturnType<typeof load>;
+export function inspectWordTemplate(buffer:Buffer):WordTemplateInfo{return inspectLoaded(load(buffer));}
+/** Each package is unzipped and parsed once per request; the parse is synchronous and expensive. */
+function inspectLoaded(source:LoadedTemplate):WordTemplateInfo{
+  const body=children(mainBody(source.document)).filter(node=>tag(node)),styles=chooseStyles(source.styles);
   const topicStyles=new Set([styles.publicTopic,styles.publicSubtopic,styles.nonPublicTopic,styles.nonPublicSubtopic].filter(id=>id!==styles.body));
   const first=body.findIndex(node=>local(tag(node))==="p"&&topicStyles.has(paragraphStyle(node)));
   let last=first;
@@ -330,13 +386,14 @@ function validateReplacementBoundary(blocks:Node[],start:number,end:number){
   const inside=(index:number)=>index>=start&&index<end;
   if(depth!==0||depths[start]!==0||depths[end]!==0||[...markers.values()].some(marker=>marker.start!==undefined&&marker.end!==undefined&&inside(marker.start)!==inside(marker.end)))throw new Error("Der Musterbereich darf Textmarken, Kommentare oder Wordfelder nicht zerschneiden. Bitte den Bereich erweitern oder einen eigenen Platzhalter verwenden.");
 }
-export function validateWordConfiguration(buffer:Buffer,configuration:MeetingWordConfiguration){
-  const info=inspectWordTemplate(buffer);
+export function validateWordConfiguration(buffer:Buffer,configuration:MeetingWordConfiguration){return validateLoaded(load(buffer),configuration);}
+function validateLoaded(source:LoadedTemplate,configuration:MeetingWordConfiguration){
+  const info=inspectLoaded(source);
   if(!configuration||!configuration.styles||Object.keys(wordStyleRoles).some(role=>!info.styles.some(style=>style.id===configuration.styles[role as keyof WordStyleMapping])))throw new Error("Bitte jeder Rolle eine vorhandene Absatzformatvorlage zuordnen.");
   if(!["replace","placeholder","append"].includes(configuration.insertion))throw new Error("Bitte eine gültige Einfügeposition wählen.");
   if(configuration.insertion==="placeholder"&&!info.hasPlaceholder)throw new Error("Der Platzhalter {{TAGESORDNUNG}} muss allein in einem Absatz stehen.");
   if(configuration.insertion==="replace"&&(!Number.isInteger(configuration.start)||!Number.isInteger(configuration.end)||configuration.start<0||configuration.end<=configuration.start||configuration.end>info.blocks.length))throw new Error("Bitte einen gültigen Musterbereich wählen (Ende ist das erste zu erhaltende Element).");
-  const source=load(buffer),blocks=children(mainBody(source.document)).filter(node=>tag(node));
+  const blocks=children(mainBody(source.document)).filter(node=>tag(node));
   if(configuration.insertion==="replace")validateReplacementBoundary(blocks,configuration.start,configuration.end);
   if(configuration.insertion==="placeholder"){
     const indexes=blocks.flatMap((node,index)=>local(tag(node))==="p"&&text(node).trim()==="{{TAGESORDNUNG}}"?[index]:[]);
@@ -446,7 +503,7 @@ function sectionProperties(part:Part){
 }
 /** Patch only the document body, numbering and field-refresh flag; opaque package parts stay byte-identical. */
 export function buildWordFromTemplate(buffer:Buffer,configuration:MeetingWordConfiguration,content:WordExportContent):Buffer{
-  validateWordConfiguration(buffer,configuration);const source=load(buffer),mapping=configuration.styles;
+  const source=load(buffer);validateLoaded(source,configuration);const mapping=configuration.styles;
   source.document=parse(ensureWordPrefix(source.document.xml,"document"));
   const part=source.document,body=mainBody(part),blocks=children(body).filter(node=>tag(node)),patches:Patch[]=[],nums=numbering(source,mapping,content.settings);
   let bookmarkId=Math.max(0,...descendants(root(part,"document")!,"bookmarkStart").map(node=>Number(attr(node,"id"))||0))+1;

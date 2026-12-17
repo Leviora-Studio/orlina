@@ -9,7 +9,7 @@ import { readFile } from "node:fs/promises";
 import { and, eq, max, sql } from "drizzle-orm";
 import { db } from "@/lib/db";
 import {
-  applicationDrafts, applicationItems, cardBudgetPlans, type ApplicationItem, applicationPdfJobs, applicationReplacements, applicationVersions, attachments, boards, cardActivity, cards, locations,
+  applicationDrafts, applicationFormModules, applicationItems, cardBudgetPlans, type ApplicationItem, applicationPdfJobs, applicationReplacements, applicationVersions, attachments, boards, cardActivity, cards, locations,
   type ApplicationDraft, type Board, type Card,
 } from "@/lib/db/schema";
 import { absPath, deleteStoredFile, saveAntragBuffer, slotFileName } from "@/lib/attachments";
@@ -150,6 +150,9 @@ async function carryOverItemPlanTx(tx: Tx, cardId: number, oldItems: Application
 }
 
 async function lockedRoutingTx(tx: Tx, location: PortalLocation): Promise<{ board: Board; statusId: number }> {
+  // Modulstatus und Standortzeile in derselben Transaktion FOR SHARE sperren, damit ein
+  // gleichzeitiges Deaktivieren des Portals oder Umrouten des Standorts nicht überholt wird.
+  await tx.select({ id: applicationFormModules.id }).from(applicationFormModules).where(eq(applicationFormModules.id, 1)).for("share");
   const [route] = await tx.select({ boardId: locations.targetBoardId, statusId: locations.targetStatusId }).from(locations).where(and(activeRows.locations, eq(locations.id, location.id))).for("share");
   const [board] = route?.boardId ? await tx.select().from(boards).where(and(activeRows.boards, eq(boards.id, route.boardId))).for("share") : [];
   // Dieselbe Verbindung wie die Sperren: keine zweite Pool-Verbindung, solange Sperren gehalten werden.
@@ -278,7 +281,11 @@ async function submitAmendment(draft: ApplicationDraft, data: DraftData, locatio
       const [board] = await tx.select().from(boards).where(and(activeRows.boards, eq(boards.id, card.boardId))).for("share");
       const gate = await amendmentGateTx(tx, card, board);
       if (!gate.allowed) throw new SubmissionError(gate.reason);
-      if (location.boardId !== card.boardId) throw new SubmissionError("Eine neue Fassung bleibt beim bisherigen Gremium. Bitte wähle einen Standort dieses Gremiums.");
+      // Modulstatus und Standort unter Sperre erneut prüfen (wie submitNew/lockedRoutingTx).
+      await tx.select({ id: applicationFormModules.id }).from(applicationFormModules).where(eq(applicationFormModules.id, 1)).for("share");
+      await tx.select({ id: locations.id }).from(locations).where(and(activeRows.locations, eq(locations.id, location.id))).for("share");
+      const liveLocation = (await listPortalLocations(tx)).find((row) => row.id === location.id);
+      if (!liveLocation || liveLocation.boardId !== card.boardId) throw new SubmissionError("Der gewählte Standort nimmt gerade keine Änderungen für dieses Gremium an. Bitte prüfe die Auswahl.");
       // Ausweis unter der Kartensperre erneut lesen: Ein interner Ersatz zwischen Vorprüfung und
       // Sperre führte sonst zu einem zweiten Ausweis-Slot bzw. einer veralteten Entscheidung.
       const lockedCards = await tx.select({ id: attachments.id }).from(attachments).where(and(eq(attachments.cardId, cardId), eq(attachments.kind, "student_card")));

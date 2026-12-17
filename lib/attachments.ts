@@ -63,6 +63,25 @@ export function canonicalUploadName(name: string, mime: string): string {
 }
 
 /**
+ * Fügt vor der `.pdf`-Endung ein Suffix ein (z. B. „antrag_signiert.pdf“). Kürzt
+ * ausschließlich den Stamm (nach Codepoints und UTF-8-Bytes) und stellt über
+ * `canonicalUploadName` sicher, dass die `.pdf`-Endung immer erhalten bleibt.
+ */
+export function withPdfSuffix(filename: string, suffix: string): string {
+  const dot = filename.toLowerCase().lastIndexOf(".pdf");
+  const rawBase = dot > 0 ? filename.slice(0, dot) : filename;
+  const tail = `_${suffix}.pdf`;
+  const maxChars = Math.max(1, 180 - tail.length);
+  const maxBytes = Math.max(1, 255 - Buffer.byteLength(tail, "utf8"));
+  let base = "";
+  for (const char of rawBase) {
+    if (base.length + char.length > maxChars || Buffer.byteLength(base + char, "utf8") > maxBytes) break;
+    base += char;
+  }
+  return canonicalUploadName(`${base.trim() || "dokument"}${tail}`, "application/pdf");
+}
+
+/**
  * Anzeigename eines benannten Slot-Anhangs: `<Antragsnummer>_<Label><ext>`
  * (z. B. „A03_2026_KÖT_Finanzantrag.pdf"). Die Endung folgt dem geprüften Typ
  * (`mime`, Ausweis kann PNG/JPG sein), ersatzweise einer harmlosen Endung des

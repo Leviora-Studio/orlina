@@ -3,7 +3,7 @@
 "use server";
 import { eq } from "drizzle-orm";
 import { requireUser } from "@/lib/auth";
-import { allowRequest } from "@/lib/rate-limit";
+import { rateLimit } from "@/lib/rate-limit";
 import { canAccessBoard, getBoardById } from "@/lib/authz";
 import { db } from "@/lib/db";
 import { cards } from "@/lib/db/schema";
@@ -15,7 +15,7 @@ const dateTime = (value: Date) => value.toLocaleString("de-DE", { timeZone: "Eur
 /** Interne Prüfung: wie öffentlich, zusätzlich Kartenlink und Bescheide ungesperrter Karten bei Board-Lesezugriff. */
 export async function verifyInternalDocumentAction(_previous: State, form: FormData): Promise<State> {
   const user = await requireUser();
-  if (!(await allowRequest(`verify:${user.id}`, 30, 60_000))) return { error: "Zu viele Prüfungen. Bitte kurz warten." };
+  if (!rateLimit(`verify:${user.id}`, 30, 60_000)) return { error: "Zu viele Prüfungen. Bitte kurz warten." };
   const file = form.get("file");
   if (!(file instanceof File) || !file.size) return { error: "Bitte eine PDF-Datei auswählen." };
   if (file.size > MAX_VERIFY_BYTES) return { error: "Die Datei ist größer als 25 MB." };

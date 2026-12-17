@@ -64,6 +64,7 @@ const FAMILY_CAPS: Record<string, number> = {
   "mcp-register": 5_000,
   "mcp-register-day": 5_000,
   "mcp-token": 5_000,
+  "mcp-refresh": 5_000,
   "mcp-revoke": 5_000,
   "mcp-requests": 5_000,
   "mcp-attachment-download": 5_000,

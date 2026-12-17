@@ -93,6 +93,9 @@ export type LimitedBody =
  * Handler — ohne vorgelagertes nginx (`client_max_body_size`) wäre der Body
  * sonst unbegrenzt.
  */
+/** Kleine JSON-/Formular-Bodies (öffentliche API, OAuth) müssen in dieser Zeit vollständig ankommen. */
+export const PUBLIC_JSON_READ_TIMEOUT_MS = 30_000;
+
 export async function readLimitedBody(
   req: Request,
   maxBytes: number,

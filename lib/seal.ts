@@ -5,7 +5,8 @@
 // jedes eingereichte Antrags-PDF mit einer Zertifizierungssignatur ohne erlaubte
 // Änderungen. Das Zertifikat wird erzeugt oder hochgeladen und verschlüsselt mit
 // ENCRYPTION_KEY gespeichert; frühere Zertifikate bleiben zur Prüfung erhalten.
-import { createHash, generateKeyPairSync, randomBytes } from "node:crypto";
+import { createHash, generateKeyPair, randomBytes } from "node:crypto";
+import { promisify } from "node:util";
 import forge from "node-forge";
 import { desc, eq, isNull, sql } from "drizzle-orm";
 import { db } from "@/lib/db";
@@ -34,7 +35,7 @@ function certificateDer(cert: forge.pki.Certificate): Buffer {
 
 async function store(user: User, input: { p12: Buffer; passphrase: string; source: "generated" | "uploaded" }): Promise<SealCertificate> {
   // Ein Durchlauf im Worker mit Iterations-, Zeit- und Speichergrenze (nicht auf dem Event-Loop).
-  const { info, leaf } = await inspectP12IsolatedWithLeaf(input.p12, input.passphrase);
+  const { info, leaf } = await inspectP12IsolatedWithLeaf(input.p12, input.passphrase, `user:${user.id}`);
   const der = certificateDer(leaf);
   const fingerprint = certificateFingerprint(der);
   if (info.notAfter.getTime() <= Date.now()) throw new SealError("Das Zertifikat ist bereits abgelaufen.");
@@ -68,7 +69,8 @@ function asciiName(value: string): string {
 export async function generateSealCertificate(user: User, organization: string): Promise<SealCertificate> {
   requireAdmin(user);
   const org = asciiName(organization) || "Orlina";
-  const { privateKey, publicKey } = generateKeyPairSync("rsa", { modulusLength: 3072, publicKeyEncoding: { type: "spki", format: "pem" }, privateKeyEncoding: { type: "pkcs8", format: "pem" } });
+  // Asynchron: RSA-3072-Erzeugung dauert und blockierte sonst den Event-Loop.
+  const { privateKey, publicKey } = await promisify(generateKeyPair)("rsa", { modulusLength: 3072, publicKeyEncoding: { type: "spki", format: "pem" }, privateKeyEncoding: { type: "pkcs8", format: "pem" } });
   const key = forge.pki.privateKeyFromPem(privateKey);
   const cert = forge.pki.createCertificate();
   cert.publicKey = forge.pki.publicKeyFromPem(publicKey);

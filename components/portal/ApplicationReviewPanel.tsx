@@ -50,6 +50,8 @@ export type ReviewPanelProps = {
   canEdit: boolean;
   hasCert: boolean;
   locked: boolean;
+  /** Anlage A (Produktlinks, Vergleichsangebote) ist am Board sichtbar. */
+  annexAVisible: boolean;
   payload: { locationName: string; applicant: { name: string; email: string }; event: { title: string; date: string; place: string; participants: number | null; description: string }; payee: { holder: string; iban: string; bank: string; reason: string } | null };
   items: Item[];
   totals: Totals;
@@ -262,7 +264,7 @@ export function ApplicationReviewPanel(props: ReviewPanelProps) {
         <p className="mt-0.5">Die Daten unten zeigen den neuen Stand. Haushaltstitel unveränderter Positionen wurden übernommen.</p>
       </>, props.canEdit && <button type="button" className="btn-secondary btn-wrap" disabled={pending} onClick={() => run(() => markAmendmentSeenAction(props.cardId))}>Als gesehen markieren</button>)}</Callout>}
       <dl className="grid gap-x-6 gap-y-3 pt-1 text-sm sm:grid-cols-2">
-        <div className="min-w-0"><dt className="text-xs font-medium text-muted">Antragsteller/in</dt><dd className="mt-0.5 break-words text-primary">{props.payload.applicant.name}{props.payload.applicant.email && <EmailDisplay email={props.payload.applicant.email} />}</dd></div>
+        <div className="min-w-0"><dt className="text-xs font-medium text-muted">Antragsteller/in</dt><dd className="mt-0.5 break-words text-primary">{props.payload.applicant.name || "—"}{props.payload.applicant.email && <EmailDisplay email={props.payload.applicant.email} />}</dd></div>
         <div className="min-w-0"><dt className="text-xs font-medium text-muted">Veranstaltung</dt><dd className="mt-0.5 break-words text-primary">{props.payload.event.title}</dd></div>
         <div className="min-w-0"><dt className="text-xs font-medium text-muted">Datum und Ort</dt><dd className="mt-0.5 break-words text-primary">{day(props.payload.event.date)}<span className="block text-muted">{props.payload.event.place}</span></dd></div>
         <div className="min-w-0"><dt className="text-xs font-medium text-muted">Standort · Teilnehmende</dt><dd className="mt-0.5 break-words text-primary">{props.payload.locationName || "—"}<span className="block text-muted">{props.payload.event.participants ?? "—"} erwartet</span></dd></div>
@@ -326,8 +328,8 @@ export function ApplicationReviewPanel(props: ReviewPanelProps) {
       </div>}
       {planMessage && !correcting && <p role={planMessage.error ? "alert" : "status"} className={`text-sm ${planMessage.error ? "text-red-700" : "text-secondary"}`}>{planMessage.text}</p>}
 
-      {(a.length > 0 || (b.length > 0 && props.payload.payee)) && <div className="grid gap-3 xl:grid-cols-2">
-        {a.length > 0 && <details className="group rounded-xl border border-subtle p-4"><summary className={summaryClass}>{chevron}Anlage A – Produktlinks und Angebote ({a.length})</summary>
+      {((a.length > 0 && props.annexAVisible) || (b.length > 0 && props.payload.payee)) && <div className="grid gap-3 xl:grid-cols-2">
+        {a.length > 0 && props.annexAVisible && <details className="group rounded-xl border border-subtle p-4"><summary className={summaryClass}>{chevron}Anlage A – Produktlinks und Angebote ({a.length})</summary>
           <ol className="mt-3 space-y-3">{a.map((item) => <li key={item.id} className="space-y-1 text-sm"><p className="font-medium text-primary">{items.indexOf(item) + 1}. {item.label}{item.productName ? ` – ${item.productName}` : ""}</p>
             {item.productUrl && <p className="break-all"><span className="text-muted">Produkt: </span><ApplicantLink url={item.productUrl} /></p>}
             {item.offers.map((offer, offerIndex) => <p key={offerIndex} className="break-all"><span className="text-muted">Vergleichsangebot {offerIndex + 1} ({formatCents(offer.priceCents)}): </span><ApplicantLink url={offer.url} /></p>)}

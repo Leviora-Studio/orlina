@@ -70,12 +70,15 @@ export async function writeBudgetPlan(user: User, cardId: number, revision: numb
     const allocations = context.fromApi ? inheritFlatDavon(normalized, before) : normalized;
     const accountIds = [...new Set(allocations.flatMap(row=>row.accountId ? [row.accountId] : []))];
     const accountOptions = accountIds.length ? await tx.select().from(accounts).where(trashAnd(activeRows.accounts, inArray(accounts.id,accountIds))) : [];
-    if (allocations.some(row=>!row.accountId || !accountOptions.some(account=>account.id===row.accountId))) throw new BudgetPlanError("Bitte in jeder Zeile ein vorhandenes Konto auswählen.");
     // Boards may restrict planning to selected accounts; already stored accounts stay permitted.
     // Without an explicit board selection, boards of a fiscal year allow that year's accounts.
     // null = unrestricted (no selection, no fiscal year); [] = fiscal year without accounts (nothing new allowed).
+    // Einheitliche Meldung für fehlende und nicht freigegebene Konten (kein globales Konten-Orakel).
     const allowed = await boardAllowedAccountIds(board, tx);
-    if (allowed !== null && !withinGrandfathered(allocations, before, allowed)) throw new BudgetPlanError("Bitte nur Konten wählen, die für dieses Antragsboard freigegeben sind.");
+    const hasInvalidAccount = allocations.some(row=>!row.accountId || !accountOptions.some(account=>account.id===row.accountId));
+    if (hasInvalidAccount || (allowed !== null && !withinGrandfathered(allocations, before, allowed))) {
+      throw new BudgetPlanError("Bitte in jeder Zeile ein vorhandenes Konto wählen, das für dieses Antragsboard freigegeben ist.");
+    }
     const beforeByItem = allocationsByItem(before), beforeFlat = before.filter(row => row.itemId == null), flat = allocations.filter(row => row.itemId == null);
     const accountChanged = allocations.some(row=>row.accountId !== ((row.itemId != null ? beforeByItem.get(row.itemId)?.accountId : beforeFlat[flat.indexOf(row)]?.accountId) ?? defaultAccountId));
     if (accountChanged && options.confirmAccountChange !== true) throw new BudgetPlanError("Bitte den Wechsel des Kontos ausdrücklich bestätigen.");

@@ -141,13 +141,23 @@ export async function signPdf(pdf: Buffer, opts: SignOptions): Promise<Buffer> {
 }
 
 /**
- * Macht die Signatur zur Zertifizierungssignatur (ISO 32000-1, 12.8.2.2): Die
- * Signatur verweist per DocMDP-Transformation auf die erlaubten Änderungen, der
- * Katalog nennt sie unter /Perms. P=1 untersagt jede weitere Änderung.
- * Der Platzhalter von @signpdf liegt als vorab serialisiertes Objekt vor; es wird
- * mit denselben Einträgen plus /Reference neu geschrieben.
+ * Text im Signaturwörterbuch (Grund, Ort, Name). pdf-lib schreibt `PDFString.of` ohne Escaping
+ * als Literal `(…)` und kürzt Zeichen auf ein Byte (U+0129 wird zu `)`): Klammern oder
+ * Backslashes aus Eingaben oder dem Zertifikatsnamen könnten das Wörterbuch aufbrechen. Ein
+ * UTF-16BE-Hex-String (PDF-Textstring) ist für jeden Inhalt sicher und bewahrt Umlaute.
  */
-function certifySignature(doc: PDFDocument, widget: PDFDict, permission: 1 | 2 | 3, opts: SignOptions, signingTime: Date) {
+export function signatureText(value: string): PDFHexString {
+  return PDFHexString.fromText(Array.from(value.replace(/[\u0000-\u001f\u007f-\u009f]/g, " ").replace(/\s+/g, " ").trim()).slice(0, 500).join(""));
+}
+
+/**
+ * Schreibt das Signaturwörterbuch des Platzhalters neu (Text als Hex-Strings, s. `signatureText`).
+ * Mit `permission` wird es zur Zertifizierungssignatur (ISO 32000-1, 12.8.2.2): Die Signatur
+ * verweist per DocMDP-Transformation auf die erlaubten Änderungen, der Katalog nennt sie unter
+ * /Perms. P=1 untersagt jede weitere Änderung. Der Platzhalter von @signpdf liegt als vorab
+ * serialisiertes Objekt vor; es wird mit denselben Einträgen (plus /Reference) neu geschrieben.
+ */
+function writeSignatureDictionary(doc: PDFDocument, widget: PDFDict, opts: SignOptions, signingTime: Date, permission?: 1 | 2 | 3) {
   const signatureRef = widget.get(PDFName.of("V"));
   if (!(signatureRef instanceof PDFRef)) throw new Error("Signaturwörterbuch fehlt.");
   const byteRange = PDFArray.withContext(doc.context);
@@ -156,15 +166,15 @@ function certifySignature(doc: PDFDocument, widget: PDFDict, permission: 1 | 2 |
   const signature = doc.context.obj({
     Type: "Sig", Filter: "Adobe.PPKLite", SubFilter: SUBFILTER_ADOBE_PKCS7_DETACHED, ByteRange: byteRange,
     Contents: PDFHexString.of(String.fromCharCode(0).repeat(SIGNATURE_LENGTH)),
-    Reason: PDFString.of(opts.reason ?? "Digitale Signatur"), M: PDFString.fromDate(signingTime), ContactInfo: PDFString.of(""),
-    Name: PDFString.of(opts.signerName), Location: PDFString.of(opts.location ?? ""),
+    Reason: signatureText(opts.reason ?? "Digitale Signatur"), M: PDFString.fromDate(signingTime), ContactInfo: signatureText(""),
+    Name: signatureText(opts.signerName), Location: signatureText(opts.location ?? ""),
     Prop_Build: { Filter: { Name: "Adobe.PPKLite" }, App: { Name: "Orlina" } },
-    Reference: [{ Type: "SigRef", TransformMethod: "DocMDP", TransformParams: { Type: "TransformParams", P: permission, V: PDFName.of("1.2") } }],
+    ...(permission ? { Reference: [{ Type: "SigRef", TransformMethod: "DocMDP", TransformParams: { Type: "TransformParams", P: permission, V: PDFName.of("1.2") } }] } : {}),
   });
   const buffer = new Uint8Array(signature.sizeInBytes());
   signature.copyBytesInto(buffer, 0);
   doc.context.assign(signatureRef, PDFInvalidObject.of(buffer));
-  doc.catalog.set(PDFName.of("Perms"), doc.context.obj({ DocMDP: signatureRef }));
+  if (permission) doc.catalog.set(PDFName.of("Perms"), doc.context.obj({ DocMDP: signatureRef }));
 }
 
 /** The upstream placeholder always uses Signature1; PDF field names must be unique. */
@@ -173,12 +183,12 @@ async function addSignaturePlaceholder(doc: PDFDocument, page: PDFPage, opts: Si
   let counter = 1;
   while (usedNames.has(`Signature${counter}`)) counter++;
   const signingTime = new Date();
-  pdflibAddPlaceholder({pdfPage:page, reason:opts.reason ?? "Digitale Signatur", contactInfo:"", name:opts.signerName,
-    location:opts.location ?? "", signingTime, widgetRect, appName:"Orlina", signatureLength:SIGNATURE_LENGTH});
+  // Neutrale Platzhaltertexte: das Wörterbuch wird unten mit sicher kodierten Werten neu geschrieben.
+  pdflibAddPlaceholder({pdfPage:page, reason:"", contactInfo:"", name:"", location:"", signingTime, widgetRect, appName:"Orlina", signatureLength:SIGNATURE_LENGTH});
   const fields = doc.catalog.lookup(PDFName.of("AcroForm"), PDFDict).lookup(PDFName.of("Fields"), PDFArray);
   const widget = fields.lookup(fields.size()-1, PDFDict);
   widget.set(PDFName.of("T"), PDFString.of(`Signature${counter}`));
-  if (opts.certify) certifySignature(doc, widget, opts.certify, opts, signingTime);
+  writeSignatureDictionary(doc, widget, opts, signingTime, opts.certify);
   if (!opts.placement) return;
   const box = placeVisibleBox(page, opts.placement, {width:60,height:28});
   const scratch = PDFPage.create(doc);

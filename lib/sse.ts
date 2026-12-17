@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Leviora Studio
 
 import {subscribeAppChanges} from "@/lib/app-realtime";
+import {rateLimit} from "@/lib/rate-limit";
 import {
   subscribeCardChanges,
   subscribeInventoryChanges,
@@ -18,17 +19,20 @@ import {
  * belegen und damit auch die interne Live-Aktualisierung lahmlegen. Deshalb
  * zwei Budgets plus Kontingente je Schlüssel (Nutzer, IP-HMAC, Token-Hash).
  */
-export type SseBudget = "public" | "authenticated";
+export type SseBudget = "public" | "public-inventory" | "authenticated";
 export type SseQuota = {
   budget: SseBudget;
   /** Zusätzliche Kontingente je Schlüssel (z. B. `user:42`, `ip:‹hmac›`). */
   keys: { key: string; limit: number }[];
 };
+// Öffentliche Inventare (ohne Token, nur über eine kleine ID erreichbar) haben ein eigenes Budget:
+// Sie können die tokengebundenen Statusseiten-Streams nicht verdrängen.
 const MAX_SSE_CONNECTIONS: Record<SseBudget, number> = {
   authenticated: 500,
   public: 250,
+  "public-inventory": 150,
 };
-const activeByBudget: Record<SseBudget, number> = { authenticated: 0, public: 0 };
+const activeByBudget: Record<SseBudget, number> = { authenticated: 0, public: 0, "public-inventory": 0 };
 const activeByKey = new Map<string, number>();
 
 /** Kontingente je Schlüssel; die Werte sind bewusst großzügig (NAT, mehrere Tabs). */
@@ -36,6 +40,10 @@ export const SSE_LIMITS = {
   perUser: 20,
   perIp: 50,
   perToken: 10,
+  /** Öffentliche Inventare je IP (eigenes Budget). */
+  perIpInventory: 10,
+  /** Verbindungsversuche angemeldeter Streams je Person und Minute. */
+  userAttemptsPerMinute: 120,
 } as const;
 
 /** Platz belegen oder die passende Ablehnung liefern (alles oder nichts). */
@@ -121,14 +129,27 @@ function changeSSE<T>(
 
       send("retry: 5000\n\n");
       send(": connected\n\n");
+      // Höchstens eine Rechteprüfung je Verbindung gleichzeitig: Weitere Meldungen (z. B. viele
+      // Zeilen-NOTIFYs einer Massenänderung) und Heartbeats werden zu genau einem Nachlauf
+      // zusammengefasst, eine Änderungsmeldung hat dabei Vorrang vor einem Heartbeat.
+      const DATA = "data: change\n\n";
+      let inFlight = false;
+      let queued: string | null = null;
       const checkedSend = async (value: string) => {
+        if (inFlight) { if (queued !== DATA) queued = value; return; }
+        inFlight = true;
         try {
-          if (authorize && !await authorize()) { close(); return; }
-          send(value);
-        } catch { close(); }
+          let next: string | null = value;
+          while (next != null && !released) {
+            queued = null;
+            if (authorize && !await authorize()) { close(); return; }
+            send(next);
+            next = queued;
+          }
+        } catch { close(); } finally { inFlight = false; }
       };
       unsub = subscribe((c) => {
-        if (match(c)) void checkedSend("data: change\n\n");
+        if (match(c)) void checkedSend(DATA);
       });
       heartbeat = setInterval(() => void checkedSend(": ping\n\n"), 25000);
       signal.addEventListener("abort", close, {once:true});
@@ -171,6 +192,15 @@ export function inventoryChangeSSE(
 
 /** Authenticated application-wide invalidation; never contains record data. */
 export function appChangeSSE(signal:AbortSignal,authorize:()=>Promise<boolean>,quota:SseQuota):Response{return changeSSE(signal,cb=>subscribeAppChanges(()=>cb(undefined)),()=>true,authorize,quota);}
+
+/**
+ * Verbindungsversuche angemeldeter Streams je Person begrenzen (vor jeder Datenbankabfrage):
+ * EventSource verbindet nach Abbrüchen automatisch neu. `null` = erlaubt.
+ */
+export function userSseAttemptRejected(userId: number): Response | null {
+  if (rateLimit(`sse-user:${userId}`, SSE_LIMITS.userAttemptsPerMinute, 60_000)) return null;
+  return new Response("Zu viele Verbindungsversuche.", { status: 429, headers: { "Retry-After": "60", "Cache-Control": "private, no-store" } });
+}
 
 /** Kontingent eines angemeldeten Streams: eigenes Budget, begrenzt je Nutzer. */
 export function userSseQuota(userId: number): SseQuota {

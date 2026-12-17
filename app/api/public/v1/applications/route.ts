@@ -10,6 +10,7 @@ import { cards } from "@/lib/db/schema";
 import { getVisibleFieldKeys } from "@/lib/board-fields";
 import { visibleCardNumber } from "@/lib/card-field-projection";
 import { MAX_UPLOAD_BYTES } from "@/lib/constants";
+import { createSlotLimiter } from "@/lib/concurrency";
 import {
   enforceRateLimits,
   publicApiError,
@@ -39,6 +40,30 @@ export const runtime = "nodejs";
 // Multipart-Overhead. Schützt davor, einen absurd großen Body überhaupt erst
 // zu parsen. Die verbindliche Grenze pro Datei prüft der gemeinsame Service.
 const MAX_REQUEST_BYTES = 4 * MAX_UPLOAD_BYTES + 1024 * 1024;
+/** Der gesamte Body muss in dieser Zeit ankommen (langsam tröpfelnde Uploads halten sonst Plätze). */
+const READ_TIMEOUT_MS = 120_000;
+/**
+ * Eine Einreichung hält bis zu ~100 MiB Body, die geparsten Dateien und deren Puffer gleichzeitig
+ * im Speicher: höchstens zwei gleichzeitig, je Client (IP-HMAC) eine. Sonst sofort 503.
+ */
+const submissionSlots = createSlotLimiter({ global: 2, perKey: 1 });
+
+/** Liest und parst den Body; der Rohpuffer ist danach nicht mehr erreichbar. */
+async function readForm(req: Request, contentType: string): Promise<FormData | Response> {
+  const raw = await readLimitedBody(req, MAX_REQUEST_BYTES, READ_TIMEOUT_MS);
+  if (!raw.ok) {
+    return raw.reason === "too_large"
+      ? publicApiError(413, "Die Anfrage ist zu groß.")
+      : publicApiError(400, "Der Request-Body konnte nicht gelesen werden.");
+  }
+  try {
+    return await new Response(raw.body, {
+      headers: { "content-type": contentType },
+    }).formData();
+  } catch {
+    return publicApiError(400, "Der multipart/form-data-Body ist ungültig.");
+  }
+}
 
 /** Was `preflightTx` als Abbruchgrund zurückgeben kann. */
 type Preflight =
@@ -96,23 +121,23 @@ export const POST = withPublicApi500(async function POST(req: Request) {
   // Client gehen.
   const clientHash = await idempotencyClientHash();
 
-  // --- Body lesen (mit harter Grenze) -------------------------------------
+  const release = submissionSlots.tryAcquire(clientHash);
+  if (!release) {
+    return publicApiError(503, "Gerade werden zu viele Anträge übertragen. Bitte kurz warten und erneut versuchen.", { headers: { "Retry-After": "30" } });
+  }
+  try {
+    return await submit(req, contentType, keyHash, clientHash);
+  } finally {
+    release();
+  }
+}, "Beim Einreichen ist ein Fehler aufgetreten. Bitte versuche es erneut.");
+
+async function submit(req: Request, contentType: string, keyHash: string, clientHash: string): Promise<Response> {
+  // --- Body lesen (mit harter Grenze und Frist) ----------------------------
   // Erst vollständig unter Aufsicht lesen, dann parsen: `req.formData()` würde
   // den Body sonst ungebremst puffern.
-  const raw = await readLimitedBody(req, MAX_REQUEST_BYTES);
-  if (!raw.ok) {
-    return raw.reason === "too_large"
-      ? publicApiError(413, "Die Anfrage ist zu groß.")
-      : publicApiError(400, "Der Request-Body konnte nicht gelesen werden.");
-  }
-  let form: FormData;
-  try {
-    form = await new Response(raw.body, {
-      headers: { "content-type": contentType },
-    }).formData();
-  } catch {
-    return publicApiError(400, "Der multipart/form-data-Body ist ungültig.");
-  }
+  const form = await readForm(req, contentType);
+  if (form instanceof Response) return form;
 
   const fields = {
     locationId: form.get("locationId"),
@@ -249,4 +274,4 @@ export const POST = withPublicApi500(async function POST(req: Request) {
     { ...publicApplicationLinks(result.token), number: result.number },
     { status: 201, headers: { "Cache-Control": "no-store" } },
   );
-}, "Beim Einreichen ist ein Fehler aufgetreten. Bitte versuche es erneut.");
+}

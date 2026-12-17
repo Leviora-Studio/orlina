@@ -49,7 +49,7 @@ export default async function UsersPage() {
                     email: u.email,
                     role: u.role,
                     isActive: u.isActive,
-                    avatarPath: u.avatarPath,
+                    hasAvatar: !!u.avatarPath,
                   }}
                   meId={me.id}
                   adminCount={adminCount}

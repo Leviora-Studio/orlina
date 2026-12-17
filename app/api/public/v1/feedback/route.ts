@@ -13,6 +13,7 @@ import {
   enforceRateLimits,
   publicApiError,
   publicFeedbackLinks,
+  PUBLIC_JSON_READ_TIMEOUT_MS,
   readLimitedBody,
   RL_FEEDBACK_BURST,
   RL_FEEDBACK_DAY,
@@ -93,7 +94,7 @@ export const POST = withPublicApi500(async function POST(req: Request) {
   // --- Body lesen ---------------------------------------------------------
   // Beim Lesen begrenzen statt erst danach zu messen: `req.text()` puffert
   // sonst den gesamten Body, egal wie groß er ist.
-  const rawBody = await readLimitedBody(req, MAX_BODY_BYTES);
+  const rawBody = await readLimitedBody(req, MAX_BODY_BYTES, PUBLIC_JSON_READ_TIMEOUT_MS);
   if (!rawBody.ok) {
     return rawBody.reason === "too_large"
       ? publicApiError(413, "Die Anfrage ist zu groß.")

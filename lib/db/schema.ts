@@ -1836,6 +1836,8 @@ export const meetingResultProtocols = pgTable("meeting_result_protocols", {
 export const cashbookSupplements = pgTable("cashbook_supplements", {
  entryId:integer("entry_id").primaryKey().references(()=>cashbookEntries.id,{onDelete:"cascade"}),
  meetingOverrideId:integer("meeting_override_id").references(()=>meetings.id,{onDelete:"set null"}),
+ // Wer die Sitzung manuell verknüpft hat: neue Protokollfassungen nur mit dessen (oder des Eigentümers) aktuellem Lesezugriff.
+ meetingOverrideBy:integer("meeting_override_by").references(()=>users.id,{onDelete:"set null"}),
  meeting:jsonb("meeting").$type<CashbookMeetingSnapshot|null>(),files:jsonb("files").$type<CashbookFile[]>().notNull().default([]),revision:integer("revision").notNull().default(0),
 });
 /** Bearbeitungshilfen: inoffizielle Arbeitsdateien eines Vorgangs (nicht Teil der Unterlagen). */

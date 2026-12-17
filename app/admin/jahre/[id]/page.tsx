@@ -4,11 +4,13 @@
 import { listTemplateOptions } from "@/lib/board-template-options";
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { and, asc, eq, gt, inArray, isNull } from "drizzle-orm";
+import { and, asc, eq, gt, inArray, isNull, or } from "drizzle-orm";
 import { requireAdmin } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { activeRows } from "@/lib/trash-visibility";
 import { boardStatuses, boards, cashbooks, financeBoards, financeTemplates, fiscalYears } from "@/lib/db/schema";
+import { finalStatusIds } from "@/lib/application-board-roles";
+import { systemUserId } from "@/lib/system-user";
 import { getAccounts } from "@/lib/accounts";
 import { fiscalYearDeletionBlockers, fiscalYearOverview, movableEntries, openCardsOfBoard, yearAccountRemovalBlockers, yearBoardRemovalBlockers } from "@/lib/fiscal-years";
 import { formatCents } from "@/lib/money";
@@ -24,7 +26,8 @@ function Status({ closedAt }: { closedAt: Date | null }) {
 }
 
 export default async function AdminYearPage({ params }: { params: Promise<{ id: string }> }) {
-  await requireAdmin();
+  const admin = await requireAdmin();
+  const sysId = await systemUserId();
   const id = Number((await params).id);
   const year = Number.isSafeInteger(id) ? await fiscalYearOverview(id) : null;
   if (!year) notFound();
@@ -37,21 +40,33 @@ export default async function AdminYearPage({ params }: { params: Promise<{ id: 
   const removableBoards = new Set<number>();
   if (!archived) for (const row of year.boards) if (!(await yearBoardRemovalBlockers(year.id, row.id)).length) removableBoards.add(row.id);
 
+  // Nur Kassenbücher, die der Admin selbst verwalten darf (eigene oder System-Kassenbücher).
+  const manageableBook = or(eq(cashbooks.ownerId, sysId), eq(cashbooks.ownerId, admin.id));
   const freeCashbooks = archived ? [] : await db.select({ id: cashbooks.id, name: cashbooks.name }).from(cashbooks)
-    .where(and(activeRows.cashbooks, isNull(cashbooks.accountId), eq(cashbooks.year, year.year), isNull(cashbooks.closedAt))).orderBy(asc(cashbooks.name));
+    .where(and(activeRows.cashbooks, isNull(cashbooks.accountId), eq(cashbooks.year, year.year), isNull(cashbooks.closedAt), manageableBook)).orderBy(asc(cashbooks.name));
   const freeFinances = archived ? [] : await db.select({ id: financeBoards.id, name: financeBoards.name }).from(financeBoards)
     .where(and(activeRows.financeBoards, isNull(financeBoards.accountId), isNull(financeBoards.closedAt))).orderBy(asc(financeBoards.name));
   const financeTemplateRows = await db.select({ id: financeTemplates.id, name: financeTemplates.name }).from(financeTemplates).where(activeRows.financeTemplates).orderBy(asc(financeTemplates.name));
   const freeBoards = archived ? [] : await db.select({ id: boards.id, name: boards.name }).from(boards)
     .where(and(activeRows.boards, eq(boards.isApplicationBoard, true), isNull(boards.fiscalYearId), isNull(boards.inventoryBoardId), isNull(boards.closedAt))).orderBy(asc(boards.name));
 
-  // Carry-over targets: application boards of other open years.
+  // Carry-over targets: application boards of other open years (excluding final and lock columns).
   const otherYears = await db.select().from(fiscalYears).where(and(isNull(fiscalYears.archivedAt)));
-  const targetBoards = archived ? [] : await db.select({ id: boards.id, name: boards.name, fiscalYearId: boards.fiscalYearId }).from(boards)
+  const targetBoards = archived ? [] : await db.select({
+    id: boards.id, name: boards.name, fiscalYearId: boards.fiscalYearId,
+    completedStatusId: boards.completedStatusId, expiredStatusId: boards.expiredStatusId, rejectedStatusId: boards.rejectedStatusId, withdrawnStatusId: boards.withdrawnStatusId,
+  }).from(boards)
     .where(and(activeRows.boards, eq(boards.isApplicationBoard, true), isNull(boards.closedAt), inArray(boards.fiscalYearId, otherYears.filter((y) => y.id !== year.id).map((y) => y.id).concat([-1])))).orderBy(asc(boards.name));
-  const targetStatuses = targetBoards.length ? await db.select({ id: boardStatuses.id, name: boardStatuses.name, boardId: boardStatuses.boardId }).from(boardStatuses)
+  const targetStatuses = targetBoards.length ? await db.select({ id: boardStatuses.id, name: boardStatuses.name, boardId: boardStatuses.boardId, isLockColumn: boardStatuses.isLockColumn }).from(boardStatuses)
     .where(and(activeRows.boardStatuses, inArray(boardStatuses.boardId, targetBoards.map((b) => b.id)))).orderBy(asc(boardStatuses.position)) : [];
-  const targets = targetBoards.map((b) => ({ id: b.id, name: `${b.name} (${otherYears.find((y) => y.id === b.fiscalYearId)?.year})`, statuses: targetStatuses.filter((s) => s.boardId === b.id).map((s) => ({ id: s.id, name: s.name })) }));
+  const targets = targetBoards.map((b) => {
+    const finals = new Set(finalStatusIds(b));
+    return {
+      id: b.id,
+      name: `${b.name} (${otherYears.find((y) => y.id === b.fiscalYearId)?.year})`,
+      statuses: targetStatuses.filter((s) => s.boardId === b.id && !s.isLockColumn && !finals.has(s.id)).map((s) => ({ id: s.id, name: s.name })),
+    };
+  });
   const transfers = [];
   if (!archived) for (const row of year.boards.filter((b) => !b.closedAt)) {
     const [board] = await db.select().from(boards).where(eq(boards.id, row.id));
@@ -63,7 +78,7 @@ export default async function AdminYearPage({ params }: { params: Promise<{ id: 
   const moves = [];
   if (!archived) for (const row of year.accounts) {
     if (!row.cashbook || row.cashbook.closedAt) continue;
-    const [next] = await db.select().from(cashbooks).where(and(activeRows.cashbooks, eq(cashbooks.accountId, row.accountId), gt(cashbooks.year, year.year), isNull(cashbooks.closedAt))).orderBy(asc(cashbooks.year)).limit(1);
+    const [next] = await db.select().from(cashbooks).where(and(activeRows.cashbooks, eq(cashbooks.accountId, row.accountId), gt(cashbooks.year, year.year), isNull(cashbooks.closedAt), manageableBook)).orderBy(asc(cashbooks.year)).limit(1);
     const entries = await movableEntries(row.cashbook.id, next?.id ?? null);
     if (entries.length) moves.push({ account: row, next: next ? { id: next.id, name: next.name } : null, entries: entries.map((e) => ({ id: e.id, label: `${e.bookingNumber ?? (e.state === "draft" ? "Entwurf" : "Zur Unterschrift")} · ${e.number}`, detail: `${formatCents(e.amount)} · HT ${e.budgetTitle} · ${e.holder}`, blocked: e.blocked, titleMissing: e.titleMissing })) });
   }

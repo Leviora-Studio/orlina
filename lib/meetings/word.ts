@@ -11,12 +11,26 @@ import {absPath,deleteStoredFile,displayFileName,saveNamedBuffer} from "@/lib/at
 import {MAX_UPLOAD_BYTES} from "@/lib/constants";
 import {reportErrorMessage} from "@/lib/reports/errors";
 import {env} from "@/lib/env";
-import {MeetingError,lockAreaSettings,requireArea,requireMeeting,visibleTopics} from "./access";
+import {createSlotLimiter} from "@/lib/concurrency";
+import {allowReport,REPORT_RATE_LIMIT_MESSAGE} from "@/lib/reports/limits";
+import {MeetingError,liveMeetingUser,lockAreaSettings,requireArea,requireMeeting,visibleTopics} from "./access";
 import {agendaTopics} from "./agenda";
 import {topicStates} from "./validation";
 import {buildWordFromTemplate,inspectWordTemplate,validateWordConfiguration,type WordExportTopic,type WordExportLine} from "./word-template";
 import type {MeetingWordConfiguration} from "./word-template-types";
 
+/**
+ * Unzipping and parsing a Word package (up to 64 MB XML) runs synchronously on the event loop:
+ * at most two such jobs at once, one per person, plus the shared export rate limit.
+ */
+const wordTemplateSlots=createSlotLimiter({global:2,perKey:1});
+async function withWordSlot<T>(user:User,run:()=>Promise<T>,rateLimited=true):Promise<T>{
+  // The export route counts the export against the same limit itself.
+  if(rateLimited&&!allowReport(user.id))throw new MeetingError(REPORT_RATE_LIMIT_MESSAGE);
+  const release=wordTemplateSlots.tryAcquire(`user:${user.id}`);
+  if(!release)throw new MeetingError("Gerade werden zu viele Wordvorlagen verarbeitet. Bitte kurz warten und erneut versuchen.");
+  try{return await run();}finally{release();}
+}
 function checkRevision(value:number){if(!Number.isSafeInteger(value)||value<0)throw new MeetingError("Bitte die Vorlageneinstellungen neu laden.");}
 export async function wordTemplateSettings(user:User,areaId:number){
   const area=await requireArea(user,areaId,"settings");
@@ -27,8 +41,8 @@ export async function wordTemplateSettings(user:User,areaId:number){
 export async function uploadWordTemplate(user:User,areaId:number,file:File,revision:number){
   await requireArea(user,areaId,"settings");checkRevision(revision);
   if(!/\.(docx|dotx)$/i.test(file.name)||!file.size||file.size>MAX_UPLOAD_BYTES)throw new MeetingError("Bitte eine DOCX- oder DOTX-Vorlage bis 25 MB auswählen.");
-  const bytes=Buffer.from(await file.arrayBuffer());let configuration:MeetingWordConfiguration;
-  try{configuration=inspectWordTemplate(bytes).configuration;}catch(error){throw new MeetingError(reportErrorMessage(error,"Ungültige Wordvorlage.","word-template-upload"));}
+  const bytes=Buffer.from(await file.arrayBuffer());
+  const configuration=await withWordSlot(user,async()=>{try{return inspectWordTemplate(bytes).configuration;}catch(error){throw new MeetingError(reportErrorMessage(error,"Ungültige Wordvorlage.","word-template-upload"));}});
   const stored=await saveNamedBuffer(`meeting-areas/${areaId}/word-templates`,displayFileName(file.name),bytes,"application/octet-stream");
   let oldPath:string|null=null;
   try{
@@ -45,7 +59,8 @@ export async function uploadWordTemplate(user:User,areaId:number,file:File,revis
 export async function saveWordConfiguration(user:User,areaId:number,configuration:MeetingWordConfiguration,revision:number){
   const area=await requireArea(user,areaId,"settings");checkRevision(revision);
   if(!area.wordTemplatePath)throw new MeetingError("Bitte zuerst eine Wordvorlage hochladen.");
-  try{validateWordConfiguration(await readFile(absPath(area.wordTemplatePath)),configuration);}catch(error){throw new MeetingError(reportErrorMessage(error,"Ungültige Vorlageneinstellungen.","word-template-configuration"));}
+  const template=await readFile(absPath(area.wordTemplatePath));
+  await withWordSlot(user,async()=>{try{validateWordConfiguration(template,configuration);}catch(error){throw new MeetingError(reportErrorMessage(error,"Ungültige Vorlageneinstellungen.","word-template-configuration"));}});
   await db.transaction(async tx=>{
     const current=await lockAreaSettings(tx,user,areaId);
     if(!current||current.wordTemplateRevision!==revision||current.wordTemplatePath!==area.wordTemplatePath)throw new MeetingError("Die Vorlage wurde zwischenzeitlich geändert. Bitte neu laden.");
@@ -90,9 +105,9 @@ export async function buildMeetingAgendaWord(user:User,id:number):Promise<Buffer
     items.push({...topic,lines});
   }
   const date=meeting.startsAt,values={SITZUNGSTITEL:meeting.title,GREMIUM:meeting.committee,ORT:meeting.location,SITZUNGSLEITUNG:meeting.chair,DATUM:date?date.toLocaleDateString("de-DE",{timeZone:"Europe/Berlin"}):"",BEGINN:date?date.toLocaleTimeString("de-DE",{timeZone:"Europe/Berlin",hour:"2-digit",minute:"2-digit"}):"",ISO_DATUM:date?.toISOString()??""};
-  let output:Buffer;
-  try{output=buildWordFromTemplate(template,area.wordConfiguration,{topics:items,settings:meeting,values});}catch(error){throw new MeetingError(reportErrorMessage(error,"Der Wordexport konnte nicht erstellt werden.","word-export"));}
-  const current=await requireMeeting(user,id,"manage"),currentArea=await requireArea(user,meeting.areaId,"manage");
+  const configuration=area.wordConfiguration;
+  const output=await withWordSlot(user,async()=>{try{return buildWordFromTemplate(template,configuration,{topics:items,settings:meeting,values});}catch(error){throw new MeetingError(reportErrorMessage(error,"Der Wordexport konnte nicht erstellt werden.","word-export"));}},false);
+  const live=await liveMeetingUser(user),current=await requireMeeting(live,id,"manage"),currentArea=await requireArea(live,meeting.areaId,"manage");
   if(current.revision!==meeting.revision||currentArea.wordTemplateRevision!==area.wordTemplateRevision)throw new MeetingError("Die Sitzung oder Vorlage wurde zwischenzeitlich geändert. Bitte den Export erneut starten.");
   return output;
 }

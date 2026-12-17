@@ -146,7 +146,14 @@ async function validateParent(user: User, meetingId: number | null, parentId: nu
   if(parent.transferred)throw new MeetingError("Der Haupt-TOP wurde bereits weitergegeben.");
   if(parent.meetingId!==meetingId||parent.parentId!=null)throw new MeetingError("Unter-TOPs können nur einem Haupt-TOP derselben Sitzung zugeordnet werden.");
   if(parentId!==previousParent&&!["scheduled","treated"].includes(parent.state))throw new MeetingError("Bitte zuerst den Haupt-TOP einplanen.");
-  if(topicId!=null){const [child]=await db.select({id:meetingTopics.id}).from(meetingTopics).where(trashAnd(activeRows.meetingTopics, eq(meetingTopics.parentId,topicId))).limit(1);if(child)throw new MeetingError("Ein Haupt-TOP mit Unter-TOPs kann nicht selbst untergeordnet werden.");}
+  if(topicId!=null){
+    const children=await db.select({id:meetingTopics.id,confidential:meetingTopics.confidential}).from(meetingTopics).where(trashAnd(activeRows.meetingTopics, eq(meetingTopics.parentId,topicId)));
+    if(children.length){
+      // Nur vertrauliche Unter-TOPs: Für Personen ohne Verwaltungsrecht wie fehlender Zugriff (kein Existenzorakel).
+      const hiddenOnly=meetingId!=null&&children.every(child=>child.confidential)&&!canManageMeeting(user,await requireMeeting(user,meetingId));
+      throw new MeetingError(hiddenOnly?"Kein Zugriff.":"Ein Haupt-TOP mit Unter-TOPs kann nicht selbst untergeordnet werden.");
+    }
+  }
   return parent;
 }
 export async function createTopic(user: User, meetingId: number | null, raw: unknown, cardId?: number) {
@@ -171,7 +178,8 @@ export async function createTopic(user: User, meetingId: number | null, raw: unk
     if (cardId != null && !writer) throw new MeetingError("Kartenverknüpfungen erfordern Schreibzugriff auf die Tagesordnung.");
   }
   if(meetingId==null)values={...values,section:"public"};
-  await validateParent(user,meetingId,values.parentId);
+  const parent=await validateParent(user,meetingId,values.parentId);
+  if(parent?.confidential)values={...values,confidential:true};
   if(values.parentId!=null&&values.state==="proposed")values={...values,state:"scheduled"};
   if (cardId != null) await readableCard(user, cardId);
   const [topic] = await db.transaction(async tx => {
@@ -194,11 +202,12 @@ export async function saveTopic(user: User, id: number, raw: unknown, revision: 
   const parent=await validateParent(user,topic.meetingId,parsed.data.parentId,id,topic.parentId);
   const oldParent=topic.parentId==null?null:(await requireTopic(user,topic.parentId)).topic;
   if((topic.confidential||oldParent?.confidential)&&!parsed.data.confidential&&!parent?.confidential&&!disclose)throw new MeetingError("Bitte die Freigabe der Inhalte und Unterlagen bestätigen.");
+  if(parent?.confidential)parsed.data.confidential=true;
   if(parsed.data.parentId!=null&&parsed.data.state==="proposed")parsed.data.state="scheduled";
   // Personal topics carry no agenda section: only the target meeting's writers place them (see transferTopic).
   if(!meeting)parsed.data.section="public";
   let move:FinancialMove|undefined;
-  await db.transaction(async tx => { if (meeting) await touchMeeting(tx, meeting.id, revision, true, { user, mode: "write" }); if(meeting&&topic.isFinanceItem&&parsed.data.state==="scheduled"&&topic.state!=="scheduled"){if(topic.financeCardId==null)throw new MeetingError("Die Finanzantragskarte wurde gelöscht.");move=await scheduleFinancialCard(tx,user,topic.financeCardId,meeting,topic.parentId);} await tx.update(meetingTopics).set(parsed.data).where(eq(meetingTopics.id, id)); await syncPersonalCompletion(tx,topic.originTopicId); });
+  await db.transaction(async tx => { if (meeting) await touchMeeting(tx, meeting.id, revision, true, { user, mode: "write" }); if(meeting&&topic.isFinanceItem&&parsed.data.state==="scheduled"&&topic.state!=="scheduled"){if(topic.financeCardId==null)throw new MeetingError("Die Finanzantragskarte wurde gelöscht.");move=await scheduleFinancialCard(tx,user,topic.financeCardId,meeting,topic.parentId);} await tx.update(meetingTopics).set(parsed.data).where(eq(meetingTopics.id, id)); if(parsed.data.confidential)await tx.update(meetingTopics).set({confidential:true}).where(trashAnd(activeRows.meetingTopics, eq(meetingTopics.parentId, id))); await syncPersonalCompletion(tx,topic.originTopicId); });
   await finishFinancialMove(move);
 }
 /** Preserve content, parent, confidentiality and documents when accepting a proposal. */
@@ -255,8 +264,10 @@ export async function transferTopic(user: User, id: number, targetMeetingId: num
       const [fresh]=await tx.select().from(meetingTopics).where(trashAnd(activeRows.meetingTopics, eq(meetingTopics.id,id))).for("update");
       if(!fresh||fresh.transferred)throw new MeetingError("Das Thema wurde bereits weitergegeben. Bitte neu laden.");
       const targetTopics=await tx.select().from(meetingTopics).where(trashAnd(activeRows.meetingTopics, eq(meetingTopics.meetingId,target.id)));
-      // Konflikte mit vertraulichen TOPs melden Personen ohne Verwaltungsrecht wie fehlenden Zugriff.
-      const conflict=(rows:typeof targetTopics,message:string)=>{if(rows.length)throw new MeetingError(!canManageMeeting(user,latestTarget)&&rows.every(t=>t.confidential)?"Kein Zugriff.":message);};
+      const targetById=new Map(targetTopics.map(t=>[t.id,t]));
+      const effectivelyConfidential=(t:typeof targetTopics[number])=>t.confidential||(t.parentId!=null&&!!targetById.get(t.parentId)?.confidential);
+      // Konflikte mit vertraulichen TOPs (auch geerbt vom Haupt-TOP) melden Personen ohne Verwaltungsrecht wie fehlenden Zugriff.
+      const conflict=(rows:typeof targetTopics,message:string)=>{if(rows.length)throw new MeetingError(!canManageMeeting(user,latestTarget)&&rows.every(effectivelyConfidential)?"Kein Zugriff.":message);};
       if(topic.isFinanceTopic)conflict(targetTopics.filter(t=>t.isFinanceTopic&&!t.transferred),"Die Zielsitzung hat bereits einen Finanzanträge-TOP. Bitte die Anträge dort einzeln einplanen.");
       const financeParent=topic.isFinanceItem?targetTopics.find(t=>t.isFinanceTopic&&!t.transferred):null;
       if(topic.isFinanceItem&&!financeParent)throw new MeetingError("Bitte in der Zielsitzung zuerst einen Finanzanträge-TOP festlegen.");

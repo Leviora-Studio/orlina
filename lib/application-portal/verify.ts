@@ -94,10 +94,13 @@ async function shownNumber(boardId: number, number: string | null): Promise<stri
 
 /** Download-Schutz: weicht eine gespeicherte Datei von ihrer Prüfsumme ab, wird sie nicht ausgeliefert. */
 export async function verifyStoredApplicationPdf(attachmentId: number, bytes: Buffer): Promise<boolean> {
+  // Fail closed: Ein Antrags-PDF ohne Prüfsumme oder ein inzwischen entfernter/ersetzter Anhang
+  // wird nicht ausgeliefert (die Bytes wurden vor dieser Prüfung gelesen).
   const [version] = await db.select({ sha: applicationVersions.pdfSha256 }).from(applicationVersions).where(eq(applicationVersions.pdfAttachmentId, attachmentId)).limit(1);
-  if (version?.sha) return sha(bytes) === version.sha;
+  if (version) return !!version.sha && sha(bytes) === version.sha;
   const [attachment] = await db.select({ kind: attachments.kind }).from(attachments).where(eq(attachments.id, attachmentId));
-  if (attachment?.kind !== "decision") return true;
+  if (!attachment) return false;
+  if (attachment.kind !== "decision") return true;
   const [latest] = await db.select({ sha: decisionHashes.sha256 }).from(decisionHashes).where(eq(decisionHashes.attachmentId, attachmentId)).orderBy(desc(decisionHashes.id)).limit(1);
   // Jeder echte Bescheid erhält seine Prüfsumme in der Transaktion, die ihn anlegt oder
   // signiert. Ein Bescheid ohne Prüfsumme stammt nicht aus diesem Ablauf.

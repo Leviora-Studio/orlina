@@ -16,8 +16,8 @@ import { invalidateSsoTokens } from "@/lib/auth/sso";
 import { getAccessibleBoards } from "@/lib/authz";
 import { generateApiToken } from "@/lib/api-token";
 import { fetchUserInfo, refreshAccessToken } from "@/lib/oidc";
-import { allowRequest } from "@/lib/rate-limit";
-import { CertError, encryptCert, inspectP12Isolated } from "@/lib/cert";
+import { rateLimit } from "@/lib/rate-limit";
+import { CertError, encryptCert, inspectP12Isolated, MAX_P12_PASSPHRASE_LENGTH } from "@/lib/cert";
 import { CERTIFICATE_EXT, MAX_CERTIFICATE_BYTES } from "@/lib/constants";
 import {
   deleteSignatureFile,
@@ -116,28 +116,35 @@ export async function resyncProfileAction(): Promise<{
   error?: string;
 }> {
   const user = await requireUser();
-  if (!(await allowRequest("resync", 5, 60_000))) {
+  // Je Konto (nicht je IP): Hinter gemeinsamem NAT sperrt eine Person sonst alle anderen aus.
+  if (!rateLimit(`resync:${user.id}`, 5, 60_000)) {
     return { ok: false, error: "Zu viele Versuche. Bitte kurz warten." };
   }
   const session = await getSession();
   let accessToken=session.accessToken;
+  let rotated: string | null = null;
   if(session.refreshToken){
     const refreshed=await refreshAccessToken(session.refreshToken);
     if(!refreshed)return {ok:false,error:"Das Profil konnte beim SSO nicht aktualisiert werden. Bitte später erneut versuchen."};
     accessToken=refreshed.access_token;
-    if(refreshed.refresh_token && refreshed.refresh_token!==session.refreshToken){
-      // The rotated token replaces the old one; copies of the previous cookie end here.
-      invalidateSsoTokens([session.refreshToken],session.authExpiresAt);
-      session.refreshToken=refreshed.refresh_token;Object.assign(session,refreshIdentity(user.sub!,refreshed.refresh_token));
-    }
-    await saveSession(session);
+    if(refreshed.refresh_token && refreshed.refresh_token!==session.refreshToken)rotated=refreshed.refresh_token;
   }
+  // Erst das Subject prüfen, dann ein rotiertes Refresh-Token übernehmen und an das Konto binden.
+  // Bei Fehler oder Widerspruch bleibt die bisherige Sitzung unverändert (eine strikte Rotation beim
+  // SSO beendet sie dann bei der nächsten Prüfung).
   const claims = await fetchUserInfo(accessToken);
   if (!claims || claims.sub !== user.sub) {
+    if (rotated) invalidateSsoTokens([rotated], session.authExpiresAt);
     return {
       ok: false,
       error: "SSO-Sitzung abgelaufen — bitte ab- und wieder anmelden.",
     };
+  }
+  if (rotated && session.refreshToken) {
+    // The rotated token replaces the old one; copies of the previous cookie end here.
+    invalidateSsoTokens([session.refreshToken],session.authExpiresAt);
+    session.refreshToken=rotated;Object.assign(session,refreshIdentity(user.sub!,rotated));
+    await saveSession(session);
   }
   const res = await provisionUser(claims);
   if (!res.ok) return { ok: false, error: "Aktualisierung fehlgeschlagen." };
@@ -162,16 +169,29 @@ export type CertState = { error?: string; success?: string };
  * Passphrase geöffnet (Validierung), Inhaber/Gültigkeit ausgelesen, und .p12
  * + Passphrase AES-verschlüsselt in der DB gespeichert. „Einmal hinzufügen".
  */
+async function lockLiveAccountUser(
+  tx: Parameters<Parameters<typeof db.transaction>[0]>[0],
+  user: { id: number; sessionVersion: number },
+) {
+  const [live] = await tx.select().from(users).where(eq(users.id, user.id)).for("update");
+  if (!live?.isActive || live.isSystem || live.sessionVersion !== user.sessionVersion) return null;
+  return live;
+}
+
 export async function uploadCertificateAction(
   _prev: CertState,
   formData: FormData,
 ): Promise<CertState> {
   const user = await requireUser();
-  if (!(await allowRequest(`cert-upload:${user.id}`, 10, 60_000))) {
+  if (!rateLimit(`cert-upload:${user.id}`, 10, 60_000)) {
     return { error: "Zu viele Versuche. Bitte kurz warten." };
   }
   const file = formData.get("file");
-  const passphrase = String(formData.get("passphrase") ?? "");
+  const rawPassphrase = formData.get("passphrase") ?? "";
+  if (typeof rawPassphrase !== "string" || rawPassphrase.length > MAX_P12_PASSPHRASE_LENGTH) {
+    return { error: "Das Passwort ist zu lang." };
+  }
+  const passphrase = rawPassphrase;
   if (!(file instanceof File) || file.size === 0) {
     return { error: "Keine Datei ausgewählt." };
   }
@@ -204,16 +224,22 @@ export async function uploadCertificateAction(
   }
 
   const { p12Enc, passEnc } = encryptCert(buf, passphrase);
-  await db
-    .update(users)
-    .set({
-      certP12Enc: p12Enc,
-      certPassEnc: passEnc,
-      certSubject: info.subjectCN,
-      certNotAfter: info.notAfter,
-      certUploadedAt: new Date(),
-    })
-    .where(eq(users.id, user.id));
+  // Langsame Worker-Prüfung (bis 60 s): Konto und Sitzungsversion in der Transaktion neu prüfen.
+  const saved = await db.transaction(async (tx) => {
+    if (!(await lockLiveAccountUser(tx, user))) return false;
+    await tx
+      .update(users)
+      .set({
+        certP12Enc: p12Enc,
+        certPassEnc: passEnc,
+        certSubject: info.subjectCN,
+        certNotAfter: info.notAfter,
+        certUploadedAt: new Date(),
+      })
+      .where(eq(users.id, user.id));
+    return true;
+  });
+  if (!saved) return { error: "Sitzung abgelaufen — bitte erneut anmelden." };
   revalidatePath("/intern/konto");
   return { success: "Zertifikat gespeichert." };
 }
@@ -222,16 +248,21 @@ export async function uploadCertificateAction(
 export async function removeCertificateAction(confirmation?:unknown): Promise<{error?:string}|void> {
   const user = await requireUser();
   const invalid=typedConfirmationError(confirmation,"ENTFERNEN");if(invalid)return invalid;
-  await db
-    .update(users)
-    .set({
-      certP12Enc: null,
-      certPassEnc: null,
-      certSubject: null,
-      certNotAfter: null,
-      certUploadedAt: null,
-    })
-    .where(eq(users.id, user.id));
+  const ok = await db.transaction(async (tx) => {
+    if (!(await lockLiveAccountUser(tx, user))) return false;
+    await tx
+      .update(users)
+      .set({
+        certP12Enc: null,
+        certPassEnc: null,
+        certSubject: null,
+        certNotAfter: null,
+        certUploadedAt: null,
+      })
+      .where(eq(users.id, user.id));
+    return true;
+  });
+  if (!ok) return { error: "Sitzung abgelaufen — bitte erneut anmelden." };
   revalidatePath("/intern/konto");
 }
 
@@ -245,7 +276,7 @@ export async function uploadSignatureAction(
   formData: FormData,
 ): Promise<SignatureState> {
   const user = await requireUser();
-  if (!(await allowRequest(`sig-upload:${user.id}`, 10, 60_000))) {
+  if (!rateLimit(`sig-upload:${user.id}`, 10, 60_000)) {
     return { error: "Zu viele Versuche. Bitte kurz warten." };
   }
   const file = formData.get("file");
@@ -261,12 +292,27 @@ export async function uploadSignatureAction(
   } catch {
     return { error: "Bild konnte nicht verarbeitet werden (PNG/JPG)." };
   }
-  const old = user.signaturePath;
-  await db
-    .update(users)
-    .set({ signaturePath: rel })
-    .where(eq(users.id, user.id));
-  if (old) await deleteSignatureFile(old);
+  let old: string | null = null;
+  try {
+    const outcome = await db.transaction(async (tx) => {
+      const live = await lockLiveAccountUser(tx, user);
+      if (!live) return null;
+      await tx
+        .update(users)
+        .set({ signaturePath: rel })
+        .where(eq(users.id, user.id));
+      return { old: live.signaturePath };
+    });
+    if (!outcome) {
+      await deleteSignatureFile(rel);
+      return { error: "Sitzung abgelaufen — bitte erneut anmelden." };
+    }
+    old = outcome.old;
+  } catch (error) {
+    await deleteSignatureFile(rel);
+    throw error;
+  }
+  if (old && old !== rel) await deleteSignatureFile(old);
   revalidatePath("/intern/konto");
   return { success: "Unterschriftsbild gespeichert." };
 }
@@ -274,10 +320,16 @@ export async function uploadSignatureAction(
 export async function removeSignatureAction(confirmation?:unknown): Promise<{error?:string}|void> {
   const user = await requireUser();
   const invalid=typedConfirmationError(confirmation,"ENTFERNEN");if(invalid)return invalid;
-  if (user.signaturePath) await deleteSignatureFile(user.signaturePath);
-  await db
-    .update(users)
-    .set({ signaturePath: null })
-    .where(eq(users.id, user.id));
+  const outcome = await db.transaction(async (tx) => {
+    const live = await lockLiveAccountUser(tx, user);
+    if (!live) return null;
+    await tx
+      .update(users)
+      .set({ signaturePath: null })
+      .where(eq(users.id, user.id));
+    return { old: live.signaturePath };
+  });
+  if (!outcome) return { error: "Sitzung abgelaufen — bitte erneut anmelden." };
+  if (outcome.old) await deleteSignatureFile(outcome.old);
   revalidatePath("/intern/konto");
 }

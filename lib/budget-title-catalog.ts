@@ -48,8 +48,11 @@ export async function getFinanceBudgetTitles(financeBoardId: number | null, read
   });
 }
 /** Catalog per account for a plan year: the account's finance overview of that year, else its former catalog setting. */
-export async function getAccountBudgetCatalogs(year: number): Promise<AccountBudgetCatalogs> {
-  const rows = await db.select({ id: accounts.id, financeBoardId: accounts.financeBoardId }).from(accounts).where(activeRows.accounts);
+export async function getAccountBudgetCatalogs(year: number, accountIds?: readonly number[]): Promise<AccountBudgetCatalogs> {
+  const uniqueIds = accountIds ? [...new Set(accountIds)] : null;
+  if (uniqueIds && !uniqueIds.length) return {};
+  const rows = await db.select({ id: accounts.id, financeBoardId: accounts.financeBoardId }).from(accounts)
+    .where(uniqueIds ? trashAnd(activeRows.accounts, inArray(accounts.id, uniqueIds)) : activeRows.accounts);
   const catalogs = new Map<number, BudgetTitleOption[]>();
   const result: AccountBudgetCatalogs = {};
   for (const row of rows) {

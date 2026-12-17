@@ -13,6 +13,7 @@ import { maskIban } from "@/lib/application-portal/model";
 import { amendmentGateTx } from "@/lib/application-portal/submission";
 import { withdrawalGate } from "@/lib/application-portal/withdrawal";
 import { cardVersions, currentVersion, itemTotals, versionItems, versionPayload } from "@/lib/application-portal/versions";
+import { listPortalLocations } from "@/lib/application-portal/settings";
 import { itemPlanTitles, type ItemPlanTitle } from "@/lib/application-portal/item-plan-db";
 import { getVisibleFieldKeys } from "@/lib/board-fields";
 import { isCardAttachmentVisible } from "@/lib/card-attachment-visibility";
@@ -30,12 +31,18 @@ export async function portalPublicView(statusToken: string) {
   const payload = versionPayload(version);
   const versions = await cardVersions(card.id);
   // Antrags-PDFs und Bescheid folgen wie intern und in der Download-Route dem Bereich „Finanzantrag“.
-  const pdfVisible = isCardAttachmentVisible({ kind: "finance_request" }, await getVisibleFieldKeys(card.boardId));
+  const visible = await getVisibleFieldKeys(card.boardId);
+  const pdfVisible = isCardAttachmentVisible({ kind: "finance_request" }, visible);
   const pdfIds = pdfVisible ? versions.map((row) => row.pdfAttachmentId).filter((id): id is number => id != null) : [];
   const pdfs = pdfIds.length ? await db.select({ id: attachments.id, filename: attachments.filename }).from(attachments).where(inArray(attachments.id, pdfIds)) : [];
   const [decision] = locked && pdfVisible ? await db.select({ id: attachments.id, filename: attachments.filename, mime: attachments.mime }).from(attachments).where(and(eq(attachments.cardId, card.id), eq(attachments.kind, "decision"))) : [];
   const amendment = await amendmentGateTx(db, card, board);
   const withdraw = await withdrawalGate(card);
+  const portalLocations = await listPortalLocations();
+  const portalActive = portalLocations.length > 0;
+  const amendPortalActive = portalLocations.some((loc) => loc.boardId === card.boardId);
+  const canAmend = amendment.allowed && amendPortalActive;
+  const amendReason = !amendment.allowed ? amendment.reason : amendPortalActive ? null : "Änderungen über das Antragsportal sind derzeit nicht möglich.";
   // Eingeplanter Haushaltstitel je Position (Nummer und Bezeichnung, kein Konto): nicht vertraulich,
   // damit Antragstellende Käufe verschiedener Titel auf getrennten Quittungen abrechnen. Abgelehnte
   // (gesperrte) und zurückgezogene Anträge rechnen nichts ab: Die interne Planung bleibt dann verborgen,
@@ -45,26 +52,29 @@ export async function portalPublicView(statusToken: string) {
   // Genehmigte Beträge nur nach der Sperre und nur bei einer Annahme: Bei einer Ablehnung bleiben
   // intern vorläufig eingetragene Beträge auch in den übertragenen Seitendaten verborgen.
   const showApproved = locked && card.applicationDecision === "approved";
-  const publicItems = items.map((item) => ({ id: item.id, annex: item.annex, label: item.label, productName: item.productName, requestedCents: item.requestedCents, approvedCents: showApproved ? item.approvedCents : null, budgetTitle: titles.get(item.id)?.label ?? null }));
+  // Ausgeblendete Felder bleiben auch über den Status-Link verborgen (Anlage A: Produkt; Anlage B: Zahlungsempfänger).
+  const annexAVisible = visible.has("annex_a");
+  const publicItems = items.map((item) => ({ id: item.id, annex: item.annex, label: item.label, productName: item.annex === "A" && !annexAVisible ? null : item.productName, requestedCents: item.requestedCents, approvedCents: showApproved ? item.approvedCents : null, budgetTitle: titles.get(item.id)?.label ?? null }));
   return {
     locked,
     version: version.version,
     submittedAt: version.submittedAt,
     pdfPending: version.pdfState !== "ready",
     // Nur der Name: Kontaktadressen gehören nicht in öffentliche Statusansichten.
-    applicant: { name: payload.applicant.name },
-    event: payload.event,
+    applicant: { name: visible.has("applicant") ? payload.applicant.name : "" },
+    event: { ...payload.event, date: visible.has("event_date") ? payload.event.date : "" },
     locationName: payload.locationName,
-    payee: payload.payee ? { holder: payload.payee.holder, iban: maskIban(payload.payee.iban), bank: payload.payee.bank, reason: payload.payee.reason } : null,
+    // Ohne Begründung: Die Statusseite zeigt sie nicht an.
+    payee: payload.payee && visible.has("annex_b") ? { holder: payload.payee.holder, iban: maskIban(payload.payee.iban), bank: payload.payee.bank } : null,
     items: publicItems,
     totals: showApproved ? itemTotals(items) : itemTotals(items.map((item) => ({ ...item, approvedCents: null }))),
     versions: versions.map((row) => ({ version: row.version, submittedAt: row.submittedAt, current: row.supersededAt == null, pdf: pdfs.find((pdf) => pdf.id === row.pdfAttachmentId) ?? null })),
     decision: decision ? { ...decision, kind: card.applicationDecision } : null,
     withdrawn: card.withdrawnAt ? { at: card.withdrawnAt, reason: card.withdrawalReason } : null,
-    canAmend: amendment.allowed,
-    amendReason: amendment.allowed ? null : amendment.reason,
+    canAmend,
+    amendReason,
     canWithdraw: withdraw.allowed,
-    canReplace: !amendment.allowed && withdraw.allowed,
+    canReplace: !canAmend && withdraw.allowed && portalActive,
   };
 }
 

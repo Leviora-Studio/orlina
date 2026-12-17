@@ -13,7 +13,7 @@ import { attachmentFolders, attachments, boards, cards, cardActivity } from "@/l
 import { requireUser } from "@/lib/auth";
 import { canEditBoard, lockLiveBoardWriter } from "@/lib/authz";
 import { getVisibleFieldKeys } from "@/lib/board-fields";
-import { isCardAttachmentVisible, isUserManagedAttachment } from "@/lib/card-attachment-visibility";
+import { hasVisibleAttachmentField, isCardAttachmentVisible, isUserManagedAttachment } from "@/lib/card-attachment-visibility";
 import { isPortalApplicationPdf } from "@/lib/application-portal/review";
 import { organizationName } from "@/lib/attachment-organization";
 import type { State } from "./actions";
@@ -52,6 +52,8 @@ export async function createAttachmentFolderAction(cardId: number, _prev: State,
     const [current] = await tx.select().from(cards).where(trashAnd(activeRows.cards, eq(cards.id, card.id))).for("update");
     if (!current) return { error: "Das Ticket wurde gelöscht." };
     if (!(await stillWritable(tx, user.id, card.boardId, current))) return NOT_WRITABLE;
+    const liveVisible = await getVisibleFieldKeys(current.boardId, tx);
+    if (!hasVisibleAttachmentField(liveVisible)) return { error: "Auf diesem Board sind keine Dateifelder aktiviert." };
     const folders = await tx.select().from(attachmentFolders).where(trashAnd(activeRows.attachmentFolders, eq(attachmentFolders.cardId, card.id)));
     if (folders.some((f) => f.name.toLocaleLowerCase("de-DE") === name.toLocaleLowerCase("de-DE"))) {
       return { error: "Ein Ordner mit diesem Namen existiert bereits." };

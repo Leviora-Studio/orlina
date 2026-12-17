@@ -14,15 +14,17 @@ export const PUBLIC_SSE_ATTEMPTS = { limit: 120, windowMs: 60_000 } as const;
  * als Hash). Zählt vorab den Verbindungsversuch; `null` = Versuchslimit
  * erreicht. Vor jeder Datenbankabfrage aufrufen.
  */
-export function publicSseQuota(req: Request, resource?: string): SseQuota | null {
+export function publicSseQuota(req: Request, resource?: string, budget: "public" | "public-inventory" = "public"): SseQuota | null {
   const ip = requestClientKey("sse-public", req);
   if (!rateLimit(ip, PUBLIC_SSE_ATTEMPTS.limit, PUBLIC_SSE_ATTEMPTS.windowMs)) return null;
-  const keys: SseQuota["keys"] = [{ key: `ip:${ip}`, limit: SSE_LIMITS.perIp }];
+  const keys: SseQuota["keys"] = budget === "public"
+    ? [{ key: `ip:${ip}`, limit: SSE_LIMITS.perIp }]
+    : [{ key: `inv-ip:${ip}`, limit: SSE_LIMITS.perIpInventory }];
   if (resource) {
     const hash = createHash("sha256").update(resource).digest("hex").slice(0, 32);
     keys.push({ key: `res:${hash}`, limit: SSE_LIMITS.perToken });
   }
-  return { budget: "public", keys };
+  return { budget, keys };
 }
 
 /** Antwort, wenn das Versuchslimit eines öffentlichen Streams erreicht ist. */

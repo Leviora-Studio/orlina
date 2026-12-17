@@ -14,6 +14,7 @@ import {
   inventoryBoardFields,
   inventoryBoards,
   inventoryNumbering,
+  users,
   type InventoryBoard,
   type User,
 } from "@/lib/db/schema";
@@ -177,4 +178,20 @@ export async function createInventoryBoard(
 /** Effective write access: owner/admin or any matching write grant. */
 export async function canEditInventoryBoard(user: User, board: InventoryBoard): Promise<boolean> {
   return canAccessInventoryBoard(user, board, "write");
+}
+
+/**
+ * Liest Person und Inventar in einer schreibenden Transaktion neu (FOR SHARE) und prüft das
+ * Schreibrecht live: Eine Deaktivierung oder entzogene Freigabe während langsamer Vorarbeit
+ * (PDF bearbeiten/signieren) wird nicht mit dem Sitzungsstand überholt.
+ */
+export async function lockLiveInventoryWriter(
+  tx: Pick<typeof db, "select">,
+  userId: number,
+  boardId: number,
+): Promise<{ user: User; board: InventoryBoard } | null> {
+  const [user] = await tx.select().from(users).where(eq(users.id, userId)).for("share");
+  const [board] = await tx.select().from(inventoryBoards).where(trashAnd(activeRows.inventoryBoards, eq(inventoryBoards.id, boardId))).for("share");
+  if (!user?.isActive || !board || !(await canEditInventoryBoard(user, board))) return null;
+  return { user, board };
 }

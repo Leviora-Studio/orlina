@@ -336,6 +336,18 @@ export async function lockLiveBoardWriter(tx: MoveDb, userId: number, boardId: n
 }
 
 /**
+ * Wie lockLiveBoardWriter, aber für vollständige Verwaltung: Person (FOR SHARE) und Board
+ * (FOR UPDATE) werden in der schreibenden Transaktion neu gelesen. `requireBoardManage` ist pro
+ * Request zwischengespeichert und überholt eine zwischenzeitliche Herabstufung nicht.
+ */
+export async function lockLiveBoardManager(tx: MoveDb, userId: number, boardId: number): Promise<{ user: User; board: Board } | null> {
+  const [user] = await tx.select().from(users).where(eq(users.id, userId)).for("share");
+  const [board] = await tx.select().from(boards).where(trashAnd(activeRows.boards, eq(boards.id, boardId))).for("update");
+  if (!user?.isActive || !board || board.inventoryBoardId != null || !(await canManageBoard(user, board))) return null;
+  return { user, board };
+}
+
+/**
  * Liest die handelnde Person in der schreibenden Transaktion neu (FOR SHARE): Eine
  * Herabstufung oder Deaktivierung während langsamer Vorarbeit wird nicht überholt.
  */

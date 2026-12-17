@@ -18,7 +18,6 @@ import {
   deleteInventoryItem,
   getInventoryItemById,
   InventoryItemInputError,
-  OPTION_KINDS,
   updateInventoryItem,
   type ItemInput,
   type ItemPatch,
@@ -204,13 +203,13 @@ export async function deleteInventoryItemAction(
 }
 
 const optionSchema = z.object({
-  boardId: z.coerce.number().int().positive(),
-  kind: z.enum(OPTION_KINDS),
+  boardId: z.coerce.number().int().positive().refine(isDbId, "Ungültiges Inventar."),
+  kind: z.enum(["category", "location"]),
   name: z.string().trim().min(1, "Name erforderlich.").max(80),
 });
 
 /**
- * Neue Option (Kategorie/Standort/Entleihstatus) direkt beim Erfassen anlegen.
+ * Neue Option (Kategorie/Standort) direkt beim Erfassen anlegen.
  * Gibt die Option zurück, damit der Client sie sofort auswählen kann.
  */
 export async function addInventoryOptionAction(input: {
@@ -218,12 +217,17 @@ export async function addInventoryOptionAction(input: {
   kind: OptionKind;
   name: string;
 }): Promise<{ id: number; name: string; kind: OptionKind } | { error: string }> {
+  const user = await requireUser();
   const parsed = optionSchema.safeParse(input);
   if (!parsed.success) {
     return { error: parsed.error.issues[0]?.message ?? "Ungültige Eingabe." };
   }
-  const user = await requireUser();
   if (!(await editableBoard(user, parsed.data.boardId))) return NO_ACCESS;
+  // Ausgeblendete Feldkataloge weder ergänzen noch über vorhandene IDs abtasten.
+  const visible = await getVisibleInventoryFieldKeys(parsed.data.boardId);
+  if (!visible.has(parsed.data.kind)) {
+    return { error: "Dieses Feld ist im Inventar nicht aktiviert." };
+  }
   const opt = await addInventoryOption(
     parsed.data.boardId,
     parsed.data.kind,

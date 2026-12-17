@@ -988,6 +988,20 @@
       "when": 1797260400000,
       "tag": "0140_security_round3",
       "breakpoints": true
+    },
+    {
+      "idx": 141,
+      "version": "7",
+      "when": 1797346800000,
+      "tag": "0141_security_round6",
+      "breakpoints": true
+    },
+    {
+      "idx": 142,
+      "version": "7",
+      "when": 1797433200000,
+      "tag": "0142_security_round7",
+      "breakpoints": true
     }
   ]
 }

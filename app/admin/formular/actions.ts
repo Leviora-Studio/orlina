@@ -8,6 +8,8 @@ import { eq, max } from "drizzle-orm";
 import { db } from "@/lib/db";
 import { formDocuments } from "@/lib/db/schema";
 import { requireAdmin } from "@/lib/auth";
+import { isLiveAdmin } from "@/lib/authz";
+import { isDbId } from "@/lib/db-id";
 import { FORM_DOC_EXT, MAX_UPLOAD_BYTES } from "@/lib/constants";
 import { deleteStoredFile, displayFileName, formDocMime, saveNamedBuffer, uploadContentError } from "@/lib/attachments";
 
@@ -17,7 +19,7 @@ export async function uploadFormDocumentAction(
   _prev: State,
   formData: FormData,
 ): Promise<State> {
-  await requireAdmin();
+  const admin = await requireAdmin();
   const file = formData.get("file");
   if (!(file instanceof File) || file.size === 0) {
     return { error: "Keine Datei ausgewählt." };
@@ -41,14 +43,23 @@ export async function uploadFormDocumentAction(
   const buf = Buffer.from(await file.arrayBuffer());
   if (formDocContentError(buf, mime)) return { error: "Der Dateiinhalt passt nicht zum Dateityp." };
   const saved = await saveNamedBuffer("form-documents", displayFileName(file.name), buf, mime);
-  const [row] = await db.select({ m: max(formDocuments.position) }).from(formDocuments);
-  await db.insert(formDocuments).values({
-    filename: saved.filename,
-    path: saved.relPath,
-    mime,
-    size: saved.size,
-    position: (row?.m ?? -1) + 1,
-  });
+  try {
+    // Langsame Vorarbeit (bis 25 MB): Die Admin-Rolle wird beim Schreiben neu gelesen.
+    await db.transaction(async (tx) => {
+      if (!(await isLiveAdmin(tx, admin.id))) throw new Error("no-admin");
+      const [row] = await tx.select({ m: max(formDocuments.position) }).from(formDocuments);
+      await tx.insert(formDocuments).values({
+        filename: saved.filename,
+        path: saved.relPath,
+        mime,
+        size: saved.size,
+        position: (row?.m ?? -1) + 1,
+      });
+    });
+  } catch (error) {
+    await deleteStoredFile(saved.relPath);
+    return { error: (error as Error)?.message === "no-admin" ? "Keine Berechtigung." : "Die Datei konnte nicht gespeichert werden." };
+  }
   revalidatePath("/admin/formular");
   revalidatePath("/");
   return { success: `„${saved.filename}" hinzugefügt.` };
@@ -63,6 +74,7 @@ function formDocContentError(buf: Buffer, mime: string): string | null {
 
 export async function deleteFormDocumentAction(id: number): Promise<void> {
   await requireAdmin();
+  if (!isDbId(id)) return;
   const [doc] = await db
     .select()
     .from(formDocuments)

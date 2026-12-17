@@ -20,6 +20,16 @@ export async function areaAccessLevel(user: User, area: typeof meetingAreas.$inf
 export function canManageArea(user: User, area: typeof meetingAreas.$inferSelect): boolean {
   return user.isActive && !area.deletedAt && (user.role === "admin" || area.ownerId === user.id);
 }
+/**
+ * Liest die Person ungecacht neu. Nach langsamer Vorarbeit (PDF-/Wordexport, Dateilesen) prüfen
+ * Exporte die Rechte mit diesem Stand erneut: Eine zwischenzeitliche Deaktivierung, Herabstufung
+ * oder Sitzungsbeendigung überholt die zwischengespeicherte Person sonst nicht.
+ */
+export async function liveMeetingUser(user: User): Promise<User> {
+  const [current] = await db.select().from(users).where(eq(users.id, user.id)).limit(1);
+  if (!current?.isActive || current.isSystem || current.sessionVersion !== user.sessionVersion) throw new MeetingError("Kein Zugriff.");
+  return current;
+}
 export async function canConfigureAreaSettings(user: User, area: typeof meetingAreas.$inferSelect): Promise<boolean> {
   if (!user.isActive || area.deletedAt) return false;
   if (canManageArea(user, area)) return true;

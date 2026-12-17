@@ -14,6 +14,8 @@ import { checkFormTiming, FORM_GUARD_EXPIRED_MESSAGE, isHoneypotFilled, makeForm
 import { allowFormRequest } from "@/lib/rate-limit";
 import { publicBaseUrl } from "@/lib/public-api";
 import { resolveApplicationCardId } from "@/lib/public-status";
+import { getVisibleFieldKeys } from "@/lib/board-fields";
+import { listPortalLocations } from "@/lib/application-portal/settings";
 import { createDraft, createDraftFromCard, draftTokenFromInput, DraftError, loadDraft, replaceDraftStudentCard, saveDraft } from "@/lib/application-portal/drafts";
 import { amendmentGateTx, draftState, submitDraft, SubmissionError, type SubmitInput } from "@/lib/application-portal/submission";
 import { withdrawApplication, withdrawalGate, WithdrawalError } from "@/lib/application-portal/withdrawal";
@@ -93,8 +95,13 @@ export async function startAmendmentAction(statusToken: string): Promise<{ error
   const [board] = await db.select().from(boards).where(eq(boards.id, found.card.boardId));
   const gate = await amendmentGateTx(db, found.card, board);
   if (!gate.allowed) return { error: gate.reason };
+  const locations = await listPortalLocations();
+  if (!locations.some((loc) => loc.boardId === found.card.boardId)) {
+    return { error: "Änderungen über das Antragsportal sind derzeit nicht möglich." };
+  }
+  const visible = await getVisibleFieldKeys(found.card.boardId);
   let token: string;
-  try { token = await createDraftFromCard(found.card.id, "amendment", publicDraftFromVersion(found.version, await versionItems(found.version.id)), versionPayload(found.version).locationId); }
+  try { token = await createDraftFromCard(found.card.id, "amendment", publicDraftFromVersion(found.version, await versionItems(found.version.id), visible), versionPayload(found.version).locationId); }
   catch (error) { return { error: message(error, "Der Entwurf konnte nicht angelegt werden.") }; }
   redirect(`/antrag/entwurf/${token}?neu=1`);
 }
@@ -106,8 +113,12 @@ export async function startReplacementAction(statusToken: string): Promise<{ err
   if (!found) return { error: "Für diesen Antrag ist das nicht möglich." };
   const gate = await withdrawalGate(found.card);
   if (!gate.allowed) return { error: gate.reason };
+  if (!(await listPortalLocations()).length) {
+    return { error: "Anträge können derzeit nicht gestellt werden." };
+  }
+  const visible = await getVisibleFieldKeys(found.card.boardId);
   let token: string;
-  try { token = await createDraftFromCard(found.card.id, "replacement", publicDraftFromVersion(found.version, await versionItems(found.version.id)), versionPayload(found.version).locationId); }
+  try { token = await createDraftFromCard(found.card.id, "replacement", publicDraftFromVersion(found.version, await versionItems(found.version.id), visible), versionPayload(found.version).locationId); }
   catch (error) { return { error: message(error, "Der Entwurf konnte nicht angelegt werden.") }; }
   redirect(`/antrag/entwurf/${token}?neu=1`);
 }

@@ -20,7 +20,7 @@ type View = {
   applicant: { name: string };
   event: { title: string; date: string; place: string; participants: number | null; description: string };
   locationName: string;
-  payee: { holder: string; iban: string; bank: string; reason: string } | null;
+  payee: { holder: string; iban: string; bank: string } | null;
   items: { id: number; annex: "A" | "B"; label: string; productName: string | null; requestedCents: number; approvedCents: number | null; budgetTitle: string | null }[];
   totals: { a: { requested: number; approved: number }; b: { requested: number; approved: number }; total: { requested: number; approved: number } };
   versions: { version: number; submittedAt: string; current: boolean; pdf: { id: number; filename: string } | null }[];
@@ -58,9 +58,9 @@ export function PortalStatusSection({ token, view }: { token: string; view: View
     <div className="card space-y-4 p-6">
       <div className="flex flex-wrap items-baseline justify-between gap-2"><h2 className="text-lg font-semibold">Deine Angaben</h2><span className="text-xs text-muted">Fassung {view.version} vom {date(view.submittedAt)}</span></div>
       <dl className="grid gap-3 text-sm sm:grid-cols-2">
-        <div><dt className="text-xs font-medium text-muted">Antragsteller/in</dt><dd>{view.applicant.name}</dd></div>
+        <div><dt className="text-xs font-medium text-muted">Antragsteller/in</dt><dd>{view.applicant.name || "—"}</dd></div>
         <div><dt className="text-xs font-medium text-muted">Standort</dt><dd>{view.locationName}</dd></div>
-        <div><dt className="text-xs font-medium text-muted">Veranstaltung</dt><dd>{view.event.title}<span className="block text-muted">{view.event.date.split("-").reverse().join(".")} · {view.event.place}</span></dd></div>
+        <div><dt className="text-xs font-medium text-muted">Veranstaltung</dt><dd>{view.event.title}<span className="block text-muted">{view.event.date ? `${view.event.date.split("-").reverse().join(".")} · ` : ""}{view.event.place}</span></dd></div>
         <div><dt className="text-xs font-medium text-muted">Erwartete Teilnehmerzahl</dt><dd>{view.event.participants ?? "—"}</dd></div>
       </dl>
       <details><summary className="cursor-pointer text-sm font-medium">Beschreibung</summary><p className="mt-2 whitespace-pre-wrap text-sm">{view.event.description}</p></details>

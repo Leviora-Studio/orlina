@@ -160,8 +160,9 @@ async function recheckFieldsAndAccount(tx: Tx, board: Board, input: CardWriteInp
   const hidden = hiddenInputField(input, visible);
   if (hidden) throw new CardWriteRejected(400, `Feld '${hidden}' ist auf diesem Board nicht aktiviert.`);
   if (accountId != null && accountId !== currentAccountId) {
+    const [a] = await tx.select({ id: accounts.id }).from(accounts).where(trashAnd(activeRows.accounts, eq(accounts.id, accountId))).limit(1);
     const allowed = await boardAllowedAccountIds(board, tx);
-    if (allowed !== null && !allowed.includes(accountId)) throw new CardWriteRejected(400, `accountId ${accountId} ist für dieses Board nicht freigegeben.`);
+    if (!a || (allowed !== null && !allowed.includes(accountId))) throw new CardWriteRejected(400, `accountId ${accountId} ist für dieses Board nicht freigegeben.`);
   }
   return visible;
 }
@@ -254,15 +255,16 @@ async function buildCardValues(
   if ("accountId" in input) {
     if (input.accountId == null) v.accountId = null;
     else {
+      // Einheitliche Meldung für fehlende und nicht freigegebene Konten (kein globales Konten-Orakel).
       const [a] = await db
         .select({ id: accounts.id })
         .from(accounts)
         .where(trashAnd(activeRows.accounts, eq(accounts.id, input.accountId)))
         .limit(1);
-      if (!a) return fail(400, `accountId ${input.accountId} existiert nicht.`);
-      // Same rule as the web editor: board/fiscal-year account selection; the current account stays valid.
       const allowed = input.accountId === currentAccountId ? null : await boardAllowedAccountIds(board);
-      if (allowed !== null && !allowed.includes(input.accountId)) return fail(400, `accountId ${input.accountId} ist für dieses Board nicht freigegeben.`);
+      if (!a || (allowed !== null && !allowed.includes(input.accountId))) {
+        return fail(400, `accountId ${input.accountId} ist für dieses Board nicht freigegeben.`);
+      }
       v.accountId = input.accountId;
     }
   }
@@ -411,7 +413,7 @@ export async function createCardViaApi(
             creatorUserId: v.creatorUserId ?? user.id,
             accountId: input.budgetPositions ? null : "accountId" in v ? v.accountId : defaultAccountId,
             position,
-            doneSince: doneSinceForStatus(effectiveDoneStatusId(board), statusId, null),
+            doneSince: doneSinceForStatus(effectiveDoneStatusId(live.board), statusId, null),
           })
           .returning();
         if (input.budgetPositions) {
@@ -457,10 +459,12 @@ export async function updateCardViaApi(
   input: CardWriteInput,
 ): Promise<ApiResult<Card>> {
   const fullWrite = await canEditBoard(user, board);
-  if (card.lockedAt && Object.keys(input).some(key => !["statusId", "position"].includes(key))) return fail(409, new CardFrozenError().message);
-  if (lockedSubmissionKeys(input, PORTAL_SUBMISSION_API_KEYS).length && await isPortalCard(card.id)) return fail(409, PORTAL_SUBMISSION_LOCKED_MESSAGE);
+  // Erst die Berechtigung, dann Kartenzustände (Sperre, Portal-Antrag): Ohne Schreibrecht
+  // verrät die Antwort nichts über die Karte.
   const statusOnly = Object.keys(input).length === 1 && typeof input.statusId === "number";
   if (!fullWrite && (!statusOnly || !(await canMoveBoardCard(user, board, card, input.statusId!)))) return fail(403, "Nur ausdrücklich erlaubte Statuswechsel sind zulässig.");
+  if (card.lockedAt && Object.keys(input).some(key => !["statusId", "position"].includes(key))) return fail(409, new CardFrozenError().message);
+  if (lockedSubmissionKeys(input, PORTAL_SUBMISSION_API_KEYS).length && await isPortalCard(card.id)) return fail(409, PORTAL_SUBMISSION_LOCKED_MESSAGE);
   if ("title" in input && (!input.title || !input.title.trim()))
     return fail(400, "Feld 'title' darf nicht leer sein.");
   if (input.budgetPositions && ["budgetTitle", "accountId", "requestedAmountCents", "approvedAmountCents", "actualAmountCents"].some((k) => k in input)) return fail(400, "Haushaltspositionen und direkte Kartenbeträge/Kontozuordnung dürfen nicht gemeinsam geändert werden.");
@@ -522,24 +526,29 @@ export async function updateCardViaApi(
     // (Jahresübertrag) verschobene Karte wird nicht auf ihrem neuen Board geändert. Die
     // Board-Prüfung läuft unter der Kartensperre VOR jeder Zustandsprüfung (keine Hinweise auf
     // Sperre/Modus einer Karte auf einem fremden Board).
-    const fresh = await guardBudgetCardUpdate(tx, card.id, update, board.id);
+    const [locked] = await tx.select().from(cards).where(trashAnd(activeRows.cards, eq(cards.id, card.id))).for("update");
+    if (!locked) throw new CardWriteRejected(404, "Karte nicht gefunden.");
+    if (locked.boardId !== board.id) throw new BudgetCardMovedError();
     // Person und Board live unter Sperre (FOR SHARE): Deaktivierung, Herabstufung oder entzogene
-    // Freigabe nach der Prüfung des Aufrufs wirken sofort. Ohne Schreibrecht bleibt nur ein
-    // erlaubter Bürokraft-Statuswechsel.
+    // Freigabe nach der Prüfung des Aufrufs wirken sofort, und zwar VOR allen Zustandsprüfungen
+    // (Sperre, Haushaltsmodus). Ohne Schreibrecht bleibt nur ein erlaubter Bürokraft-Statuswechsel.
     const [liveUser] = await tx.select().from(users).where(eq(users.id, user.id)).for("share");
-    const [liveBoard] = await tx.select().from(boards).where(trashAnd(activeRows.boards, eq(boards.id, fresh.boardId))).for("share");
+    const [liveBoard] = await tx.select().from(boards).where(trashAnd(activeRows.boards, eq(boards.id, locked.boardId))).for("share");
     if (!liveUser?.isActive || !liveBoard) throw new CardWriteRejected(403, "Nur lesender Board-Zugriff.");
     if (!(await canEditBoard(liveUser, liveBoard))) {
       if (fullWrite) throw new CardWriteRejected(403, "Nur lesender Board-Zugriff.");
-      if (!statusOnly || !(await canMoveBoardCard(liveUser, liveBoard, fresh, input.statusId!, tx)) || fresh.statusId !== card.statusId) throw new OfficeMoveDenied();
+      if (!statusOnly || !(await canMoveBoardCard(liveUser, liveBoard, locked, input.statusId!, tx)) || locked.statusId !== card.statusId) throw new OfficeMoveDenied();
     }
-    if (fresh.lockedAt && Object.keys(input).some(key => !["statusId", "position"].includes(key))) throw new CardFrozenError();
+    if (locked.lockedAt && Object.keys(input).some(key => !["statusId", "position"].includes(key))) throw new CardFrozenError();
+    const fresh = await guardBudgetCardUpdate(tx, card.id, update, board.id);
+    // Done-Spalte und Abschlussspalten aus dem aktuellen Board (nicht aus dem Stand vor dem Body).
+    if (moveTo) update.doneSince = doneSinceForStatus(effectiveDoneStatusId(liveBoard), moveTo.id, fresh.doneSince);
     const visible = await recheckFieldsAndAccount(tx, liveBoard, input, update.accountId, fresh.accountId);
     // Re-evaluate the move under the card lock: a concurrent move, booking or lock must not
     // produce duplicate activities/triggers, a trigger error (500) or a wrongly cleared flag.
     if (moveTo) {
       if (fresh.statusId !== card.statusId) throw new CardMovedConcurrently();
-      const finalError = await bookedFinalStatusError(card.id, board, moveTo.id, tx);
+      const finalError = await bookedFinalStatusError(card.id, liveBoard, moveTo.id, tx);
       if (finalError) throw new CardMoveRejected(finalError);
       if (!fresh.lockedAt) update.resubmittedAt = null; // Statuswechsel hebt „Nachgereicht" auf
     }

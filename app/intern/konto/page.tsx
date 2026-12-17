@@ -3,6 +3,7 @@
 
 import { AutoSettingsLayout } from "@/components/ui/AutoSettingsLayout";
 import { PageHeader } from "@/components/ui/PageHeader";
+import { createHash } from "node:crypto";
 import { desc, eq, inArray } from "drizzle-orm";
 import { requireUser } from "@/lib/auth";
 import { env } from "@/lib/env";
@@ -19,8 +20,10 @@ export const metadata = { title: "Mein Konto — Orlina" };
 
 export default async function KontoPage() {
   const user = await requireUser();
+  // Nur ein nicht umkehrbarer Cache-Schlüssel, kein interner Speicherpfad im Client.
+  const pathVersion = (value: string | null) => value ? createHash("sha256").update(value).digest("hex").slice(0, 16) : "";
   const avatarSrc = user.avatarPath
-    ? `/api/avatar/${user.id}?v=${encodeURIComponent(user.avatarPath)}`
+    ? `/api/avatar/${user.id}?v=${pathVersion(user.avatarPath)}`
     : null;
   const ssoAccountUrl = `${env.OIDC_ISSUER.replace(/\/$/, "")}/konto`;
 
@@ -139,7 +142,7 @@ export default async function KontoPage() {
       <div id="bereich-unterschrift" data-settings-section="Unterschriftsbild" data-settings-group="Signatur" className="scroll-mt-20 md:scroll-mt-6">
       <SignatureSettings
         hasSignature={!!user.signaturePath}
-        version={user.signaturePath ?? ""}
+        version={pathVersion(user.signaturePath)}
       />
       </div>
 

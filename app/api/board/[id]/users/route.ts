@@ -3,8 +3,10 @@
 
 import { NextResponse } from "next/server";
 import { getCurrentUser } from "@/lib/auth";
-import { canAccessBoard, getBoardById, getBoardMemberUsers } from "@/lib/authz";
+import { canConfigureBoardSettings, canEditBoard, getBoardById, getBoardMemberUsers } from "@/lib/authz";
+import { getVisibleFieldKeys } from "@/lib/board-fields";
 import { parseApiId } from "@/lib/api";
+import { rateLimit } from "@/lib/rate-limit";
 
 export const dynamic = "force-dynamic";
 
@@ -17,11 +19,22 @@ export async function GET(
 ) {
   const user = await getCurrentUser();
   if (!user) return NextResponse.json({ users: [] }, { status: 401, headers });
+  if (!rateLimit(`board-users:${user.id}`, 120, 60_000)) {
+    return NextResponse.json({ users: [] }, { status: 429, headers: { ...headers, "Retry-After": "60" } });
+  }
 
   const boardId = parseApiId((await params).id);
   const board = boardId == null ? null : await getBoardById(boardId);
-  if (!board || !(await canAccessBoard(user, board))) {
+  if (!board) {
     return NextResponse.json({ users: [] }, { status: 403, headers });
+  }
+  const canConfigure = await canConfigureBoardSettings(user, board);
+  if (!canConfigure) {
+    const canEdit = await canEditBoard(user, board);
+    const visible = canEdit ? await getVisibleFieldKeys(board.id) : null;
+    if (!canEdit || (!visible?.has("assignee") && !visible?.has("creator"))) {
+      return NextResponse.json({ users: [] }, { status: 403, headers });
+    }
   }
 
   const q = (new URL(request.url).searchParams.get("q") ?? "")

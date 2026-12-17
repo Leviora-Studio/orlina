@@ -201,6 +201,7 @@ export async function getApplicationStatusByToken(
         boardId: cards.boardId,
         statusId: sql<number | null>`${cards.publicStatusId}`,
         lockedAt: cards.lockedAt,
+        archivedAt: cards.archivedAt,
         withdrawnAt: cards.withdrawnAt,
         applicationDecision: cards.applicationDecision,
         number: cards.number,
@@ -216,7 +217,7 @@ export async function getApplicationStatusByToken(
         isReceiptTrigger: boardStatuses.isReceiptTrigger,
       })
       .from(cards)
-      .leftJoin(boardStatuses, trashAnd(activeRows.boardStatuses, eq(boardStatuses.id, sql`${cards.publicStatusId}`)))
+      .leftJoin(boardStatuses, trashAnd(activeRows.boardStatuses, and(eq(boardStatuses.id, sql`${cards.publicStatusId}`), eq(boardStatuses.boardId, cards.boardId))))
       .where(trashAnd(activeRows.cards, eq(cards.token, token)))
       .limit(1);
   } catch (e) {
@@ -266,7 +267,7 @@ export async function getApplicationStatusByToken(
   // Liegt der Antrag in der Archiv-Spalte (Nextcloud-Trigger), ist er
   // abgeschlossen: kein öffentliches Nachreichen / Einreichen mehr.
   // Gesperrte Antragsboards eines abgeschlossenen Haushaltsjahres ebenso.
-  const archived = !!board && (isArchiveTriggerEnabled(board, row) || board.closedAt != null);
+  const archived = !!board && (isArchiveTriggerEnabled(board, row) || board.closedAt != null || row.archivedAt != null);
   const target = board?.receiptToStatusId == null ? [] : await db.select({ id: boardStatuses.id }).from(boardStatuses).where(trashAnd(activeRows.boardStatuses, and(eq(boardStatuses.id, board.receiptToStatusId), eq(boardStatuses.boardId, row.boardId))));
   const publicAccess = publicGates(archived, !!row.isReceiptTrigger, row.statusId, board ?? { resubmitStatusId: null, receiptToStatusId: null }, target.length > 0);
 

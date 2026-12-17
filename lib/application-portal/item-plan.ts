@@ -80,13 +80,17 @@ export function normalizeItemAllocations(input: BudgetPlanAllocation[], items: P
     if (claimed.has(row.itemId)) throw new BudgetPlanError(`Zeile ${index + 1}: Je Position ist nur ein Haushaltstitel möglich.`);
     claimed.add(row.itemId);
   });
+  const same = (a: BudgetPlanAllocation, b: BudgetPlanAllocation, strictDavon: boolean) =>
+    a.amount === b.amount
+    && a.budgetTitle === b.budgetTitle
+    && (a.accountId ?? null) === (b.accountId ?? null)
+    && (strictDavon ? (a.davonId ?? null) === (b.davonId ?? null) : (b.davonId === undefined || (a.davonId ?? null) === (b.davonId ?? null)));
   if (!explicit) {
     const previous = before.filter(row => row.itemId != null && byId.has(row.itemId) && !claimed.has(row.itemId));
     // REST/MCP rows carry no davon position: compare without it and inherit it below.
-    const same = (a: BudgetPlanAllocation, b: BudgetPlanAllocation) => a.amount === b.amount && a.budgetTitle === b.budgetTitle && (a.accountId ?? null) === (b.accountId ?? null) && (b.davonId === undefined || (a.davonId ?? null) === (b.davonId ?? null));
     for (const row of rows) {
       if (row.itemId != null) continue;
-      const match = previous.find(old => !claimed.has(old.itemId!) && same(old, row));
+      const match = previous.find(old => !claimed.has(old.itemId!) && same(old, row, false));
       if (match) { row.itemId = match.itemId; claimed.add(match.itemId!); }
     }
     if (rows.length === before.length) rows.forEach((row, index) => {
@@ -99,16 +103,16 @@ export function normalizeItemAllocations(input: BudgetPlanAllocation[], items: P
       const old = row.itemId == null ? undefined : previousByItem.get(row.itemId);
       if (row.davonId === undefined && old?.davonId != null && old.budgetTitle === row.budgetTitle && (old.accountId ?? null) === (row.accountId ?? null)) row.davonId = old.davonId;
     }
-    // Portal applications plan per item: an unbound row may only be a previously stored flat row
-    // (multiset); otherwise its amount would bypass the item amount (plannedItemAmount).
-    const flatLeft = before.filter(row => row.itemId == null);
-    rows.forEach((row, index) => {
-      if (row.itemId != null) return;
-      const match = flatLeft.findIndex(old => same(old, row));
-      if (match < 0) throw new BudgetPlanError(`Zeile ${index + 1}: Bei Anträgen aus dem Antragsportal gehört jede Zeile zu einer Antragsposition. Titel- oder Kontowechsel bitte ohne gleichzeitiges Hinzufügen oder Entfernen von Zeilen übermitteln.`);
-      flatLeft.splice(match, 1);
-    });
   }
+  // Portal applications plan per item regardless of `explicit`: an unbound row may only be a
+  // previously stored flat row (multiset); otherwise its amount would bypass `plannedItemAmount`.
+  const flatLeft = before.filter(row => row.itemId == null);
+  rows.forEach((row, index) => {
+    if (row.itemId != null) return;
+    const match = flatLeft.findIndex(old => same(old, row, explicit));
+    if (match < 0) throw new BudgetPlanError(`Zeile ${index + 1}: Bei Anträgen aus dem Antragsportal gehört jede Zeile zu einer Antragsposition. Titel- oder Kontowechsel bitte ohne gleichzeitiges Hinzufügen oder Entfernen von Zeilen übermitteln.`);
+    flatLeft.splice(match, 1);
+  });
   const position = (id: number) => items.findIndex(item => item.id === id);
   const linked = rows.filter(row => row.itemId != null).map(row => ({ ...row, amount: plannedItemAmount(byId.get(row.itemId!)!) }))
     .sort((a, b) => position(a.itemId!) - position(b.itemId!));

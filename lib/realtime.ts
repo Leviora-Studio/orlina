@@ -105,7 +105,19 @@ export function subscribeCardChanges(cb: (c: CardChange) => void): () => void {
 // mit boardId (+ ggf. ID des Vorgangs, nie dessen Status-Token) aus.
 // ===========================================================================
 
-export type InventoryChange = { boardId: number | null; loanId: number | null };
+/**
+ * `publicBoard` = die Änderung betrifft das öffentliche Inventarverzeichnis (Katalog oder
+ * Verfügbarkeit/Rückgabefrist aktiver Ausleihen).
+ * `publicLoan` = die Änderung betrifft die tokengebundene Statusseite einer Leihanfrage.
+ * Interne Mängel, Belege, interne Notizen, private Leihanfragen und interne Gegenstandsfelder
+ * melden `false`, damit öffentliche Streams keinen Zeitpunkt interner Bearbeitung verraten.
+ */
+export type InventoryChange = {
+  boardId: number | null;
+  loanId: number | null;
+  publicBoard?: boolean;
+  publicLoan?: boolean;
+};
 
 /**
  * Installiert (idempotent) Trigger auf allen Inventar-Tabellen, die bei jeder
@@ -115,10 +127,42 @@ export type InventoryChange = { boardId: number | null; loanId: number | null };
 export async function ensureInventoryChangeTrigger(): Promise<void> {
   await pool.query(`
     CREATE OR REPLACE FUNCTION notify_inventory_change() RETURNS trigger AS $fn$
-    DECLARE rec record; v_board int; v_loan int;
+    DECLARE rec record; v_board int; v_loan int; v_loan_status text;
+      v_public_board boolean := false;
+      v_public_loan boolean := false;
+      internal_item text[] := ARRAY['number','location_id','loan_status_id','price','purchase_date','vendor','serial_number','condition_note','notes','updated_at','creator_user_id'];
+      internal_loan text[] := ARRAY['notes','created_by','borrower_email'];
     BEGIN
       IF (TG_OP = 'DELETE') THEN rec := OLD; ELSE rec := NEW; END IF;
-      v_board := NULL; v_loan := NULL;
+      v_board := NULL; v_loan := NULL; v_loan_status := NULL;
+      IF TG_TABLE_NAME = 'inventory_defects' THEN
+        v_public_board := false;
+        v_public_loan := false;
+      ELSIF TG_TABLE_NAME = 'inventory_attachments' THEN
+        v_public_board := false;
+        v_public_loan := rec.kind = 'loan_contract';
+      ELSIF TG_TABLE_NAME = 'inventory_items' THEN
+        v_public_loan := false;
+        IF TG_OP = 'UPDATE' THEN
+          v_public_board := (OLD.lendable AND OLD.condition = 'active' OR NEW.lendable AND NEW.condition = 'active')
+            AND (to_jsonb(OLD) - internal_item) IS DISTINCT FROM (to_jsonb(NEW) - internal_item);
+        ELSE
+          v_public_board := rec.lendable AND rec.condition = 'active';
+        END IF;
+      ELSIF TG_TABLE_NAME = 'inventory_loans' THEN
+        IF TG_OP = 'UPDATE' THEN
+          v_public_loan := (to_jsonb(OLD) - internal_loan) IS DISTINCT FROM (to_jsonb(NEW) - internal_loan);
+          v_public_board := (OLD.status = 'active' OR NEW.status = 'active')
+            AND (OLD.status IS DISTINCT FROM NEW.status OR OLD.start_date IS DISTINCT FROM NEW.start_date OR OLD.end_date IS DISTINCT FROM NEW.end_date);
+        ELSE
+          v_public_loan := true;
+          v_public_board := rec.status = 'active';
+        END IF;
+      ELSIF TG_TABLE_NAME = 'inventory_loan_items' THEN
+        SELECT status INTO v_loan_status FROM inventory_loans WHERE id = rec.loan_id;
+        v_public_loan := true;
+        v_public_board := v_loan_status = 'active';
+      END IF;
       IF TG_TABLE_NAME = 'inventory_items' THEN
         v_board := rec.board_id;
       ELSIF TG_TABLE_NAME = 'inventory_loans' THEN
@@ -134,7 +178,12 @@ export async function ensureInventoryChangeTrigger(): Promise<void> {
       END IF;
       PERFORM pg_notify(
         'inventory_change',
-        json_build_object('boardId', v_board, 'loanId', v_loan)::text
+        json_build_object(
+          'boardId', v_board,
+          'loanId', v_loan,
+          'publicBoard', coalesce(v_public_board, false),
+          'publicLoan', coalesce(v_public_loan, false)
+        )::text
       );
       RETURN rec;
     END;

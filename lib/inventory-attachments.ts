@@ -9,8 +9,10 @@ import { and, desc, eq } from "drizzle-orm";
 import { db } from "@/lib/db";
 import {
   inventoryAttachments,
+  inventoryItems,
   type InventoryAttachment,
 } from "@/lib/db/schema";
+import { lockLiveInventoryWriter } from "@/lib/inventory";
 import { deleteStoredFile, saveNamedFile } from "@/lib/attachments";
 import { inventoryFileFields, logFileEvent, prehashStoredFile, PUBLIC_ACTOR, userActor } from "@/lib/file-audit";
 import {
@@ -122,19 +124,30 @@ export async function addInventoryAttachment(
  * „changed": Die Datei wurde zwischenzeitlich ersetzt (z. B. PDF-Bearbeitung);
  * es wird nichts gelöscht.
  */
-export async function deleteInventoryAttachment(id: number, actorUserId: number): Promise<"deleted" | "missing" | "changed"> {
+export async function deleteInventoryAttachment(id: number, actorUserId: number): Promise<"deleted" | "missing" | "changed" | "forbidden"> {
   const [row] = await db
     .select()
     .from(inventoryAttachments)
     .where(trashAnd(activeRows.inventoryAttachments, eq(inventoryAttachments.id, id)))
     .limit(1);
   if (!row) return "missing";
+  // Studierendenausweise gehören verbindlich zum Leihvorgang und werden nur mit Vorgang/Gegenstand gelöscht.
+  if (row.kind === "student_card") return "forbidden";
   // Prüfsumme vor dem Löschen und außerhalb der Transaktion ermitteln. Gelöscht
   // wird nur, wenn der Speicherpfad noch derselbe ist (sonst passten Prüfsumme
   // und entfernte Datei nicht zusammen).
   const sha256 = await prehashStoredFile("inventory_attachments", row.id, row.path);
   const result = await db.transaction(async (tx) => {
-    const [gone] = await tx.delete(inventoryAttachments).where(and(eq(inventoryAttachments.id, id), eq(inventoryAttachments.path, row.path))).returning();
+    const [item] = await tx
+      .select({ boardId: inventoryItems.boardId })
+      .from(inventoryItems)
+      .where(trashAnd(activeRows.inventoryItems, eq(inventoryItems.id, row.itemId)))
+      .for("share");
+    if (!item || !(await lockLiveInventoryWriter(tx, actorUserId, item.boardId))) return "forbidden" as const;
+    const [gone] = await tx
+      .delete(inventoryAttachments)
+      .where(and(eq(inventoryAttachments.id, id), eq(inventoryAttachments.path, row.path)))
+      .returning();
     if (!gone) {
       const [still] = await tx.select({ id: inventoryAttachments.id }).from(inventoryAttachments).where(eq(inventoryAttachments.id, id));
       return still ? "changed" as const : "missing" as const;
