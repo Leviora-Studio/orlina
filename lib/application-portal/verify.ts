@@ -69,19 +69,45 @@ const yieldToEventLoop = () => new Promise<void>((resolve) => setImmediate(resol
 
 /**
  * Mögliche Längen eines enthaltenen bekannten Dokuments: Ein gespeichertes PDF endet mit
- * `%%EOF` (optional gefolgt von höchstens zwei Zeilenendezeichen). Statt jede bekannte Länge
- * zu prüfen, werden nur diese Stellen der Datei betrachtet (höchstens MAX_EOF_BOUNDARIES).
+ * einer zeilenbegrenzten `%%EOF`-Markierung (optional gefolgt von höchstens zwei Zeilenendezeichen).
+ * Statt jede bekannte Länge zu prüfen, werden nur zeilenbegrenzte `%%EOF`-Stellen betrachtet —
+ * bis zur Hälfte von vorn und bis zur Hälfte von hinten (höchstens MAX_EOF_BOUNDARIES), sodass
+ * weder eingebettete `%%EOF`-Strings (z. B. in URLs) noch angehängtes Padding das echte Ende verdrängen.
  */
 const MAX_EOF_BOUNDARIES = 256;
+const HALF_EOF_BOUNDARIES = MAX_EOF_BOUNDARIES / 2;
 const EOF_MARKER = Buffer.from("%%EOF");
+const isEol = (byte: number) => byte === 0x0a || byte === 0x0d;
+const isLineDelimitedEof = (bytes: Buffer, at: number): boolean => {
+  const after = at + EOF_MARKER.length;
+  return (at === 0 || isEol(bytes[at - 1])) && (after === bytes.length || isEol(bytes[after]));
+};
 export function eofBoundaries(bytes: Buffer): number[] {
   const result = new Set<number>();
-  let found = 0;
-  for (let at = bytes.indexOf(EOF_MARKER); at >= 0 && found < MAX_EOF_BOUNDARIES; at = bytes.indexOf(EOF_MARKER, at + 1)) {
-    found++;
+  const record = (at: number) => {
     let end = at + EOF_MARKER.length;
     result.add(end);
-    for (let i = 0; i < 2 && end < bytes.length && (bytes[end] === 0x0a || bytes[end] === 0x0d); i++) result.add(++end);
+    for (let i = 0; i < 2 && end < bytes.length && isEol(bytes[end]); i++) result.add(++end);
+  };
+  let foundBack = 0;
+  for (let pos = bytes.length - EOF_MARKER.length; pos >= 0 && foundBack < HALF_EOF_BOUNDARIES; ) {
+    const at = bytes.lastIndexOf(EOF_MARKER, pos);
+    if (at < 0) break;
+    if (isLineDelimitedEof(bytes, at)) {
+      foundBack++;
+      record(at);
+    }
+    pos = at - 1;
+  }
+  let foundFwd = 0;
+  for (let pos = 0; pos <= bytes.length - EOF_MARKER.length && foundFwd < HALF_EOF_BOUNDARIES; ) {
+    const at = bytes.indexOf(EOF_MARKER, pos);
+    if (at < 0) break;
+    if (isLineDelimitedEof(bytes, at)) {
+      foundFwd++;
+      record(at);
+    }
+    pos = at + 1;
   }
   // Nur echte Präfixe: Die Datei muss nach dem bekannten Dokument noch etwas enthalten.
   return [...result].filter((length) => length < bytes.length);
@@ -92,19 +118,28 @@ async function shownNumber(boardId: number, number: string | null): Promise<stri
   return number == null ? null : visibleCardNumber(number, await getVisibleFieldKeys(boardId));
 }
 
-/** Download-Schutz: weicht eine gespeicherte Datei von ihrer Prüfsumme ab, wird sie nicht ausgeliefert. */
-export async function verifyStoredApplicationPdf(attachmentId: number, bytes: Buffer): Promise<boolean> {
-  // Fail closed: Ein Antrags-PDF ohne Prüfsumme oder ein inzwischen entfernter/ersetzter Anhang
-  // wird nicht ausgeliefert (die Bytes wurden vor dieser Prüfung gelesen).
+/**
+ * Erwartete SHA-256-Prüfsumme für gesiegelte Antrags-PDFs und Bescheide.
+ * Liefert `"none"` für gewöhnliche Anhänge, `"invalid"` bei fehlender/ungültiger Referenz (fail closed).
+ */
+export async function expectedApplicationPdfSha256(attachmentId: number): Promise<string | "none" | "invalid"> {
   const [version] = await db.select({ sha: applicationVersions.pdfSha256 }).from(applicationVersions).where(eq(applicationVersions.pdfAttachmentId, attachmentId)).limit(1);
-  if (version) return !!version.sha && sha(bytes) === version.sha;
+  if (version) return version.sha || "invalid";
   const [attachment] = await db.select({ kind: attachments.kind }).from(attachments).where(eq(attachments.id, attachmentId));
-  if (!attachment) return false;
-  if (attachment.kind !== "decision") return true;
+  if (!attachment) return "invalid";
+  if (attachment.kind !== "decision") return "none";
   const [latest] = await db.select({ sha: decisionHashes.sha256 }).from(decisionHashes).where(eq(decisionHashes.attachmentId, attachmentId)).orderBy(desc(decisionHashes.id)).limit(1);
   // Jeder echte Bescheid erhält seine Prüfsumme in der Transaktion, die ihn anlegt oder
   // signiert. Ein Bescheid ohne Prüfsumme stammt nicht aus diesem Ablauf.
-  return !!latest && latest.sha === sha(bytes);
+  return latest?.sha || "invalid";
+}
+
+/** Download-Schutz: weicht eine gespeicherte Datei von ihrer Prüfsumme ab, wird sie nicht ausgeliefert. */
+export async function verifyStoredApplicationPdf(attachmentId: number, bytes: Buffer): Promise<boolean> {
+  const expected = await expectedApplicationPdfSha256(attachmentId);
+  if (expected === "none") return true;
+  if (expected === "invalid") return false;
+  return sha(bytes) === expected;
 }
 
 export type VerifyResult =

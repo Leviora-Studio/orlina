@@ -222,7 +222,7 @@ export default async function InventoryBoardPage({
         initialOptions={{
           category: visible.has("category") ? toOpts(options.category) : [],
           location: visible.has("location") ? toOpts(options.location) : [],
-          loan_status: toOpts(options.loan_status),
+          loan_status: [],
         }}
         groupNames={visible.has("group") ? groupNames : []}
         items={items.map((item) => toBoardRow(item, visible))}

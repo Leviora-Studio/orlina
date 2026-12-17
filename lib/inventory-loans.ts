@@ -43,6 +43,7 @@ import { cardFileFields, inventoryFileFields, knownFileSha, logFileEvent, prehas
 import { finalizeCardFileTrash, prehashCardFiles } from "@/lib/attachment-trash";
 import { dbErrorWithoutParams } from "@/lib/db-errors";
 import { generateToken, isTokenConflict } from "@/lib/token";
+import { isValidStatusToken } from "@/lib/public-status-url";
 import { InventoryForbiddenError, lockLiveInventoryWriter } from "@/lib/inventory";
 import { sanitizeMultiLine, sanitizeSingleLine } from "@/lib/text";
 import {
@@ -70,6 +71,7 @@ async function maybeCreateTrackingCard(
   units: LoanUnit[],
   loanId: number,
   info: { borrower: string; borrowerEmail:string|null; purpose: string | null },
+  opts?: { active?: boolean },
 ): Promise<void> {
   const leadId = units[0]?.itemId;
   if (leadId == null) return;
@@ -82,19 +84,42 @@ async function maybeCreateTrackingCard(
   if (!firstItem) return;
 
   const [invBoard] = await tx
-    .select({ loanBoardId: inventoryBoards.loanBoardId })
+    .select({
+      loanBoardId: inventoryBoards.loanBoardId,
+      loanActiveStatusId: inventoryBoards.loanActiveStatusId,
+    })
     .from(inventoryBoards)
     .where(trashAnd(activeRows.inventoryBoards, eq(inventoryBoards.id, firstItem.boardId)))
     .limit(1);
   if (!invBoard?.loanBoardId) return;
 
-  const [firstCol] = await tx
-    .select({ id: boardStatuses.id })
-    .from(boardStatuses)
-    .where(trashAnd(activeRows.boardStatuses, eq(boardStatuses.boardId, invBoard.loanBoardId)))
-    .orderBy(asc(boardStatuses.position))
-    .limit(1);
-  if (!firstCol) return;
+  let targetColId: number | null = null;
+  if (opts?.active && invBoard.loanActiveStatusId != null) {
+    const [activeCol] = await tx
+      .select({ id: boardStatuses.id })
+      .from(boardStatuses)
+      .where(
+        trashAnd(
+          activeRows.boardStatuses,
+          and(
+            eq(boardStatuses.boardId, invBoard.loanBoardId),
+            eq(boardStatuses.id, invBoard.loanActiveStatusId),
+          ),
+        ),
+      )
+      .limit(1);
+    if (activeCol) targetColId = activeCol.id;
+  }
+  if (targetColId == null) {
+    const [firstCol] = await tx
+      .select({ id: boardStatuses.id })
+      .from(boardStatuses)
+      .where(trashAnd(activeRows.boardStatuses, eq(boardStatuses.boardId, invBoard.loanBoardId)))
+      .orderBy(asc(boardStatuses.position))
+      .limit(1);
+    if (!firstCol) return;
+    targetColId = firstCol.id;
+  }
 
   let title = firstItem.name || "Leihgegenstand";
   if (totalQty > 1) title = `${title} ×${totalQty}`;
@@ -105,7 +130,7 @@ async function maybeCreateTrackingCard(
     .where(
       trashAnd(activeRows.cards, and(
         eq(cards.boardId, invBoard.loanBoardId),
-        eq(cards.statusId, firstCol.id),
+        eq(cards.statusId, targetColId),
       )),
     );
   const position = (maxRow?.m ?? -1) + 1;
@@ -114,7 +139,7 @@ async function maybeCreateTrackingCard(
     .insert(cards)
     .values({
       boardId: invBoard.loanBoardId,
-      statusId: firstCol.id,
+      statusId: targetColId,
       title,
       applicant: info.borrower || "—",
       submitterEmail:info.borrowerEmail,
@@ -548,7 +573,7 @@ export async function createLoan(
           borrower: data.borrower,
           borrowerEmail:data.borrowerEmail,
           purpose: data.purpose,
-        });
+        }, { active: true });
         return row.id;
       });
     } catch (e) {
@@ -1198,7 +1223,7 @@ export async function advanceLoanToContractProvided(
 export async function lockLoanForPublicContractTx(
   tx: Parameters<Parameters<typeof db.transaction>[0]>[0],
   loanId: number,
-): Promise<{ id: number; cardId: number | null; status: string } | null> {
+): Promise<{ id: number; itemId: number; cardId: number | null; status: string } | null> {
   const [pre] = await tx
     .select({ cardId: inventoryLoans.cardId })
     .from(inventoryLoans)
@@ -1230,6 +1255,7 @@ export async function lockLoanForPublicContractTx(
   const [locked] = await tx
     .select({
       id: inventoryLoans.id,
+      itemId: inventoryLoans.itemId,
       cardId: inventoryLoans.cardId,
       status: inventoryLoans.status,
     })
@@ -1428,7 +1454,7 @@ export async function countUntrackedLoans(
 export async function getLoanByToken(
   token: string,
 ): Promise<InventoryLoan | undefined> {
-  if (!token) return undefined;
+  if (!isValidStatusToken(token)) return undefined;
   try {
     const [row] = await db
       .select()

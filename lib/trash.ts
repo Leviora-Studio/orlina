@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Leviora Studio
 import { TRASH_RETENTION_MS } from "@/lib/trash-retention";
-import { pool } from "@/lib/db";
+import { drizzle } from "drizzle-orm/node-postgres";
+import { pool, schema } from "@/lib/db";
 import type { PoolClient } from "pg";
 import type { User } from "@/lib/db/schema";
+import { isDbId } from "@/lib/db-id";
 import { deleteConfirmationError } from "@/lib/confirmation";
 import { absPath } from "@/lib/attachments";
 import { unlink } from "node:fs/promises";
@@ -16,7 +18,7 @@ import { TrashError } from "@/lib/trash-error";
 import { cardFileFields, knownFileSha, logFileEvent, prehashStoredFiles, SYSTEM_ACTOR, userActor, type FileHashes } from "@/lib/file-audit";
 import { describeCardFile } from "@/lib/file-audit-display";
 export { TrashError } from "@/lib/trash-error";
-import { canManageMeeting, requireMeeting, requireTopic } from "@/lib/meetings/access";
+import { canManageMeeting, MeetingError, requireMeeting, requireTopic } from "@/lib/meetings/access";
 
 export const trashKinds = {
  attachment:{table:"attachments",label:"Datei"},card:{table:"cards",label:"Karte"},
@@ -30,8 +32,13 @@ type ResourceRow = {id:number;register_id?:number;number?:string;legacy_sources?
 type TrashContext = {boards?:number[];tracking?:{inventoryId:number;activeStatusId:number|null;returnedStatusId:number|null;links:{id:number;card_id:number}[]};children?:{id:number;parent_id:number;confidential:boolean;snapshot:Record<string,unknown>}[];purgeScope?:Record<string,number[]>};
 type TrashRow = {id:number;kind:TrashKind;entity_id:number;deleted_at:Date;expires_at:Date;state:string;context:TrashContext;cleanup_paths:string[]};
 
+const TRASH_ENTRY_UNAVAILABLE = "Der Eintrag ist nicht verfügbar oder liegt bereits im Papierkorb.";
 function kindInfo(kind:TrashKind){if(!Object.hasOwn(trashKinds,kind))throw new TrashError("Ungültiger Papierkorb-Eintrag.");return trashKinds[kind];}
-async function liveUser(client:PoolClient,user:User,admin=false){const row=(await client.query("select * from users where id=$1 and is_active=true for share",[user.id])).rows[0];if(!row||admin&&row.role!=="admin")throw new TrashError("Nur Administrationskonten dürfen diese Aktion ausführen.");return {...user,role:row.role,isActive:row.is_active} as User;}
+async function liveUser(client:PoolClient,user:User,admin=false){
+ const row=(await client.query("select * from users where id=$1 and is_active=true and is_system=false for share",[user.id])).rows[0];
+ if(!row||row.session_version!==user.sessionVersion||(admin&&row.role!=="admin"))throw new TrashError("Nur Administrationskonten dürfen diese Aktion ausführen.");
+ return {...user,role:row.role,isActive:row.is_active,sessionVersion:row.session_version} as User;
+}
 async function owns(client:PoolClient,user:User,kind:"board"|"finance"|"inventory",row:Pick<ResourceRow,"id"|"owner_id">){if(user.role==="admin"||row.owner_id===user.id)return true;const table=kind==="board"?"board_owners":kind==="finance"?"finance_board_owners":"inventory_board_owners";return !!(await client.query(`select 1 from ${table} where board_id=$1 and user_id=$2`,[row.id,user.id])).rowCount;}
 async function lockMeetingParent(client:PoolClient,kind:TrashKind,id:number){
  if(kind!=="topic"&&kind!=="meeting")return null;
@@ -52,13 +59,21 @@ async function authorize(client:PoolClient,user:User,kind:TrashKind,row:Resource
  }else if(kind==="finance"){if(user.role!=="admin")throw new TrashError("Finanzübersichten dürfen nur durch Administrationskonten im Admin-Panel gelöscht werden.");}
  else if(kind==="inventory"){if(!await owns(client,user,kind,row))throw new TrashError("Kein Verwaltungszugriff.");}
  else if(kind==="cashbook"){if(user.role!=="admin")throw new TrashError("Kassenbücher dürfen nur durch Administrationskonten gelöscht werden.");}
- else if(kind==="meeting_area"){if(user.role!=="admin"&&row.owner_id!==user.id)throw new TrashError("Nur Eigentümer und Admins dürfen diesen Sitzungsbereich löschen.");}
+ else if(kind==="meeting_area"){if(user.role!=="admin"&&row.owner_id!==user.id)throw new TrashError(TRASH_ENTRY_UNAVAILABLE);}
  else if(kind==="resolution"){const level=await resolutionLevel(client,user,row.register_id!);
   // Ohne Lesezugriff wie ein fehlender Eintrag (keine Bestätigung nicht öffentlicher Beschluss-IDs).
-  if(level===null)throw new TrashError("Der Eintrag ist nicht verfügbar oder liegt bereits im Papierkorb.");
+  if(level===null)throw new TrashError(TRASH_ENTRY_UNAVAILABLE);
   if(level!=="write")throw new TrashError("Kein Schreibzugriff auf dieses Beschlussregister.");}
- else if(kind==="meeting")await requireMeeting(user,row.id,"manage");
- else if(kind==="topic")await requireTopic(user,row.id,true);
+ else if(kind==="meeting"){
+  const txDb=drizzle(client,{schema});
+  try{await requireMeeting(user,row.id,"manage",txDb);}
+  catch(error){if(error instanceof MeetingError)throw new TrashError(TRASH_ENTRY_UNAVAILABLE);throw error;}
+ }
+ else if(kind==="topic"){
+  const txDb=drizzle(client,{schema});
+  try{await requireTopic(user,row.id,true,txDb);}
+  catch(error){if(error instanceof MeetingError)throw new TrashError(TRASH_ENTRY_UNAVAILABLE);throw error;}
+ }
  else if(kind.endsWith("_template")){if(!["admin","template_manager"].includes(user.role))throw new TrashError("Keine Vorlagenverwaltung.");}
  else if(user.role!=="admin")throw new TrashError("Nur Administrationskonten dürfen diese Aktion ausführen.");
 }
@@ -73,7 +88,7 @@ async function resolutionLevel(client:PoolClient,user:User,registerId:number):Pr
 export async function moveToTrash(user:User,kind:TrashKind,id:number,confirmation:unknown,options:{revision?:number;trackingInventoryId?:number;expectedBoardId?:number;cashbookName?:unknown;financeName?:unknown;boardName?:unknown;inventoryName?:unknown;areaName?:unknown;entityName?:unknown}={}){
  if(kind==="attachment")throw new TrashError("Dateien bitte über die Karte in den Board-Papierkorb verschieben.");
  const error=deleteConfirmationError(confirmation);if(error)throw new TrashError(error.error);
- const {table}=kindInfo(kind);if(!Number.isSafeInteger(id)||id<1)throw new TrashError("Ungültiger Eintrag.");
+ const {table}=kindInfo(kind);if(!isDbId(id))throw new TrashError("Ungültiger Eintrag.");
  const client=await pool.connect();
  try{
   await client.query("BEGIN");user=await liveUser(client,user);
@@ -126,7 +141,8 @@ export async function moveToTrash(user:User,kind:TrashKind,id:number,confirmatio
    const children=(await client.query("select id,parent_id,confidential from meeting_topics where parent_id=$1 and deleted_at is null order by id for update",[id])).rows;
    if(row.is_finance_topic&&children.length){
     // Nur vertrauliche Unter-TOPs: Für Personen ohne Verwaltungsrecht wie ein fehlender Zugriff (kein Hinweis auf sie).
-    const hiddenOnly=children.every(child=>child.confidential)&&row.meeting_id!=null&&!canManageMeeting(user,await requireMeeting(user,row.meeting_id));
+    const txDb=drizzle(client,{schema});
+    const hiddenOnly=children.every(child=>child.confidential)&&row.meeting_id!=null&&!canManageMeeting(user,await requireMeeting(user,row.meeting_id,"read",txDb));
     throw new TrashError(hiddenOnly?"Kein Zugriff.":"Bitte zuerst die Unter-TOPs entfernen.");
    }
    const detached=(await client.query("update meeting_topics set parent_id=null,confidential=confidential or $2 where id=any($1) returning id,to_jsonb(meeting_topics) as snapshot",[children.map(child=>child.id),!!row.confidential])).rows;
@@ -143,7 +159,7 @@ export async function moveToTrash(user:User,kind:TrashKind,id:number,confirmatio
  }catch(error){await client.query("ROLLBACK");throw error;}finally{client.release();}
 }
 export async function restoreTrashEntry(user:User,id:number,confirmation:unknown){
- if(!Number.isSafeInteger(id)||id<1)throw new TrashError("Ungültiger Eintrag.");
+ if(!isDbId(id))throw new TrashError("Ungültiger Eintrag.");
  if(typeof confirmation!=="string"||confirmation.trim()!=="WIEDERHERSTELLEN")throw new TrashError("Bitte WIEDERHERSTELLEN genau so eingeben.");
  const client=await pool.connect();try{
   await client.query("BEGIN");await liveUser(client,user,true);
@@ -243,7 +259,7 @@ async function logCardPurge(client:PoolClient,entry:TrashRow,user:User|null,hash
 }
 /** No file IO occurs while rows are locked. Pending cleanup survives a restart. */
 export async function purgeTrashEntry(user:User|null,id:number,confirmation:unknown,now=new Date(),boardId?:number,expectedKind?:"card"|"attachment"){
- if(!Number.isSafeInteger(id)||id<1)throw new TrashError("Ungültiger Eintrag.");
+ if(!isDbId(id)||(boardId!==undefined&&!isDbId(boardId)))throw new TrashError("Ungültiger Eintrag.");
  if(user&&(typeof confirmation!=="string"||confirmation.trim()!=="ENDGÜLTIG"))throw new TrashError("Bitte ENDGÜLTIG genau so eingeben.");
  // Prüfsummen für das Dateiprotokoll VOR dem Sperren ermitteln (keine Datei-IO unter Zeilensperren).
  const candidate=(await pool.query<Pick<TrashRow,"kind"|"entity_id"|"context">>("select kind,entity_id,context from trash_entries where id=$1",[id])).rows[0];

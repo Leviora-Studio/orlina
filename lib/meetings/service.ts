@@ -44,6 +44,7 @@ export async function touchMeeting(tx: Tx, id: number, revision?: number, openOn
     if (
       !current?.isActive ||
       current.isSystem ||
+      current.sessionVersion !== actor.user.sessionVersion ||
       !area ||
       !level ||
       (actor.mode === "write" && level !== "write") ||
@@ -65,7 +66,7 @@ async function editTopic<T>(user: User, id: number, change: (tx: Tx, topic: type
       live = (await touchMeeting(tx, meeting.id, undefined, true, { user, mode: "write" })).live!;
     } else {
       const [current] = await tx.select().from(users).where(eq(users.id, user.id)).for("share");
-      if (!current?.isActive || current.isSystem) throw new MeetingError("Kein Zugriff.");
+      if (!current?.isActive || current.isSystem || current.sessionVersion !== user.sessionVersion) throw new MeetingError("Kein Zugriff.");
       live = current;
     }
     const [current] = await tx.select().from(meetingTopics).where(trashAnd(activeRows.meetingTopics, eq(meetingTopics.id, id))).for("update");
@@ -97,7 +98,7 @@ export async function applyAreaDefaultsToMeeting(user:User,id:number,revision:nu
   await db.transaction(async tx=>{
     const [area]=await tx.select().from(meetingAreas).where(eq(meetingAreas.id,meeting.areaId)).for("update");
     const [live]=await tx.select().from(users).where(eq(users.id,user.id)).for("share");
-    if(!live?.isActive||live.isSystem)throw new MeetingError("Kein Zugriff.");
+    if(!live?.isActive||live.isSystem||live.sessionVersion!==user.sessionVersion)throw new MeetingError("Kein Zugriff.");
     await requireMeeting(live,id,"write",tx);await touchMeeting(tx,id,validRevision);
     const [current]=await tx.select().from(meetings).where(trashAnd(activeRows.meetings, eq(meetings.id,id)));
     if(current.defaultsApplied)throw new MeetingError("Die Standard-TOPs wurden für diese Sitzung bereits übernommen.");
@@ -233,7 +234,7 @@ export async function createTopic(user: User, meetingId: number | null, raw: unk
       }
     } else {
       const [current] = await tx.select().from(users).where(eq(users.id, user.id)).for("share");
-      if (!current?.isActive || current.isSystem) throw new MeetingError("Kein Zugriff.");
+      if (!current?.isActive || current.isSystem || current.sessionVersion !== user.sessionVersion) throw new MeetingError("Kein Zugriff.");
       live = current;
     }
     if (cardId != null) await readableCard(live, cardId, false, tx);
@@ -272,7 +273,7 @@ export async function saveTopic(user: User, id: number, raw: unknown, revision: 
       liveMeeting = touched.meeting;
     } else {
       const [current] = await tx.select().from(users).where(eq(users.id, user.id)).for("share");
-      if (!current?.isActive || current.isSystem) throw new MeetingError("Kein Zugriff.");
+      if (!current?.isActive || current.isSystem || current.sessionVersion !== user.sessionVersion) throw new MeetingError("Kein Zugriff.");
       live = current;
     }
     const [fresh] = await tx.select().from(meetingTopics).where(trashAnd(activeRows.meetingTopics, eq(meetingTopics.id, id))).for("update");
@@ -374,7 +375,6 @@ export async function transferTopic(user: User, id: number, targetMeetingId: num
         if(isTarget)targetArea=touched.area!;else sourceArea=touched.area!;
       }
       const targetManage=canManageArea(live,targetArea);
-      const sourceManage=!meeting||canManageArea(live,sourceArea!);
       const liveTargetWrite=liveTargetWriter&&await areaAccessLevel(live,targetArea,tx)==="write";
       // Serialize repeated proposals even when they target different meetings.
       const origin=topic.originTopicId??(meeting==null?topic.id:null);
@@ -388,6 +388,10 @@ export async function transferTopic(user: User, id: number, targetMeetingId: num
       }
       const [fresh]=await tx.select().from(meetingTopics).where(trashAnd(activeRows.meetingTopics, eq(meetingTopics.id,id))).for("update");
       if(!fresh||fresh.transferred||fresh.meetingId!==topic.meetingId)throw new MeetingError("Das Thema wurde bereits weitergegeben. Bitte neu laden.");
+      // Persönliche Themen (meetingId == null): nach langsamer Dateikopie unter Sperre erneut
+      // prüfen, ob die live gelesene Person weiterhin Admin oder Ersteller ist.
+      if(fresh.meetingId==null&&live.role!=="admin"&&fresh.createdBy!==live.id)throw new MeetingError("Kein Zugriff.");
+      const sourceManage=fresh.meetingId==null?(live.role==="admin"||fresh.createdBy===live.id):canManageArea(live,sourceArea!);
       const [freshParent]=fresh.parentId==null?[]:await tx.select({confidential:meetingTopics.confidential}).from(meetingTopics).where(trashAnd(activeRows.meetingTopics, eq(meetingTopics.id,fresh.parentId)));
       const freshRootConfidential=fresh.confidential||!!freshParent?.confidential;
       if(freshRootConfidential&&!sourceManage)throw new MeetingError("Kein Zugriff.");
@@ -411,8 +415,14 @@ export async function transferTopic(user: User, id: number, targetMeetingId: num
         const [created]=await tx.insert(meetingTopics).values({...content,confidential:content.confidential||inheritedConfidential,meetingId:target.id,parentId:index===0?financeParent?.id??null:newRoot,state:"proposed",section:liveTargetWrite?content.section:"public",outcome:liveTargetWrite?content.outcome:"",position:max.n+index,createdBy:item.topic.createdBy??user.id,originTopicId:item.topic.originTopicId??(meeting==null?item.topic.id:null),previousTopicId:index===0?predecessor:item.topic.id,transferred:false,hiddenAfterTransfer:false}).returning();
         if(index===0)newRoot=created.id;
         for(const file of item.files)await tx.insert(meetingDocuments).values({topicId:created.id,filename:file.filename,path:file.relPath,mime:file.mime,size:file.size,uploadedBy:user.id});
-        // Card references on a meeting TOP require write access to its agenda (same rule as createTopic/linkTopicCard).
-        if(liveTargetWrite)for(const link of item.links)await tx.insert(meetingTopicCards).values({topicId:created.id,cardId:link.id});
+        // Card references on a meeting TOP require write access to its agenda AND live read access
+        // to each referenced card under transaction locks (revoked board access during copy is dropped).
+        if(liveTargetWrite){
+          for(const link of item.links){
+            const allowed=await readableCard(live,link.id,false,tx).then(()=>true,()=>false);
+            if(allowed)await tx.insert(meetingTopicCards).values({topicId:created.id,cardId:link.id});
+          }
+        }
         if(meeting)await tx.update(meetingTopics).set({transferred:true,hiddenAfterTransfer:item.topic.state==="scheduled"}).where(eq(meetingTopics.id,item.topic.id));
       }
       return newRoot;
@@ -564,11 +574,21 @@ export async function removeMeetingDocument(user: User, id: number) {
   await deleteStoredFile(doc.path);
 }
 export async function deleteTopic(user: User, id: number) {
-  await moveToTrash(user,"topic",id,"LÖSCHEN");
+  try { await moveToTrash(user,"topic",id,"LÖSCHEN"); }
+  catch (error) {
+    if (error instanceof MeetingError) throw error;
+    if (error instanceof Error && error.name === "TrashError") throw new MeetingError(error.message);
+    throw error;
+  }
 }
 
 export async function deleteMeeting(user: User, id: number) {
-  await moveToTrash(user,"meeting",id,"LÖSCHEN");
+  try { await moveToTrash(user,"meeting",id,"LÖSCHEN"); }
+  catch (error) {
+    if (error instanceof MeetingError) throw error;
+    if (error instanceof Error && error.name === "TrashError") throw new MeetingError(error.message);
+    throw error;
+  }
 }
 
 export async function saveArea(user: User, id: number | null, name: string, description: string) {
@@ -630,7 +650,7 @@ export async function resolvePersonalTopic(user:User,id:number){
   if(meeting||topic.createdBy!==user.id)throw new MeetingError("Nur die einreichende Person kann ihr eigenes Thema als erledigt markieren.");
   await db.transaction(async tx=>{
     const [live]=await tx.select().from(users).where(eq(users.id,user.id)).for("share");
-    if(!live?.isActive||live.isSystem)throw new MeetingError("Kein Zugriff.");
+    if(!live?.isActive||live.isSystem||live.sessionVersion!==user.sessionVersion)throw new MeetingError("Kein Zugriff.");
     const [root]=await tx.select().from(meetingTopics).where(trashAnd(activeRows.meetingTopics, eq(meetingTopics.id,id))).for("update");
     if(!root||root.resolvedAt)return;
     if(root.meetingId!=null||root.createdBy!==live.id)throw new MeetingError("Kein Zugriff.");

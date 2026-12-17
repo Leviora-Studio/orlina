@@ -98,10 +98,10 @@ async function getEndpoints(): Promise<Endpoints> {
     eps = {
       authorize: d.authorization_endpoint,
       endSession: d.end_session_endpoint,
-      token: toInternal(d.token_endpoint),
-      userinfo: toInternal(d.userinfo_endpoint),
-      jwks: toInternal(d.jwks_uri),
-      revoke: toInternal(d.revocation_endpoint),
+      token: d.token_endpoint ? toInternal(d.token_endpoint) : "",
+      userinfo: d.userinfo_endpoint ? toInternal(d.userinfo_endpoint) : "",
+      jwks: d.jwks_uri ? toInternal(d.jwks_uri) : "",
+      revoke: d.revocation_endpoint ? toInternal(d.revocation_endpoint) : "",
       introspect: d.introspection_endpoint ? toInternal(d.introspection_endpoint) : "",
     };
     // Pflicht-Endpunkte vorhanden? Sonst Fallback.
@@ -240,6 +240,7 @@ export async function revokeToken(
   if (!token) return;
   try {
     const { revoke } = await getEndpoints();
+    if (!revoke) return;
     const body = new URLSearchParams({ token });
     if (hint) body.set("token_type_hint", hint);
     await fetch(revoke, {
@@ -265,6 +266,7 @@ export async function fetchUserInfo(
   if (!accessToken) return null;
   try {
     const { userinfo } = await getEndpoints();
+    if (!userinfo) return null;
     const res = await fetch(userinfo, {
       headers: { Authorization: `Bearer ${accessToken}` },
       cache: "no-store", redirect: "error", signal: AbortSignal.timeout(5000),
@@ -302,19 +304,18 @@ export async function fetchPicture(pictureUrl: string): Promise<Buffer | null> {
   } catch {
     return null;
   }
-  const allowedOrigins = new Set([
-    new URL(publicIssuer()).origin,
-    new URL(internalIssuer()).origin,
-  ]);
-  if (!allowedOrigins.has(parsed.origin) || parsed.username || parsed.password) return null;
-  // Auch das umgeschriebene Ziel muss unter einer SSO-Origin liegen.
+  // Nur die öffentliche OIDC_ISSUER-Origin im picture-Claim akzeptieren (nicht direkt
+  // OIDC_INTERNAL_ISSUER), erst danach gezielt intern umschreiben und erneut prüfen.
+  const publicOrigin = new URL(publicIssuer()).origin;
+  const internalOrigin = new URL(internalIssuer()).origin;
+  if (parsed.origin !== publicOrigin || parsed.username || parsed.password) return null;
   let target: URL;
   try {
     target = new URL(toInternal(parsed.href));
   } catch {
     return null;
   }
-  if (!allowedOrigins.has(target.origin) || target.username || target.password) return null;
+  if ((target.origin !== publicOrigin && target.origin !== internalOrigin) || target.username || target.password) return null;
 
   const MAX_PICTURE_BYTES = 5_000_000; // 5 MB
   try {

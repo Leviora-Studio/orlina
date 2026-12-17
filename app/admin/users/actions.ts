@@ -35,7 +35,7 @@ export async function setRoleAction(
     // Authentication can precede a concurrent role revocation or local block.
     // Recheck after the same locks used by setUserActiveAction are acquired.
     const [actor] = await tx.select().from(users).where(eq(users.id, me.id)).for("update");
-    if (!actor?.isActive || actor.role !== "admin") return;
+    if (!actor?.isActive || actor.isSystem || actor.role !== "admin" || actor.sessionVersion !== me.sessionVersion) return;
     const [target] = await tx.select().from(users).where(eq(users.id, userId)).for("update");
     // Das Systemkonto (Eigentümer der Haushaltsjahre) ist kein Nutzer: nie
     // befördern, sonst zählte es als „aktiver Admin“ für den Letzter-Admin-Schutz.
@@ -63,7 +63,7 @@ export async function setUserActiveAction(userId: number, active: boolean,confir
   const result = await db.transaction(async tx => {
     const admins = await tx.select({id:users.id}).from(users).where(and(eq(users.role,"admin"),eq(users.isActive,true),eq(users.isSystem,false))).orderBy(users.id).for("update");
     const [actor] = await tx.select().from(users).where(eq(users.id,me.id)).for("update");
-    if (!actor?.isActive || actor.role !== "admin") return {error:"Keine aktiven Admin-Rechte."};
+    if (!actor?.isActive || actor.isSystem || actor.role !== "admin" || actor.sessionVersion !== me.sessionVersion) return {error:"Keine aktiven Admin-Rechte."};
     const [target] = await tx.select().from(users).where(eq(users.id,userId)).for("update");
     if (!target || target.isSystem) return {error:"Nutzer nicht gefunden."};
     if (!active && target.isActive && target.role === "admin" && admins.filter(u=>u.id!==userId).length===0) return {error:"Der letzte aktive Admin kann nicht deaktiviert werden."};

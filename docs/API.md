@@ -336,7 +336,7 @@ Board-Beschränkungen und Feldsichtbarkeiten. Die öffentliche API bleibt unver�
 
 | Methode / Pfad unter `/api/v1` | Funktion |
 | --- | --- |
-| `GET /boards/{id}/users` | Aktive zuweisbare Nutzer (`id`, `username`, `name`), Suchtext `q`, `limit`, `offset`. Ersteller oder Zuständige müssen am Board aktiviert sein. |
+| `GET /boards/{id}/users` | Aktive zuweisbare Nutzer (`id`, `username`, `name`), Suchtext `q`, `limit`, `offset`. Ersteller oder Zuständige müssen am Board aktiviert sein. Das vollständige Board-Mitgliederverzeichnis erhalten nur Schreib-Tokens mit Live-Schreib-/Einstellungsrecht auf offenen Boards; Lese-Tokens, Archivleser und geschlossene Boards erhalten nur bereits auf aktiven Karten sichtbare Ersteller/Zuständige. |
 | `GET /boards/{id}/accounts` | Auswählbare Konten (`id`, `name`, `position`), wenn Konto am Board aktiviert ist: nur die Konten, die Schreibaufrufe auf diesem Board annehmen (Kontoauswahl des Boards, ohne Auswahl die Konten seines Haushaltsjahres, sonst alle). Keine Kontostände/Finanzübersichten. |
 | `GET /boards/{id}/priorities` | Prioritäten (`id`, `label`, `color`, `position`), wenn Priorität aktiviert ist. |
 | `GET /cards` | Boardübergreifende Suche innerhalb des erlaubten Zugriffs; immer paginiert. |

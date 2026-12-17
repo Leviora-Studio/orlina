@@ -19,7 +19,7 @@ import { getVisibleFieldKeys } from "@/lib/board-fields";
 import { visibleCardNumber } from "@/lib/card-field-projection";
 export async function lockCardAction(cardId: number, expectedStatusId: number, acknowledgeUnsigned = false): Promise<{ error?: string; unsigned?: boolean }> {
     const user = await requireUser();
-    try { await lockApplicationCard(user, cardId, expectedStatusId, { acknowledgeUnsigned }); }
+    try { await lockApplicationCard(user, cardId, expectedStatusId, { acknowledgeUnsigned, sessionVersion: user.sessionVersion }); }
     catch (error) {
         if (error instanceof LockGateError) return { error: error.message, unsigned: error.unsigned };
         throw error;
@@ -53,7 +53,7 @@ export async function uploadReceiptAction(cardId: number, _prev: {
             if (!fresh || fresh.boardId !== board.id)
                 throw new Error("Karte nicht verfügbar.");
             // Live unter der Kartensperre (Deaktivierung, Herabstufung, entzogene Freigabe, Jahresabschluss).
-            if (!(await lockLiveBoardWriter(tx, user.id, fresh.boardId, board.id)))
+            if (!(await lockLiveBoardWriter(tx, user.id, fresh.boardId, board.id, user.sessionVersion)))
                 throw new Error("Kein Schreibzugriff.");
             const existing = await tx.select({ filename: attachments.filename }).from(attachments).where(trashAnd(activeRows.attachments, eq(attachments.cardId, card.id)));
             const receiptNumber = visibleCardNumber(fresh.number, await getVisibleFieldKeys(board.id, tx));

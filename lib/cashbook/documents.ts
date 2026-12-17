@@ -24,22 +24,22 @@ const digest=(bytes:Buffer|string)=>createHash("sha256").update(bytes).digest("h
 /** Layout version of the generated Buchungsbeleg. Raising it lets every posted, dated entry receive a newly rendered voucher; earlier vouchers remain as former versions. */
 const VOUCHER_LAYOUT=3;
 
-export async function cashbookDocumentState(entryId:number) {
-  const [supplement]=await db.select().from(cashbookSupplements).where(eq(cashbookSupplements.entryId,entryId));
-  const [job]=await db.select().from(cashbookDocumentJobs).where(eq(cashbookDocumentJobs.entryId,entryId));
+export async function cashbookDocumentState(entryId:number, reader: Pick<typeof db, "select"> = db) {
+  const [supplement]=await reader.select().from(cashbookSupplements).where(eq(cashbookSupplements.entryId,entryId));
+  const [job]=await reader.select().from(cashbookDocumentJobs).where(eq(cashbookDocumentJobs.entryId,entryId));
   return {meeting:supplement?.meeting??null,overrideId:supplement?.meetingOverrideId??null,overrideBy:supplement?.meetingOverrideBy??null,revision:supplement?.revision??-1,files:supplement?.files??[],error:job?.lastError??null};
 }
-export async function entryWithDocuments<T extends {id:number;files:CashbookFile[]}>(entry:T) { const state=await cashbookDocumentState(entry.id); return {...entry,files:[...entry.files,...state.files],meeting:state.meeting,documentState:state}; }
+export async function entryWithDocuments<T extends {id:number;files:CashbookFile[]}>(entry:T, reader: Pick<typeof db, "select"> = db) { const state=await cashbookDocumentState(entry.id, reader); return {...entry,files:[...entry.files,...state.files],meeting:state.meeting,documentState:state}; }
 
 export async function setCashbookMeeting(user:User,entryId:number,meetingId:number|null,revision:number) {
   const {entry,book}=await requireCashbookEntry(user,entryId);await requireCashbook(user,book.id,"write");
   const meeting=meetingId==null?null:await requireMeeting(user,meetingId);
   await db.transaction(async tx=>{
     // The live person (not the session snapshot) must still read the meeting and write the book.
-    const [actor]=await tx.select().from(users).where(eq(users.id,user.id)).for("share");if(!actor?.isActive)throw new Error("Kein aktiver Schreibzugriff.");
-    if(meeting){await tx.select().from(meetingAreas).where(eq(meetingAreas.id,meeting.areaId)).for("share");await tx.select().from(meetings).where(and(activeRows.meetings,eq(meetings.id,meeting.id))).for("share");await requireMeeting(actor,meeting.id);}
+    const [actor]=await tx.select().from(users).where(eq(users.id,user.id)).for("share");if(!actor?.isActive||actor.isSystem||actor.sessionVersion!==user.sessionVersion)throw new Error("Kein aktiver Schreibzugriff.");
+    if(meeting){await tx.select().from(meetingAreas).where(eq(meetingAreas.id,meeting.areaId)).for("share");await tx.select().from(meetings).where(and(activeRows.meetings,eq(meetings.id,meeting.id))).for("share");await requireMeeting(actor,meeting.id,"read",tx);}
     await tx.select().from(cashbooks).where(and(activeRows.cashbooks,eq(cashbooks.id,book.id))).for("share");
-    await requireCashbook(actor,book.id,"write");
+    await requireCashbook(actor,book.id,"write",tx);
     await lockEntryInBook(tx,entryId,book.id);
     await tx.execute(sql`select queue_cashbook_documents(${entryId})`);
     const [current]=await tx.select().from(cashbookSupplements).where(eq(cashbookSupplements.entryId,entryId)).for("update");

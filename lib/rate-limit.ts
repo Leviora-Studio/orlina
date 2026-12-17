@@ -45,6 +45,7 @@ const FAMILY_CAPS: Record<string, number> = {
   "public-api-locations": 5_000,
   "public-api-feedback-areas": 5_000,
   submit: 5_000,
+  "submit-day": 10_000,
   "feedback-submit": 5_000,
   "public-upload": 5_000,
   "public-submit": 5_000,

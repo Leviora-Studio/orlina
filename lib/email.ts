@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Leviora Studio
 import nodemailer from "nodemailer";
 import { isIP } from "node:net";
-import { and, asc, eq, gt, inArray, lte, or, sql } from "drizzle-orm";
+import { and, asc, eq, gt, inArray, lte, not, or, sql } from "drizzle-orm";
 import { db } from "@/lib/db";
 import { cards, emailConfirmationSettings, emailOutbox, inventoryLoans, smtpSettings } from "@/lib/db/schema";
 import { decryptSecret } from "@/lib/crypto";
@@ -18,6 +18,20 @@ import { getReceiptBranding } from "@/lib/receipt-branding";
 type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 type SmtpConfig = typeof smtpSettings.$inferSelect;
 const smtpSecurity = (config: SmtpConfig) => (config.security === "tls" || config.security === "starttls" ? config.security : "none");
+
+function smtpConfigFingerprint(config: SmtpConfig): string {
+  return JSON.stringify([
+    config.enabled,
+    config.host,
+    config.port,
+    config.security,
+    config.username,
+    config.passwordEnc,
+    config.fromEmail,
+    config.fromName,
+    config.replyTo,
+  ]);
+}
 /**
  * Transport an genau die vorher geprüfte Adresse. SNI und Zertifikatsprüfung verwenden
  * weiter den konfigurierten Hostnamen (`servername`).
@@ -72,6 +86,7 @@ export async function renderEmail(job: typeof emailOutbox.$inferSelect) {
 export async function processEmailQueue(limit = 10): Promise<number> {
   const [config] = await db.select().from(smtpSettings).where(eq(smtpSettings.id, 1));
   if (!config?.enabled) return 0;
+  const initialFingerprint = smtpConfigFingerprint(config);
   await db.update(emailOutbox).set({ state: "pending", lockedAt: null }).where(and(eq(emailOutbox.state, "sending"), lte(emailOutbox.lockedAt, new Date(Date.now() - 10 * 60_000))));
   let sent = 0;
   const checked = await checkedMailTransport(config);
@@ -84,17 +99,34 @@ export async function processEmailQueue(limit = 10): Promise<number> {
   try {
     for (let i = 0; i < Math.min(limit, 50); i++) {
       const job = await db.transaction(async tx => {
-        const [currentConfig] = await tx.select({ enabled: smtpSettings.enabled }).from(smtpSettings).where(eq(smtpSettings.id, 1));
-        if (!currentConfig?.enabled) return null;
-        const [next] = await tx.select().from(emailOutbox).where(and(eq(emailOutbox.state, "pending"), lte(emailOutbox.nextAttemptAt, new Date()))).orderBy(asc(emailOutbox.id)).limit(1).for("update", { skipLocked: true });
-        if (!next) return null;
-        await tx.update(emailOutbox).set({ state: "sending", lockedAt: new Date(), attempts: next.attempts + 1 }).where(eq(emailOutbox.id, next.id));
-        return { ...next, attempts: next.attempts + 1 };
+        const [currentConfig] = await tx.select().from(smtpSettings).where(eq(smtpSettings.id, 1));
+        if (!currentConfig?.enabled || smtpConfigFingerprint(currentConfig) !== initialFingerprint) return null;
+        for (;;) {
+          const [next] = await tx.select().from(emailOutbox).where(and(eq(emailOutbox.state, "pending"), lte(emailOutbox.nextAttemptAt, new Date()))).orderBy(asc(emailOutbox.id)).limit(1).for("update", { skipLocked: true });
+          if (!next) return null;
+          const [stillActive] = await tx.select({ id: emailOutbox.id }).from(emailOutbox).where(and(eq(emailOutbox.id, next.id), outboxResourceActive)).limit(1);
+          if (!stillActive) {
+            await tx.delete(emailOutbox).where(eq(emailOutbox.id, next.id));
+            continue;
+          }
+          await tx.update(emailOutbox).set({ state: "sending", lockedAt: new Date(), attempts: next.attempts + 1 }).where(eq(emailOutbox.id, next.id));
+          return { ...next, attempts: next.attempts + 1 };
+        }
       });
       if (!job) break;
       try {
         const recipient = emailAddressSchema.parse(job.recipient);
         const message = await renderEmail(job);
+        const [liveConfig] = await db.select().from(smtpSettings).where(eq(smtpSettings.id, 1));
+        if (!liveConfig?.enabled || smtpConfigFingerprint(liveConfig) !== initialFingerprint) {
+          await db.update(emailOutbox).set({ state: "pending", lockedAt: null, attempts: Math.max(0, job.attempts - 1) }).where(and(eq(emailOutbox.id, job.id), eq(emailOutbox.state, "sending")));
+          break;
+        }
+        const [resourceStillActive] = await db.select({ id: emailOutbox.id }).from(emailOutbox).where(and(eq(emailOutbox.id, job.id), outboxResourceActive)).limit(1);
+        if (!resourceStillActive) {
+          await db.delete(emailOutbox).where(eq(emailOutbox.id, job.id));
+          continue;
+        }
         const info = await transport.sendMail({ from: { name: config.fromName, address: config.fromEmail }, replyTo: config.replyTo || undefined, to: recipient, messageId: `<orlina-mail-${job.id}@${new URL(env.APP_BASE_URL).hostname}>`, ...message });
         if (!info.accepted?.length) throw Object.assign(new Error("Rejected"), { code: "ERECIPIENT" });
         await db.update(emailOutbox).set({ state: "sent", sentAt: new Date(), lockedAt: null, lastErrorCode: null, recipient: "", payload: { title: "" } }).where(eq(emailOutbox.id, job.id));
@@ -110,8 +142,8 @@ export async function processEmailQueue(limit = 10): Promise<number> {
 }
 
 /**
- * Fehlgeschlagene Aufträge enthalten Status-Link und Kontaktdaten. Sie bleiben nur
- * {@link FAILED_EMAIL_RETENTION_DAYS} Tage für einen Admin-Retry erhalten.
+ * Unversendete Aufträge enthalten Status-Link und Kontaktdaten. Sie bleiben höchstens
+ * {@link FAILED_EMAIL_RETENTION_DAYS} Tage erhalten (unabhängig davon, ob SMTP aktiv ist).
  */
 export const FAILED_EMAIL_RETENTION_DAYS = 14;
 const failedCutoff = (now: Date) => new Date(now.getTime() - FAILED_EMAIL_RETENTION_DAYS * 86400_000);
@@ -119,14 +151,15 @@ const failedCutoff = (now: Date) => new Date(now.getTime() - FAILED_EMAIL_RETENT
 /** Läuft unabhängig davon, ob SMTP aktiv ist. */
 export async function pruneEmailOutbox(now = new Date()): Promise<void> {
   await db.delete(emailOutbox).where(and(eq(emailOutbox.state, "sent"), lte(emailOutbox.sentAt, new Date(now.getTime() - 7 * 86400_000))));
-  await db.delete(emailOutbox).where(and(eq(emailOutbox.state, "failed"), lte(emailOutbox.createdAt, failedCutoff(now))));
+  await db.delete(emailOutbox).where(and(inArray(emailOutbox.state, ["failed", "pending", "sending"]), lte(emailOutbox.createdAt, failedCutoff(now))));
+  await db.delete(emailOutbox).where(and(eq(emailOutbox.state, "pending"), not(outboxResourceActive)));
 }
 
 /** Karte/Vorgang des Auftrags existiert noch und liegt nicht im Papierkorb. */
 const outboxResourceActive = sql`(
-  (${emailOutbox.kind} in ('application','feedback') and exists(select 1 from cards c join boards b on b.id=c.board_id where c.token=${emailOutbox.payload}->>'statusLink' and c.deleted_at is null and b.deleted_at is null))
+  (${emailOutbox.kind} in ('application','feedback') and exists(select 1 from cards c join boards b on b.id=c.board_id where c.token=${emailOutbox.payload}->>'statusLink' and c.deleted_at is null and b.deleted_at is null and (b.inventory_board_id is null or exists(select 1 from inventory_boards ib where ib.id=b.inventory_board_id and ib.deleted_at is null))))
   or (${emailOutbox.kind}='inventory' and exists(select 1 from inventory_loans l join inventory_items i on i.id=l.item_id join inventory_boards ib on ib.id=i.board_id where l.token=${emailOutbox.payload}->>'statusLink' and ib.deleted_at is null))
-  or (${emailOutbox.kind}='status' and exists(select 1 from cards c join boards b on b.id=c.board_id where c.id::text=${emailOutbox.payload}->>'cardId' and c.deleted_at is null and b.deleted_at is null))
+  or (${emailOutbox.kind}='status' and exists(select 1 from cards c join boards b on b.id=c.board_id where c.id::text=${emailOutbox.payload}->>'cardId' and c.deleted_at is null and b.deleted_at is null and (b.inventory_board_id is null or exists(select 1 from inventory_boards ib where ib.id=b.inventory_board_id and ib.deleted_at is null))))
 )`;
 
 /** Admin-Retry: nur junge Fehlschläge, deren Karte bzw. Vorgang noch aktiv ist. */

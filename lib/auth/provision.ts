@@ -34,31 +34,43 @@ export async function provisionUser(claims: Claims): Promise<Result> {
       .where(eq(users.username, username))
       .limit(1);
     if (byName) {
+      if (byName.isSystem) {
+        return { ok: false, error: "username_conflict" };
+      }
+      if (!byName.isActive) {
+        return { ok: false, error: "inactive" };
+      }
       if (byName.sub && byName.sub !== sub) {
         // Bestandskonto gehört bereits zu einer ANDEREN SSO-Identität →
         // keine Übernahme (Defense-in-Depth gegen Username-Wiederverwendung).
         return { ok: false, error: "username_conflict" };
       }
-      // Atomar adoptieren: nur, wenn sub noch NULL ist (oder bereits unser sub).
-      // So kann ein paralleler Callback mit ANDEREM sub das adoptierte sub nicht
-      // überschreiben (Compare-and-Swap statt „prüfen, dann per ID schreiben").
+      // Atomar adoptieren: nur aktiv, kein Systemkonto und sub noch NULL (oder bereits unser sub).
+      // So wird weder ein deaktiviertes noch ein Systemkonto mit einem fremden sub verknüpft.
       [user] = await db
         .update(users)
         .set({ sub })
         .where(
-          and(eq(users.id, byName.id), or(isNull(users.sub), eq(users.sub, sub))),
+          and(
+            eq(users.id, byName.id),
+            eq(users.isActive, true),
+            eq(users.isSystem, false),
+            or(isNull(users.sub), eq(users.sub, sub)),
+          ),
         )
         .returning();
-      // Rennen verloren (anderer Callback hat zuerst adoptiert) → frisch lesen
-      // und gegen ein fremdes sub absichern.
+      // Rennen verloren (anderer Callback hat adoptiert oder Konto wurde deaktiviert) → frisch lesen.
       if (!user) {
         [user] = await db
           .select()
           .from(users)
           .where(eq(users.id, byName.id))
           .limit(1);
-        if (user?.sub && user.sub !== sub) {
+        if (user?.isSystem || (user?.sub && user.sub !== sub)) {
           return { ok: false, error: "username_conflict" };
+        }
+        if (user && !user.isActive) {
+          return { ok: false, error: "inactive" };
         }
       }
     }

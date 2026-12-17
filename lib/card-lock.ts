@@ -21,7 +21,7 @@ export class LockGateError extends Error {
  * zusätzlich: Antrags-PDF fertig, aktueller Antragsbescheid vorhanden; ein noch
  * nicht signierter Bescheid muss ausdrücklich bestätigt werden (`acknowledgeUnsigned`).
  */
-export async function lockApplicationCard(user: User, cardId: number, expectedStatusId: number, options: { acknowledgeUnsigned?: boolean; expectedBoardId?: number } = {}) {
+export async function lockApplicationCard(user: User, cardId: number, expectedStatusId: number, options: { acknowledgeUnsigned?: boolean; expectedBoardId?: number; sessionVersion?: number } = {}) {
     if (!Number.isSafeInteger(cardId) || cardId < 1 || cardId > 2147483647 || !Number.isSafeInteger(expectedStatusId))
         throw new Error("Ungültige Karte.");
     const [preview] = await db.select().from(cards).where(trashAnd(activeRows.cards, eq(cards.id, cardId)));
@@ -34,6 +34,7 @@ export async function lockApplicationCard(user: User, cardId: number, expectedSt
         throw new Error("Kein Schreibzugriff auf dieses Antragsboard.");
     // Spalte vor allen Portal-Prüfungen: Nur ein echter Sperrversuch (aktuelle Sperrspalte)
     // erfährt, warum die Sperre scheitert — kein Orakel über Rückzug, PDF-, Bescheid- oder Signaturstand.
+    if (preview.archivedAt != null) throw new LockGateError("Eine archivierte Karte kann nicht gesperrt werden.");
     if (preview.statusId !== expectedStatusId) throw new LockGateError("Die Spalte wurde geändert. Bitte neu laden.");
     if (!preview.lockedAt) {
         const [lockColumn] = await db.select({ id: boardStatuses.id }).from(boardStatuses).where(trashAnd(activeRows.boardStatuses, and(eq(boardStatuses.id, expectedStatusId), eq(boardStatuses.boardId, previewBoard.id), eq(boardStatuses.isLockColumn, true))));
@@ -60,13 +61,15 @@ export async function lockApplicationCard(user: User, cardId: number, expectedSt
             throw new Error("Karte nicht verfügbar.");
         // Person und Board unter Sperre live lesen: Eine Deaktivierung, Herabstufung oder entzogene
         // Freigabe während der (langsamen) Bescheidprüfung verhindert die unwiderrufliche Sperre.
-        const live = await lockLiveBoardWriter(tx, user.id, identity.boardId);
+        const live = await lockLiveBoardWriter(tx, user.id, identity.boardId, options.expectedBoardId, options.sessionVersion);
         const board = live?.board;
         if (!live || !board?.isApplicationBoard || board.inventoryBoardId != null)
             throw new Error("Kein Schreibzugriff auf dieses Antragsboard.");
         const [card] = await tx.select().from(cards).where(trashAnd(activeRows.cards, and(eq(cards.id, cardId), eq(cards.boardId, board.id)))).for("update");
         if (!card)
             throw new Error("Karte nicht verfügbar.");
+        if (card.archivedAt != null)
+            throw new LockGateError("Eine archivierte Karte kann nicht gesperrt werden.");
         if (card.lockedAt) {
             if (card.statusId !== expectedStatusId) throw new LockGateError("Die Spalte wurde geändert. Bitte neu laden.");
             return;

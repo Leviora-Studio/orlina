@@ -16,12 +16,19 @@ import type { DisplayAvailability } from "@/lib/inventory-field-projection";
 
 export type ClientInventoryItemDetail = Omit<
   InventoryItemView,
-  "condition" | "lendable" | "availability" | "availableQuantity"
+  | "condition"
+  | "lendable"
+  | "availability"
+  | "availableQuantity"
+  | "lentQuantity"
+  | "loanStatusId"
+  | "loanStatusName"
 > & {
   condition: InventoryItemView["condition"] | null;
   lendable: boolean | null;
   availability: DisplayAvailability | null;
   availableQuantity: number | null;
+  lentQuantity: number | null;
 };
 import type { DefectView, InternalInventoryLoan } from "@/lib/inventory-loans";
 import {

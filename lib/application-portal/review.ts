@@ -130,7 +130,7 @@ const NO_WRITE_ACCESS = "Kein Schreibzugriff auf dieses Antragsboard.";
 async function editableCard(user: User, cardId: number, tx: Tx, expectedBoardId?: number): Promise<{ card: Card; board: Board }> {
   const [card] = await tx.select().from(cards).where(and(activeRows.cards, eq(cards.id, cardId))).for("update");
   if (!card) throw new ReviewError(NO_WRITE_ACCESS);
-  const live = await lockLiveBoardWriter(tx, user.id, card.boardId, expectedBoardId);
+  const live = await lockLiveBoardWriter(tx, user.id, card.boardId, expectedBoardId, user.sessionVersion);
   const board = live?.board;
   if (!board || !board.isApplicationBoard || board.inventoryBoardId != null) throw new ReviewError(NO_WRITE_ACCESS);
   if (card.lockedAt) throw new ReviewError("Diese Karte ist dauerhaft gesperrt.");
@@ -178,7 +178,7 @@ export async function markAmendmentSeen(user: User, cardId: number) {
   await db.transaction(async (tx) => {
     const [card] = await tx.select().from(cards).where(and(activeRows.cards, eq(cards.id, cardId))).for("update");
     if (!card) throw new ReviewError(NO_WRITE_ACCESS);
-    const live = await lockLiveBoardWriter(tx, user.id, card.boardId);
+    const live = await lockLiveBoardWriter(tx, user.id, card.boardId, undefined, user.sessionVersion);
     if (!live || !live.board.isApplicationBoard || live.board.inventoryBoardId != null) throw new ReviewError(NO_WRITE_ACCESS);
     await tx.update(cards).set({ amendmentSeenAt: new Date() }).where(eq(cards.id, cardId));
   });

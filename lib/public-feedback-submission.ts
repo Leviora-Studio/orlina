@@ -17,6 +17,7 @@ import {
   feedbackSubmissions,
 } from "@/lib/db/schema";
 import { dbErrorWithoutParams } from "@/lib/db-errors";
+import { isValidStatusToken } from "@/lib/public-status-url";
 import { getVisibleFieldKeys } from "@/lib/board-fields";
 import { visibleCardNumber } from "@/lib/card-field-projection";
 import { assignCardNumberTx } from "@/lib/numbering";
@@ -412,7 +413,7 @@ export type FeedbackView = {
 export async function getFeedbackByToken(
   token: string,
 ): Promise<FeedbackView | undefined> {
-  if (!token) return undefined;
+  if (!isValidStatusToken(token)) return undefined;
   try {
     const [row] = await db
       .select({
@@ -451,7 +452,7 @@ export async function getFeedbackByToken(
  * ANTRAGS-Routen (`/status/{token}` und deren PDF) mit 404 abzuweisen.
  */
 export async function isFeedbackToken(token: string): Promise<boolean> {
-  if (!token) return false;
+  if (!isValidStatusToken(token)) return false;
   try {
     const [row] = await db
       .select({ id: feedbackSubmissions.id })

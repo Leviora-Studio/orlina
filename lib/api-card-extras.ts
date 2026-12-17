@@ -7,7 +7,7 @@ import { cardFileFields, knownFileSha, logFileEvent, prehashStoredFiles, userAct
 import { describeCardFile } from "@/lib/file-audit-display";
 import { activeRows } from "@/lib/trash-visibility";
 import { and as trashAnd } from "drizzle-orm";
-import { readFile } from "node:fs/promises";
+import { openVerifiedFileStream } from "@/lib/file-stream";
 import { NextResponse } from "next/server";
 import { and, asc, desc, eq, inArray, notInArray } from "drizzle-orm";
 import { z } from "zod";
@@ -15,6 +15,7 @@ import { db } from "@/lib/db";
 import {
   accounts,
   priorities,
+  cardAssignees,
   cardComments,
   cardActivity,
   users,
@@ -24,9 +25,9 @@ import {
 } from "@/lib/db/schema";
 import { API_JSON_READ_TIMEOUT_MS, API_UPLOAD_READ_TIMEOUT_MS, apiError, parseApiId, readApiJson, revalidateApiWrite } from "@/lib/api";
 import { resolveApiBoard, resolveApiCard } from "@/lib/api-access";
-import { canEditBoard, canManageBoard, getBoardMemberUsers, lockLiveBoardWriter } from "@/lib/authz";
+import { canConfigureBoardSettings, canEditBoard, canManageBoard, getBoardMemberUsers, lockLiveBoardWriter } from "@/lib/authz";
 import { boardAllowedAccountIds } from "@/lib/fiscal-years";
-import { verifyStoredApplicationPdf } from "@/lib/application-portal/verify";
+import { expectedApplicationPdfSha256 } from "@/lib/application-portal/verify";
 import { getVisibleFieldKeys } from "@/lib/board-fields";
 import { apiHiddenActivityTypes, visibleActivityDetail, visibleCardNumber } from "@/lib/card-field-projection";
 import { pagination } from "@/lib/api-query";
@@ -83,7 +84,43 @@ export async function boardCatalog(
         "";
     if (!p.success || q.length > 200)
       return apiError(400, "Ungültige Suchparameter.");
-    const all = (await getBoardMemberUsers(r.board))
+    // Vollständiges Mitgliederverzeichnis (inkl. globaler Admins) nur wie im Web mit
+    // aktivem Verwaltungs- oder Schreibrecht auf einem offenen Board und scope=write.
+    // Nur-Lesende, Archiv-Lesende und scope=read-Tokens sehen ausschließlich Personen,
+    // die bereits auf sichtbaren Karten dieses Boards als Ersteller/Zuständige erscheinen.
+    const canListDirectory =
+      r.ctx.scope === "write" &&
+      r.board.closedAt == null &&
+      ((await canConfigureBoardSettings(r.ctx.user, r.board)) ||
+        (await canEditBoard(r.ctx.user, r.board)));
+    let candidateUsers: { id: number; username: string; name: string | null }[];
+    if (canListDirectory) {
+      candidateUsers = await getBoardMemberUsers(r.board);
+    } else {
+      const ids = new Set<number>();
+      if (visible.has("creator")) {
+        const creators = await db
+          .selectDistinct({ id: cards.creatorUserId })
+          .from(cards)
+          .where(trashAnd(activeRows.cards, eq(cards.boardId, r.board.id)));
+        for (const row of creators) if (row.id != null) ids.add(row.id);
+      }
+      if (visible.has("assignee")) {
+        const assigned = await db
+          .selectDistinct({ id: cardAssignees.userId })
+          .from(cardAssignees)
+          .innerJoin(cards, eq(cards.id, cardAssignees.cardId))
+          .where(trashAnd(activeRows.cards, eq(cards.boardId, r.board.id)));
+        for (const row of assigned) ids.add(row.id);
+      }
+      candidateUsers = ids.size
+        ? await db
+            .select({ id: users.id, username: users.username, name: users.name })
+            .from(users)
+            .where(and(inArray(users.id, [...ids]), eq(users.isActive, true), eq(users.isSystem, false)))
+        : [];
+    }
+    const all = candidateUsers
       .filter(
         (u) =>
           !q || `${u.name ?? ""} ${u.username}`.toLocaleLowerCase().includes(q),
@@ -432,32 +469,39 @@ export async function attachmentsApi(
         { status: 503, headers: { "Retry-After": "15" } },
       );
     }
+    // Slot bleibt belegt, bis der Response-Stream endet, abbricht oder geschlossen wird.
+    let handedOff = false;
     try {
       const a = resolved.attachment;
-      let data: Buffer;
-      try {
-        data = await readFile(absPath(a.path));
-      } catch {
-        return apiError(404, "Datei nicht gefunden.");
-      }
       // Antragsportal: gesiegelte Antrags-PDFs und Bescheide wie im Web gegen ihre Prüfsumme prüfen.
-      if (!(await verifyStoredApplicationPdf(a.id, data)))
+      const expectedSha = await expectedApplicationPdfSha256(a.id);
+      if (expectedSha === "invalid") {
         return apiError(409, STORED_FILE_MODIFIED_MESSAGE);
-      // Zero-Copy-View statt zweiter 25-MiB-Kopie im Arbeitsspeicher.
-      const view = new Uint8Array(data.buffer as ArrayBuffer, data.byteOffset, data.byteLength);
-      return new Response(view, {
+      }
+      handedOff = true;
+      const opened = await openVerifiedFileStream(absPath(a.path), {
+        expectedSha256: expectedSha === "none" ? undefined : expectedSha,
+        release,
+        signal: req.signal,
+      });
+      if (!opened.ok) {
+        return opened.reason === "checksum_mismatch"
+          ? apiError(409, STORED_FILE_MODIFIED_MESSAGE)
+          : apiError(404, "Datei nicht gefunden.");
+      }
+      return new Response(opened.stream, {
         headers: {
           // Nur PDF/PNG/JPEG mit eigenem Typ, alles andere als Binärdaten; immer als Download.
           "Content-Type": fileResponseHeaders(a.mime, a.filename)["Content-Type"],
           "Content-Disposition": contentDisposition(a.filename),
-          "Content-Length": String(data.length),
+          "Content-Length": String(opened.size),
           "Cache-Control": "no-store",
           "Referrer-Policy": "no-referrer",
           "X-Content-Type-Options": "nosniff",
         },
       });
     } finally {
-      release();
+      if (!handedOff) release();
     }
   }
   const r = await resolveApiCard(req, id, req.method === "POST");

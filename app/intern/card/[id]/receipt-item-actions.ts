@@ -30,7 +30,7 @@ export async function setReceiptItemsAction(cardId: number, attachmentId: number
       const [fresh] = await tx.select({ id: cards.id, boardId: cards.boardId }).from(cards).where(and(activeRows.cards, eq(cards.id, cardId))).for("update");
       if (!fresh) throw new ReceiptItemError("Karte nicht verfügbar.");
       // Live unter der Kartensperre: Übertrag auf ein anderes Board, entzogene Rechte oder Jahresabschluss.
-      if (!(await lockLiveBoardWriter(tx, user.id, fresh.boardId, board.id))) throw new ReceiptItemError("Kein Schreibzugriff.");
+      if (!(await lockLiveBoardWriter(tx, user.id, fresh.boardId, board.id, user.sessionVersion))) throw new ReceiptItemError("Kein Schreibzugriff.");
       const [file] = await tx.select().from(attachments).where(and(activeRows.attachments, eq(attachments.id, attachmentId), eq(attachments.cardId, cardId), eq(attachments.uploadPurpose, "receipt")));
       if (!file) throw new ReceiptItemError("Quittung nicht gefunden.");
       const chosen = await replaceReceiptItemsTx(tx, cardId, attachmentId, itemIds, false);

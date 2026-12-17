@@ -879,7 +879,7 @@ Der Token gilt nur im Rahmen der Rechte seines Nutzers. Die Anmeldung an dieser 
       BudgetPositionWrite: {
         type: "object", additionalProperties: false,
         required: ["id", "budgetTitle", "description", "accountId"],
-        description: "Stable, unique UUID per row; array order determines stored order. Omitted amounts remain unchanged (new rows: null; initial first row: previous card value). Hidden amounts must remain unchanged. Each amount and its total are limited to 2,000,000,000 cents.",
+        description: "Stable, unique UUID per row; array order determines stored order. Omitted amounts remain unchanged (new rows: null; initial first row: previous card value). Hidden amount fields MUST be omitted from the payload (sending any hidden amount key returns 400). Each amount and its total are limited to 2,000,000,000 cents.",
         properties: {
           id: { type: "string", format: "uuid" },
           budgetTitle: { type: ["string", "null"], maxLength: 60 },

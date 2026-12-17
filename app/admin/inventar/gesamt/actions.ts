@@ -5,6 +5,8 @@
 
 import { revalidatePath } from "next/cache";
 import { requireAdmin } from "@/lib/auth";
+import { isLiveAdmin } from "@/lib/authz";
+import { db } from "@/lib/db";
 import {
   setOverviewMinPrice,
 } from "@/lib/inventory-overview";
@@ -19,9 +21,14 @@ function parseEuroToCents(raw: FormDataEntryValue | null): number {
 export async function setOverviewMinPriceAction(
   formData: FormData,
 ): Promise<void> {
-  await requireAdmin();
-  await setOverviewMinPrice(parseEuroToCents(formData.get("minPrice")));
-  revalidatePath("/admin/inventar/gesamt");
+  const user = await requireAdmin();
+  const cents = parseEuroToCents(formData.get("minPrice"));
+  const saved = await db.transaction(async (tx) => {
+    if (!(await isLiveAdmin(tx, user.id, user.sessionVersion))) return false;
+    await setOverviewMinPrice(cents, tx);
+    return true;
+  });
+  if (saved) revalidatePath("/admin/inventar/gesamt");
 }
 
 export async function toggleBoardOverviewAction(formData:FormData){

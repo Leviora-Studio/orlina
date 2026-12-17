@@ -64,7 +64,7 @@ export async function requireMeeting(user: User, id: number, mode: "read" | "wri
 export async function lockAreaSettings(tx: Parameters<Parameters<typeof db.transaction>[0]>[0], user: User, areaId: number) {
   const [area] = await tx.select().from(meetingAreas).where(and(activeRows.meetingAreas, eq(meetingAreas.id, areaId))).for("update");
   const [actor] = await tx.select().from(users).where(eq(users.id, user.id)).for("share");
-  if (!area || !actor?.isActive || actor.isSystem || !await canConfigureAreaSettings(actor, area, tx)) throw new MeetingError("Kein Zugriff auf die Bereichseinstellungen.");
+  if (!area || !actor?.isActive || actor.isSystem || actor.sessionVersion !== user.sessionVersion || !await canConfigureAreaSettings(actor, area, tx)) throw new MeetingError("Kein Zugriff auf die Bereichseinstellungen.");
   return area;
 }
 export async function accessibleAreas(user: User) {

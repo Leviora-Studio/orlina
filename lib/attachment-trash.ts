@@ -12,6 +12,7 @@ import { getVisibleFieldKeys } from "@/lib/board-fields";
 import { isCardAttachmentVisible, isUserManagedAttachment } from "@/lib/card-attachment-visibility";
 import { requireMutableCard } from "@/lib/card-freeze";
 import { absPath } from "@/lib/attachments";
+import { isDbId } from "@/lib/db-id";
 import { TrashError } from "@/lib/trash-error";
 import { BOARD_TRASH_ENTRY_MISSING, trashEntryBoardId } from "@/lib/card-trash";
 import { cardFileFields, knownFileSha, logFileEvent, prehashStoredFiles, runAuditQuery, userActor, type FileActor, type FileAuditExecutor, type FileHashes } from "@/lib/file-audit";
@@ -65,10 +66,10 @@ export async function stageAttachmentTrash(tx: Tx, cardId: number, attachmentId:
 export async function authorizeAttachmentTrash(client: PoolClient, user: User, rawContext: unknown, boardId?: number) {
   const context = attachmentTrashContext(rawContext);
   if (boardId !== undefined && boardId !== context.boardId) throw new TrashError(BOARD_TRASH_ENTRY_MISSING);
-  const person = (await client.query("select role,is_active from users where id=$1 for share", [user.id])).rows[0];
+  const person = (await client.query("select role,is_active,is_system,session_version from users where id=$1 for share", [user.id])).rows[0];
   const live = { ...user, role: person?.role, isActive: person?.is_active } as User;
   const locked = (await client.query<{ id: number; inventory_board_id: number | null; closed_at: Date | null }>("select id,inventory_board_id,closed_at from boards where id=$1 and deleted_at is null for share", [context.boardId])).rows[0];
-  if (!locked || !person?.is_active) throw new TrashError("Kein Schreibzugriff auf dieses Board.");
+  if (!locked || !person?.is_active || person.is_system || person.session_version !== user.sessionVersion) throw new TrashError("Kein Schreibzugriff auf dieses Board.");
   if (locked.inventory_board_id != null) throw new TrashError("Leihvorgang-Dateien bitte über das Inventar verwalten.");
   if (locked.closed_at != null) throw new TrashError("Gesperrte oder archivierte Inhalte eines Haushaltsjahres können nicht geändert werden.");
   const txDb = drizzle(client, { schema });
@@ -108,7 +109,7 @@ export async function boardAttachmentTrash(user: User, boardId: number) {
 
 export async function restoreBoardAttachment(user: User, boardId: number, id: number, confirmation: unknown) {
   if (typeof confirmation !== "string" || confirmation.trim() !== "WIEDERHERSTELLEN") throw new TrashError("Bitte WIEDERHERSTELLEN genau so eingeben.");
-  if (!Number.isSafeInteger(boardId) || boardId < 1 || !Number.isSafeInteger(id) || id < 1) throw new TrashError("Ungültiger Datei-Eintrag.");
+  if (!isDbId(boardId) || !isDbId(id)) throw new TrashError("Ungültiger Datei-Eintrag.");
   // Verify storage outside the transaction; all state/permissions are rechecked
   // under the entry lock, so a concurrent purge cannot create a dangling file.
   // Reihenfolge: eigenes Board, dann Zugehörigkeit des Eintrags (einheitliche Meldung für

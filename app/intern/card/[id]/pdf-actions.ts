@@ -51,11 +51,11 @@ type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
  * (auch Deaktivierung/Herabstufung) oder ein Dateifeld ausgeblendet worden sein. Eine
  * Quittungskopie dürfte der Datenbank-Trigger sonst noch an eine gesperrte Karte hängen.
  */
-async function lockPdfSource(tx: Tx, userId: number, boardId: number, cardId: number, att: typeof attachments.$inferSelect, mode: SavePdfInput["mode"]) {
+async function lockPdfSource(tx: Tx, userId: number, boardId: number, cardId: number, att: typeof attachments.$inferSelect, mode: SavePdfInput["mode"], sessionVersion?: number) {
   const [lockedCard] = await tx.select({ boardId: cards.boardId, lockedAt: cards.lockedAt }).from(cards)
     .where(trashAnd(activeRows.cards, eq(cards.id, cardId))).for("update");
   if (!lockedCard) throw new PdfSaveRejected(PDF_CHANGED);
-  if (!(await lockLiveBoardWriter(tx, userId, lockedCard.boardId, boardId))) throw new PdfSaveRejected("Kein Schreibzugriff mehr auf diese Karte. Bitte neu laden.");
+  if (!(await lockLiveBoardWriter(tx, userId, lockedCard.boardId, boardId, sessionVersion))) throw new PdfSaveRejected("Kein Schreibzugriff mehr auf diese Karte. Bitte neu laden.");
   if (lockedCard.lockedAt) throw new PdfSaveRejected("Diese Karte ist dauerhaft gesperrt.");
   const [current] = await tx.select().from(attachments)
     .where(trashAnd(activeRows.attachments, and(eq(attachments.id, att.id), eq(attachments.cardId, cardId)))).for("update");
@@ -166,7 +166,7 @@ export async function savePdfEditsAction(
     const beforeSha = await prehashStoredFile("attachments", att.id, oldPath);
     try {
       await db.transaction(async (tx) => {
-        const current = await lockPdfSource(tx, user.id, board.id, card.id, att, "replace");
+        const current = await lockPdfSource(tx, user.id, board.id, card.id, att, "replace", user.sessionVersion);
         if (current.path !== oldPath) throw new PdfSaveRejected(PDF_CHANGED);
         await tx
           .update(attachments)
@@ -210,7 +210,7 @@ export async function savePdfEditsAction(
   let attachmentId: number;
   try {
     attachmentId = await db.transaction(async (tx) => {
-      const current = await lockPdfSource(tx, user.id, board.id, card.id, att, "new");
+      const current = await lockPdfSource(tx, user.id, board.id, card.id, att, "new", user.sessionVersion);
       if (current.path !== att.path) throw new PdfSaveRejected(PDF_CHANGED);
       const [inserted] = await tx
         .insert(attachments)

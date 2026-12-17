@@ -7,6 +7,7 @@ import { canAccessBoard } from "@/lib/authz";
 import { getVisibleFieldKeys } from "@/lib/board-fields";
 import { activeRows } from "@/lib/trash-visibility";
 import { accessibleMeetings, canManageMeeting, meetingAccessLevel, requireMeeting } from "./access";
+import { validFinanceMotion } from "./finance-motion";
 import { touchMeeting } from "./service";
 import { berlinInputDate } from "./validation";
 import { scheduleFinancialCard, finishFinancialMove, type FinancialMove } from "./finance-status";
@@ -33,13 +34,17 @@ export async function linkCardMeeting(user:User,cardId:number,meetingId:number|n
   let move:FinancialMove|undefined;
   await db.transaction(async tx=>{
     const ids=[...new Set([oldMeetingId,target?.id].filter((id):id is number=>id!=null))].sort((a,b)=>a-b);
-    const affected=ids.length?await tx.select().from(meetings).where(sql`${meetings.id} in (${sql.join(ids.map(id=>sql`${id}`),sql`,`)})`):[];
+    const affected=ids.length?await tx.select({id:meetings.id,areaId:meetings.areaId}).from(meetings).where(sql`${meetings.id} in (${sql.join(ids.map(id=>sql`${id}`),sql`,`)})`):[];
     for(const areaId of [...new Set(affected.map(m=>m.areaId))].sort((a,b)=>a-b))await tx.select().from(meetingAreas).where(eq(meetingAreas.id,areaId)).for("share");
-    for(const id of ids)await tx.select().from(meetings).where(eq(meetings.id,id)).for("update");
+    const lockedMeetings=new Map<number,typeof meetings.$inferSelect>();
+    for(const id of ids){const [row]=await tx.select().from(meetings).where(eq(meetings.id,id)).for("update");if(row)lockedMeetings.set(id,row);}
     const [actor]=await tx.select().from(users).where(eq(users.id,user.id)).for("share");
     const [liveBoard]=await tx.select().from(boards).where(and(activeRows.boards,eq(boards.id,source.board.id))).for("share");
-    if(!actor?.isActive||actor.isSystem||!liveBoard||!liveBoard.isApplicationBoard||liveBoard.inventoryBoardId!=null||!await canAccessBoard(actor,liveBoard,"write",tx))throw new Error("Kein Schreibzugriff.");
-    if(!(await getVisibleFieldKeys(liveBoard.id,tx)).has("meeting"))throw new Error("Kein Schreibzugriff auf das Sitzungsfeld.");
+    if(!actor?.isActive||actor.isSystem||actor.sessionVersion!==user.sessionVersion||!liveBoard||!liveBoard.isApplicationBoard||liveBoard.inventoryBoardId!=null||!await canAccessBoard(actor,liveBoard,"write",tx))throw new Error("Kein Schreibzugriff.");
+    const liveVisible=await getVisibleFieldKeys(liveBoard.id,tx);
+    if(!liveVisible.has("meeting"))throw new Error("Kein Schreibzugriff auf das Sitzungsfeld.");
+    const liveMotionVisible=new Set(liveVisible);
+    liveMotionVisible.add("planned_budget");
     const [card]=await tx.select().from(cards).where(and(activeRows.cards,eq(cards.id,cardId))).for("update");
     if(!card||card.boardId!==liveBoard.id)throw new Error("Antrag nicht mehr verfügbar.");
     const [current]=await tx.select().from(cardMeetingLinks).where(eq(cardMeetingLinks.cardId,cardId)).for("update");
@@ -65,7 +70,12 @@ export async function linkCardMeeting(user:User,cardId:number,meetingId:number|n
         const [max]=await tx.select({n:sql<number>`coalesce(max(${meetingTopics.position}),-1)+1`}).from(meetingTopics).where(and(activeRows.meetingTopics,eq(meetingTopics.meetingId,live.id)));
         if(!root)[root]=await tx.insert(meetingTopics).values({meetingId:live.id,title:"Finanzanträge",isFinanceTopic:true,kind:"decision",state:"scheduled",createdBy:actor.id,position:max.n}).returning();
         if(!["scheduled","treated"].includes(root.state))throw new Error("Der Finanzanträge-Haupt-TOP muss zunächst wieder eingeplant werden.");
-        if(!existing){const [topic]=await tx.insert(meetingTopics).values({meetingId:live.id,parentId:root.id,section:root.section,confidential:root.confidential,title:"Finanzantrag",isFinanceItem:true,financeCardId:cardId,motion:area.financeMotionTemplate,kind:"decision",state:"scheduled",createdBy:actor.id,position:max.n+1}).returning();await tx.insert(meetingTopicCards).values({topicId:topic.id,cardId});}
+        // Vorlage des Bereichs nur übernehmen, wenn der Bereich explizit an dieses Antragsboard gebunden
+        // ist und alle enthaltenen Platzhalter auf dem Board aktuell sichtbar sind (kein Platzhalter-Bypass).
+        const safeMotion = area.financeBoardId === liveBoard.id && validFinanceMotion(area.financeMotionTemplate, liveMotionVisible)
+          ? area.financeMotionTemplate
+          : "";
+        if(!existing){const [topic]=await tx.insert(meetingTopics).values({meetingId:live.id,parentId:root.id,section:root.section,confidential:root.confidential,title:"Finanzantrag",isFinanceItem:true,financeCardId:cardId,motion:safeMotion,kind:"decision",state:"scheduled",createdBy:actor.id,position:max.n+1}).returning();await tx.insert(meetingTopicCards).values({topicId:topic.id,cardId});}
         else if(existing.state==="withdrawn")await tx.update(meetingTopics).set({state:"scheduled",parentId:root.id}).where(eq(meetingTopics.id,existing.id));
         // Configured status transitions retain the normal source restrictions and card lock rules.
         if(!card.lockedAt&&area.financeBoardId===liveBoard.id&&area.financeTargetStatusId&&(!area.financeSourceStatusIds.length||area.financeSourceStatusIds.includes(card.statusId)))move=await scheduleFinancialCard(tx,actor,cardId,live,root.id);
@@ -73,23 +83,27 @@ export async function linkCardMeeting(user:User,cardId:number,meetingId:number|n
       if(!card.lockedAt)await tx.update(cards).set({meeting:live.startsAt?berlinInputDate(live.startsAt).slice(0,10):null,updatedAt:new Date()}).where(eq(cards.id,cardId));
     }else if(!card.lockedAt)await tx.update(cards).set({meeting:null,updatedAt:new Date()}).where(eq(cards.id,cardId));
     if(oldMeetingId&&oldMeetingId!==target?.id){
-      const old=affected.find(m=>m.id===oldMeetingId);
-      const open=and(activeRows.meetingTopics,eq(meetingTopics.meetingId,oldMeetingId),eq(meetingTopics.financeCardId,cardId),eq(meetingTopics.transferred,false),notInArray(meetingTopics.state,["treated","withdrawn"]));
-      const pending=old&&old.state!=="closed"?await tx.select().from(meetingTopics).where(open):[];
-      if(pending.length){
-        // Withdrawing changes another meeting's agenda: it needs current access to that meeting.
+      // Aus der gesperrten Zeile (FOR UPDATE) lesen, nicht aus dem Vorab-Snapshot.
+      const old=lockedMeetings.get(oldMeetingId);
+      if(old&&!old.deletedAt){
+        // Zugriff vor jeder Prüfung von Status oder offenen/vertraulichen TOPs verlangen, damit
+        // fehlender Zugriff weder Sitzungszustand noch Existenz vertraulicher TOPs verrät.
         const oldLive=await requireMeeting(actor,oldMeetingId,"read",tx).catch(()=>null);
         if(!oldLive)throw new Error("Die bisher verknüpfte Sitzung ist für dich nicht zugänglich. Bitte deren Verwaltung, den Antrag dort zu entfernen.");
-        // Confidential TOPs (own or inherited) stay untouched and unrevealed for non-managers; their managers handle them.
-        const parentIds=[...new Set(pending.flatMap(t=>t.parentId==null?[]:[t.parentId]))];
-        const parents=parentIds.length?await tx.select().from(meetingTopics).where(inArray(meetingTopics.id,parentIds)):[];
-        const manageOld=canManageMeeting(actor,oldLive);
-        const visible=manageOld?pending:pending.filter(t=>!t.confidential&&!parents.some(p=>p.id===t.parentId&&p.confidential));
-        if(visible.length){
-          // Like scheduling: another board's committee agenda only changes with write access to that meeting.
-          const [oldArea]=await tx.select().from(meetingAreas).where(eq(meetingAreas.id,oldLive.areaId));
-          if(oldArea?.financeBoardId!=null&&oldArea.financeBoardId!==liveBoard.id&&await meetingAccessLevel(actor,oldLive,tx)!=="write")throw new Error("Die bisher verknüpfte Sitzung gehört zu einem Sitzungsbereich eines anderen Antragsboards. Das Entfernen erfordert Schreibzugriff auf die Sitzung.");
-          await tx.update(meetingTopics).set({state:"withdrawn"}).where(and(open,inArray(meetingTopics.id,visible.map(t=>t.id))));await touchMeeting(tx,oldMeetingId);
+        const open=and(activeRows.meetingTopics,eq(meetingTopics.meetingId,oldMeetingId),eq(meetingTopics.financeCardId,cardId),eq(meetingTopics.transferred,false),notInArray(meetingTopics.state,["treated","withdrawn"]));
+        const pending=old.state!=="closed"?await tx.select().from(meetingTopics).where(open):[];
+        if(pending.length){
+          // Confidential TOPs (own or inherited) stay untouched and unrevealed for non-managers; their managers handle them.
+          const parentIds=[...new Set(pending.flatMap(t=>t.parentId==null?[]:[t.parentId]))];
+          const parents=parentIds.length?await tx.select().from(meetingTopics).where(inArray(meetingTopics.id,parentIds)):[];
+          const manageOld=canManageMeeting(actor,oldLive);
+          const visible=manageOld?pending:pending.filter(t=>!t.confidential&&!parents.some(p=>p.id===t.parentId&&p.confidential));
+          if(visible.length){
+            // Like scheduling: another board's committee agenda only changes with write access to that meeting.
+            const [oldArea]=await tx.select().from(meetingAreas).where(eq(meetingAreas.id,oldLive.areaId));
+            if(oldArea?.financeBoardId!=null&&oldArea.financeBoardId!==liveBoard.id&&await meetingAccessLevel(actor,oldLive,tx)!=="write")throw new Error("Die bisher verknüpfte Sitzung gehört zu einem Sitzungsbereich eines anderen Antragsboards. Das Entfernen erfordert Schreibzugriff auf die Sitzung.");
+            await tx.update(meetingTopics).set({state:"withdrawn"}).where(and(open,inArray(meetingTopics.id,visible.map(t=>t.id))));await touchMeeting(tx,oldMeetingId);
+          }
         }
       }
     }

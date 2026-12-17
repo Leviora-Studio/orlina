@@ -53,6 +53,53 @@ export class PdfRenderTimeout extends Error {
   }
 }
 
+/** Rendervorgang wurde abgebrochen (z. B. Verbindung vom Client getrennt). */
+export class PdfRenderAborted extends Error {
+  constructor() {
+    super("Die PDF-Erzeugung wurde abgebrochen.");
+    this.name = "PdfRenderAborted";
+  }
+}
+
+type RenderContextState = {
+  signal?: AbortSignal;
+  deadlineAt?: number;
+  context?: BrowserContext;
+};
+
+const renderContextStore = new AsyncLocalStorage<RenderContextState>();
+
+function combineSignals(a?: AbortSignal, b?: AbortSignal): AbortSignal | undefined {
+  if (!a) return b;
+  if (!b) return a;
+  return AbortSignal.any([a, b]);
+}
+
+/** Propagiert ein AbortSignal und/oder eine Gesamtlaufzeitgrenze durch verschachtelte PDF-Renderaufrufe. */
+export function withPdfRenderContext<T>(
+  options: { signal?: AbortSignal; timeoutMs?: number },
+  work: () => Promise<T>,
+): Promise<T> {
+  const prev = renderContextStore.getStore();
+  const signal = combineSignals(prev?.signal, options.signal);
+  const nextDeadline =
+    options.timeoutMs != null ? Date.now() + options.timeoutMs : undefined;
+  const deadlineAt =
+    prev?.deadlineAt != null && nextDeadline != null
+      ? Math.min(prev.deadlineAt, nextDeadline)
+      : nextDeadline ?? prev?.deadlineAt;
+  return renderContextStore.run({ ...prev, signal, deadlineAt }, work);
+}
+
+/** Bricht sofort ab, falls der Aufrufer die Verbindung getrennt hat oder das Zeitbudget abgelaufen ist. */
+export function throwIfPdfAborted(): void {
+  const store = renderContextStore.getStore();
+  if (store?.signal?.aborted) throw new PdfRenderAborted();
+  if (store?.deadlineAt != null && store.deadlineAt <= Date.now()) {
+    throw new PdfRenderTimeout();
+  }
+}
+
 export type PdfFormat = "A4" | "A3";
 
 export type RenderOptions = {
@@ -164,18 +211,42 @@ export function chromiumEnv(source: NodeJS.ProcessEnv = process.env): Record<str
  * Bei Ablauf wird `onTimeout` aufgerufen (verwirft Kontext/Browser) und der Aufruf
  * mit `PdfRenderTimeout` abgewiesen, damit der Aufrufer seinen Platz freigibt.
  */
-export async function withRenderDeadline<T>(work: Promise<T>, ms: number, onTimeout: () => void): Promise<T> {
+export async function withRenderDeadline<T>(
+  work: Promise<T>,
+  ms: number,
+  onTimeout: () => void,
+  signal?: AbortSignal,
+): Promise<T> {
+  if (signal?.aborted) {
+    try { onTimeout(); } catch { /* Aufräumen darf den Abbruch nicht verhindern. */ }
+    void work.catch(() => undefined);
+    throw new PdfRenderAborted();
+  }
+  if (ms <= 0) {
+    try { onTimeout(); } catch { /* Aufräumen darf den Abbruch nicht verhindern. */ }
+    void work.catch(() => undefined);
+    throw new PdfRenderTimeout();
+  }
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let onAbort: (() => void) | undefined;
   const deadline = new Promise<never>((_, reject) => {
     timer = setTimeout(() => {
       try { onTimeout(); } catch { /* Aufräumen darf den Abbruch nicht verhindern. */ }
       reject(new PdfRenderTimeout());
     }, ms);
+    if (signal) {
+      onAbort = () => {
+        try { onTimeout(); } catch { /* Aufräumen darf den Abbruch nicht verhindern. */ }
+        reject(new PdfRenderAborted());
+      };
+      signal.addEventListener("abort", onAbort, { once: true });
+    }
   });
   try {
     return await Promise.race([work, deadline]);
   } finally {
     clearTimeout(timer);
+    if (signal && onAbort) signal.removeEventListener("abort", onAbort);
   }
 }
 
@@ -209,7 +280,9 @@ function start(priority: PdfPriority) {
   if (priority === "public") activePublic++;
 }
 
-async function acquire(): Promise<PdfPriority> {
+async function acquire(signal?: AbortSignal, maxWaitMs?: number): Promise<PdfPriority> {
+  if (signal?.aborted) throw new PdfRenderAborted();
+  if (maxWaitMs != null && maxWaitMs <= 0) throw new PdfRenderTimeout();
   const priority = priorityStore.getStore() ?? "internal";
   if (idleTimer) {
     clearTimeout(idleTimer);
@@ -221,14 +294,29 @@ async function acquire(): Promise<PdfPriority> {
   }
   const queued = priority === "public" ? waiting.filter((w) => w.priority === "public").length : waiting.length;
   if (queued >= (priority === "public" ? MAX_PUBLIC_WAITING : MAX_WAITING)) throw new PdfRendererBusy();
+  const waitMs = maxWaitMs != null ? Math.min(QUEUE_TIMEOUT_MS, maxWaitMs) : QUEUE_TIMEOUT_MS;
   await new Promise<void>((resolve, reject) => {
-    const waiter: Waiter = { priority, resolve: () => { clearTimeout(timer); resolve(); } };
+    const cleanup = () => {
+      clearTimeout(timer);
+      if (signal && onAbort) signal.removeEventListener("abort", onAbort);
+    };
+    const waiter: Waiter = { priority, resolve: () => { cleanup(); resolve(); } };
     const timer = setTimeout(() => {
       const index = waiting.indexOf(waiter);
       if (index >= 0) waiting.splice(index, 1);
-      reject(new PdfRendererBusy());
-    }, QUEUE_TIMEOUT_MS);
+      cleanup();
+      reject(maxWaitMs != null && maxWaitMs < QUEUE_TIMEOUT_MS ? new PdfRenderTimeout() : new PdfRendererBusy());
+    }, waitMs);
     timer.unref?.();
+    const onAbort = signal
+      ? () => {
+          const index = waiting.indexOf(waiter);
+          if (index >= 0) waiting.splice(index, 1);
+          cleanup();
+          reject(new PdfRenderAborted());
+        }
+      : undefined;
+    if (signal && onAbort) signal.addEventListener("abort", onAbort, { once: true });
     waiting.push(waiter);
   });
   return priority;
@@ -264,14 +352,102 @@ function release(priority: PdfPriority) {
 const ALLOWED_DATA_URL = /^data:(?:image\/(?:png|jpeg|gif|webp|svg\+xml)|font\/[a-z0-9.+-]+)[;,]/i;
 
 /**
+ * Führt einen mehrteiligen Report-Render in einem gemeinsamen, offline-/skriptfreien
+ * BrowserContext unter einer einzigen Gesamtlaufzeitgrenze und mit AbortSignal-Abbruch aus.
+ * Jeder darin liegende `renderPdf`-Aufruf nutzt diesen Kontext ohne neue Kontext-Starts.
+ */
+export async function withSharedPdfContext<T>(
+  work: () => Promise<T>,
+  options: { timeoutMs?: number; signal?: AbortSignal } = {},
+): Promise<T> {
+  const prev = renderContextStore.getStore();
+  const signal = combineSignals(prev?.signal, options.signal);
+  const requestedDeadline =
+    options.timeoutMs != null ? Date.now() + options.timeoutMs : undefined;
+  const deadlineAt =
+    prev?.deadlineAt != null && requestedDeadline != null
+      ? Math.min(prev.deadlineAt, requestedDeadline)
+      : requestedDeadline ?? prev?.deadlineAt ?? Date.now() + RENDER_TIMEOUT_MS;
+  const remaining = () => deadlineAt - Date.now();
+  const priority = await acquire(signal, remaining());
+  const state: { browser?: Browser; context?: BrowserContext } = {};
+  try {
+    return await withRenderDeadline(
+      (async () => {
+        const browser = await getBrowser();
+        state.browser = browser;
+        const context = await browser.newContext({
+          offline: true,
+          javaScriptEnabled: false,
+          locale: "de-DE",
+          timezoneId: "Europe/Berlin",
+        });
+        state.context = context;
+        try {
+          return await renderContextStore.run({ signal, deadlineAt, context }, work);
+        } finally {
+          await context.close().catch(() => undefined);
+        }
+      })(),
+      remaining(),
+      () => abandonRender(state.browser, state.context),
+      signal,
+    );
+  } catch (error) {
+    if (error instanceof PdfRendererUnavailable) throw error;
+    if (error instanceof Error && /Target (page, context or browser )?closed|Browser has been closed|has been disconnected/i.test(error.message)) {
+      if (!state.browser || currentBrowser === state.browser) {
+        browserPromise = null;
+        currentBrowser = null;
+      }
+    }
+    throw error;
+  } finally {
+    release(priority);
+  }
+}
+
+/**
  * Gemeinsamer Ablauf je Dokument: Platz belegen, offline ohne Seiten-JavaScript rendern
  * (Kopf-/Fußzeilen erben die Dokument-CSP nicht) und alles unter einer harten Zeitgrenze.
  * Der Platz wird in jedem Fall freigegeben, auch wenn Chromium hängt.
  */
 async function runRender<T>(render: (page: Page) => Promise<T>): Promise<T> {
-  const priority = await acquire();
+  const store = renderContextStore.getStore();
+  const signal = store?.signal;
+  if (signal?.aborted) throw new PdfRenderAborted();
+  const remainingMs =
+    store?.deadlineAt != null
+      ? Math.min(RENDER_TIMEOUT_MS, store.deadlineAt - Date.now())
+      : RENDER_TIMEOUT_MS;
+  if (remainingMs <= 0) throw new PdfRenderTimeout();
+
+  if (store?.context) {
+    let page: Page | undefined;
+    return await withRenderDeadline(
+      (async () => {
+        page = await store.context!.newPage();
+        page.setDefaultTimeout(remainingMs);
+        await page.route("**/*", (route) => (ALLOWED_DATA_URL.test(route.request().url()) ? route.continue() : route.abort()));
+        try {
+          return await render(page);
+        } finally {
+          await page.close().catch(() => undefined);
+        }
+      })(),
+      remainingMs,
+      () => { void page?.close().catch(() => undefined); },
+      signal,
+    );
+  }
+
+  const priority = await acquire(signal, remainingMs);
   const state: { browser?: Browser; context?: BrowserContext } = {};
   try {
+    const budget =
+      store?.deadlineAt != null
+        ? Math.min(RENDER_TIMEOUT_MS, store.deadlineAt - Date.now())
+        : RENDER_TIMEOUT_MS;
     return await withRenderDeadline((async () => {
       const browser = await getBrowser();
       state.browser = browser;
@@ -279,13 +455,13 @@ async function runRender<T>(render: (page: Page) => Promise<T>): Promise<T> {
       state.context = context;
       try {
         const page = await context.newPage();
-        page.setDefaultTimeout(RENDER_TIMEOUT_MS);
+        page.setDefaultTimeout(budget);
         await page.route("**/*", (route) => (ALLOWED_DATA_URL.test(route.request().url()) ? route.continue() : route.abort()));
         return await render(page);
       } finally {
         await context.close().catch(() => undefined);
       }
-    })(), RENDER_TIMEOUT_MS, () => abandonRender(state.browser, state.context));
+    })(), budget, () => abandonRender(state.browser, state.context), signal);
   } catch (error) {
     if (error instanceof PdfRendererUnavailable) throw error;
     // Abgestürzter Browser: beim nächsten Aufruf neu starten.

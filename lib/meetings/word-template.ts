@@ -116,6 +116,8 @@ const FIELD_MARKUP=new Set(["fldChar","fldSimple","instrText","delInstrText"]);
 const STORY_ROOTS=new Set(["body","hdr","ftr","footnote","endnote","comment","docPartBody"]);
 /** Transparent WordprocessingML flow containers permitted as ancestors of field markup. */
 const FLOW_CONTAINERS=new Set(["p","r","hyperlink","smartTag","sdt","sdtContent","tbl","tr","tc","fldSimple","customXml","ins","del","moveFrom","moveTo"]);
+/** WordprocessingML break and block-boundary elements that separate field instruction tokens in Word. */
+const FIELD_BREAK_ELEMENTS=new Set(["tab","br","cr","ptab","noBreakHyphen","softHyphen","sym","p","tc","tr","tbl"]);
 /** Containers that open a nested story or non-linear rendering scope and must never appear inside an open complex field. */
 const NESTED_STORY_CONTAINERS=new Set(["txbxContent","pict","drawing","ruby"]);
 /** Any complex/simple field marker or instruction at or below this element. */
@@ -138,9 +140,11 @@ const TEXTBOX_ANCESTOR_NS=new Set([...WORD_MAIN_NS,...VML_NS,...WPS_NS,...DRAWIN
 const HYPERLINK_ELEMENTS=new Set(["hyperlink","hlinkClick","hlinkHover"]);
 const webLink=(target:string)=>{try{const url=new URL(target);return ["http:","https:"].includes(url.protocol)&&!url.username&&!url.password;}catch{return false;}};
 const safeLinkTarget=(target:string)=>{try{const url=new URL(target);return ["http:","https:","mailto:","tel:"].includes(url.protocol)&&!url.username&&!url.password;}catch{return false;}};
-/** Split a field instruction into Word tokens: quoted arguments keep their content, backslash pairs are unescaped. */
+/** Split a field instruction into Word tokens: quoted arguments keep their content, backslash pairs are unescaped. Returns null on unbalanced quotes. */
 function fieldTokens(instruction:string){
   const tokens:{value:string;quoted:boolean}[]=[];
+  const remainder=instruction.replace(/"((?:[^"\\]|\\.)*)"/g,"");
+  if(remainder.includes('"'))return null;
   for(const match of instruction.matchAll(/"((?:[^"\\]|\\.)*)"|([^\s"]+)/g))tokens.push(match[1]!==undefined?{value:match[1].replace(/\\(.)/g,"$1"),quoted:true}:{value:match[2],quoted:false});
   return tokens;
 }
@@ -148,12 +152,15 @@ function fieldTokens(instruction:string){
 function safeHyperlinkField(instruction:string){
   if(!/^HYPERLINK(?:\s|(?="))/i.test(instruction))return false;
   const tokens=fieldTokens(instruction.slice("HYPERLINK".length));
+  if(!tokens)return false;
   let hasTarget=false,hasBookmark=false;
   for(let i=0;i<tokens.length;i++){
     const token=tokens[i];
     if(!token.quoted&&token.value.startsWith("\\")){
       if(/^\\[lot]$/i.test(token.value)){
         if(i+1>=tokens.length)return false;
+        const arg=tokens[i+1];
+        if(!arg.quoted&&arg.value.startsWith("\\"))return false;
         if(/^\\l$/i.test(token.value))hasBookmark=true;
         i++;
       }else if(!/^\\[mn]$/i.test(token.value))return false;
@@ -175,17 +182,32 @@ function validatePassivePart(part:Part,key:string,externalIds:ReadonlySet<string
   // insertions and deletions (markup view). Every variant must be a passive field.
   // leadingNested: a nested field appeared before the keyword was complete, so Word would build the
   // keyword (or its first characters) from a field result the literal text check never sees.
-  type Field={text:string;base:string;all:string;nested:boolean;separated:boolean;leadingNested:boolean};
-  const check=(raw:string,nested:boolean)=>{
+  type Field={text:string;base:string;all:string;sepText:string;sepBase:string;sepAll:string;nested:boolean;separated:boolean;leadingNested:boolean;hasBreak:boolean};
+  const check=(raw:string,nested:boolean,hasBreak:boolean)=>{
     const instruction=raw.trim();
     if(!instruction){if(nested)unsafe();return;}
     const keyword=instruction.startsWith("=")?"=":instruction.match(/^[^\s\\"]+/)?.[0].toUpperCase();
     // Fail closed: no recognizable keyword (quoted/escaped start) or a keyword outside the passive allowlist.
     if(!keyword||!PASSIVE_FIELDS.has(keyword))unsafe();
-    // A link target built from nested field results cannot be checked.
-    if(keyword==="HYPERLINK"&&(nested||!safeHyperlinkField(instruction)))unsafe();
+    // A link target built from nested field results or split across break/layout elements cannot be trusted.
+    if(keyword==="HYPERLINK"&&(nested||hasBreak||!safeHyperlinkField(instruction)))unsafe();
   };
-  const field=(entry:Field)=>{if(entry.leadingNested)unsafe();check(entry.text,entry.nested);check(entry.base,entry.nested);check(entry.all,entry.nested);};
+  const field=(entry:Field)=>{
+    if(entry.leadingNested)unsafe();
+    check(entry.text,entry.nested,entry.hasBreak);
+    check(entry.base,entry.nested,entry.hasBreak);
+    check(entry.all,entry.nested,entry.hasBreak);
+    check(entry.sepText,entry.nested,entry.hasBreak);
+    check(entry.sepBase,entry.nested,entry.hasBreak);
+    check(entry.sepAll,entry.nested,entry.hasBreak);
+  };
+  const markBreak=(entry:Field|undefined,inserted:boolean,deleted:boolean)=>{
+    if(!entry||entry.separated)return;
+    entry.hasBreak=true;
+    if(!deleted)entry.sepText+=" ";
+    if(!inserted)entry.sepBase+=" ";
+    entry.sepAll+=" ";
+  };
   // The literal keyword is complete only once whitespace follows it (or for a "=" formula).
   const keywordComplete=(literal:string)=>/^\s*(?:=|[^\s\\"]+\s)/.test(literal);
   // A field inside the instruction of an unseparated complex field builds part of that instruction.
@@ -193,7 +215,7 @@ function validatePassivePart(part:Part,key:string,externalIds:ReadonlySet<string
     const parent=fields.at(-1);
     if(!parent||parent.separated)return;
     parent.nested=true;
-    if(![parent.text,parent.base,parent.all].every(keywordComplete))parent.leadingNested=true;
+    if(![parent.text,parent.base,parent.all,parent.sepText,parent.sepBase,parent.sepAll].every(keywordComplete))parent.leadingNested=true;
   };
   // mc:Ignorable namespaces: Word skips such elements (with their content) unless it understands them.
   const ignorable=new Set<string>();
@@ -228,6 +250,9 @@ function validatePassivePart(part:Part,key:string,externalIds:ReadonlySet<string
       // External (hyperlink) relationships may only be referenced by click-only hyperlink elements, never by
       // images/objects — also not through VML/Office attributes such as o:relid on v:imagedata.
       if((relationship||VML_NS.has(attributeNs)||VML_NS.has(elementNs))&&externalIds.has(value.trim().toLowerCase())&&!(relationship&&HYPERLINK_ELEMENTS.has(name)&&attribute==="id"))unsafe();
+      // Office VML o:gfxdata embeds a Base64-encoded nested OPC ZIP archive (drs/e2oDoc.xml, _rels, ...)
+      // that bypasses outer package inspection; reject any gfxdata attribute regardless of prefix/namespace.
+      if(attribute.toLowerCase()==="gfxdata")unsafe();
       // VML/Office VML src, href and althref (any prefix) load or link external resources.
       if(VML_NS.has(elementNs)&&["src","href","althref"].includes(attribute))unsafe();
     }
@@ -244,18 +269,19 @@ function validatePassivePart(part:Part,key:string,externalIds:ReadonlySet<string
       return found;
     };
     if(content&&WORD_MAIN_NS.has(elementNs)){
-      if(name==="fldSimple"){nestInParent(fields);const instr=wordAttr("instr")??"";field({text:instr,base:instr,all:instr,nested:false,separated:true,leadingNested:false});}
+      if(FIELD_BREAK_ELEMENTS.has(name))markBreak(fields.at(-1),inserted,deleted);
+      if(name==="fldSimple"){nestInParent(fields);const instr=wordAttr("instr")??"";field({text:instr,base:instr,all:instr,sepText:instr,sepBase:instr,sepAll:instr,nested:false,separated:true,leadingNested:false,hasBreak:false});}
       if(name==="fldChar"){
         const type=wordAttr("fldCharType");
-        if(type==="begin"){nestInParent(fields);fields.push({text:"",base:"",all:"",nested:false,separated:false,leadingNested:false});}
+        if(type==="begin"){nestInParent(fields);fields.push({text:"",base:"",all:"",sepText:"",sepBase:"",sepAll:"",nested:false,separated:false,leadingNested:false,hasBreak:false});}
         else if(type==="separate"){const current=fields.at(-1);if(!current||current.separated)unsafe();current.separated=true;field(current);}
         else if(type==="end"){if(!fields.length)unsafe();field(fields.pop()!);}
         else unsafe();
       }
       const value=()=>children(node).map(child=>String(child["#text"]??"")).join("");
-      if(name==="instrText"){const current=fields.at(-1);if(!current||current.separated)unsafe();if(!deleted)current.text+=value();if(!inserted)current.base+=value();current.all+=value();}
+      if(name==="instrText"){const current=fields.at(-1);if(!current||current.separated)unsafe();const v=value();if(!deleted){current.text+=v;current.sepText+=v;}if(!inserted){current.base+=v;current.sepBase+=v;}current.all+=v;current.sepAll+=v;}
       // Deleted instructions reappear when tracked changes are rejected.
-      if(name==="delInstrText"){const current=fields.at(-1);if(!current||current.separated)unsafe();current.base+=value();current.all+=value();}
+      if(name==="delInstrText"){const current=fields.at(-1);if(!current||current.separated)unsafe();const v=value();current.base+=v;current.sepBase+=v;current.all+=v;current.sepAll+=v;}
     }
     if(!customData&&name==="Relationship"){
       const type=attr(node,"Type").trim(),target=attr(node,"Target").trim();
@@ -315,6 +341,7 @@ function validatePassivePart(part:Part,key:string,externalIds:ReadonlySet<string
     }
     const childInFlow=inFlow&&WORD_MAIN_NS.has(elementNs)&&FLOW_CONTAINERS.has(name);
     for(const child of children(node))visit(child,namespaces,insertedChildren,deletedChildren,fields,childInFlow,ignorableHere,unknownNsHere,elementNs,name);
+    if(content&&WORD_MAIN_NS.has(elementNs)&&FIELD_BREAK_ELEMENTS.has(name))markBreak(fields.at(-1),inserted,deleted);
   }
   const rootFields:Field[]=[];
   for(const node of part.nodes)visit(node,new Map(),false,false,rootFields,false,false,false,"","");

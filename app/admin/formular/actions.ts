@@ -46,7 +46,7 @@ export async function uploadFormDocumentAction(
   try {
     // Langsame Vorarbeit (bis 25 MB): Die Admin-Rolle wird beim Schreiben neu gelesen.
     await db.transaction(async (tx) => {
-      if (!(await isLiveAdmin(tx, admin.id))) throw new Error("no-admin");
+      if (!(await isLiveAdmin(tx, admin.id, admin.sessionVersion))) throw new Error("no-admin");
       const [row] = await tx.select({ m: max(formDocuments.position) }).from(formDocuments);
       await tx.insert(formDocuments).values({
         filename: saved.filename,
@@ -73,15 +73,17 @@ function formDocContentError(buf: Buffer, mime: string): string | null {
 }
 
 export async function deleteFormDocumentAction(id: number): Promise<void> {
-  await requireAdmin();
+  const admin = await requireAdmin();
   if (!isDbId(id)) return;
-  const [doc] = await db
-    .select()
-    .from(formDocuments)
-    .where(eq(formDocuments.id, id))
-    .limit(1);
+  const doc = await db.transaction(async (tx) => {
+    if (!(await isLiveAdmin(tx, admin.id, admin.sessionVersion))) return null;
+    const [removed] = await tx
+      .delete(formDocuments)
+      .where(eq(formDocuments.id, id))
+      .returning({ path: formDocuments.path });
+    return removed ?? null;
+  });
   if (!doc) return;
-  await db.delete(formDocuments).where(eq(formDocuments.id, id));
   await deleteStoredFile(doc.path);
   revalidatePath("/admin/formular");
   revalidatePath("/");

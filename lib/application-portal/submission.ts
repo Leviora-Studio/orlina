@@ -27,6 +27,7 @@ import { DraftError, deleteDraft, draftLocations, requireDraft } from "@/lib/app
 import { MAX_VERSIONS, blockingIssues, declarationParagraphs, normalizeDraft, offersRequired, sanitizeDraftForSubmission, totals, type DraftData } from "@/lib/application-portal/model";
 import { getApplicationSettings, listPortalLocations, type PortalLocation } from "@/lib/application-portal/settings";
 import { processApplicationPdf } from "@/lib/application-portal/jobs";
+import { withPublicPdfPriority } from "@/lib/pdf-render/chromium";
 import { renderApplicationPdf } from "@/lib/application-portal/pdf";
 import { getReceiptBranding } from "@/lib/receipt-branding";
 import { publicBaseUrl } from "@/lib/public-api";
@@ -208,7 +209,10 @@ export async function submitDraft(token: string, input: SubmitInput): Promise<{ 
   if (settings.declarationVersion !== input.declarationVersion) throw new SubmissionError("Der Erklärungstext wurde inzwischen aktualisiert. Bitte lies ihn erneut und bestätige ihn.");
   const result = draft.mode === "amendment" ? await submitAmendment(draft, data, location, settings, state.hash) : await submitNew(draft, data, location, settings, state.hash);
   await deleteDraft(draft);
-  await processApplicationPdf(result.versionId);
+  // Anonyme Portal-Einreichung nutzt öffentliche Chromium-Priorität, damit angemeldete
+  // Exporte/Entscheidungen immer ihren reservierten Render-Platz behalten; bei Auslastung
+  // holt der Hintergrund-Worker `retryApplicationPdfs` das Antrags-PDF nach.
+  await withPublicPdfPriority(() => processApplicationPdf(result.versionId));
   if (result.resubmitted) await applyTriggerAssignments(result.cardId, ["resubmit"]);
   return { statusToken: result.statusToken, cardId: result.cardId };
 }
@@ -237,13 +241,21 @@ async function submitNew(draft: ApplicationDraft, data: DraftData, location: Por
             replaced = old;
           }
           const routing = await lockedRoutingTx(tx, location);
-          // Interner Verlauf: Nummer des alten Antrags nur bei dort sichtbarem Feld (sonst interne Karten-ID).
-          const replacedNumber = replaced ? visibleCardNumber(replaced.number, await getVisibleFieldKeys(replaced.boardId, tx)) : null;
-          const { versionId, number } = await createCardTx(tx, cardId, statusToken, data, location, routing, prepared, draft, settings, hash, replaced ? `Antrag über das Antragsportal eingereicht (ersetzt Antrag ${replacedNumber ?? `#${replaced.id}`})` : "Antrag über das Antragsportal eingereicht");
+          // Interner Verlauf: Nummer des alten Antrags nur auf demselben Board und bei sichtbarem Feld
+          // (bei Boardwechsel keine fremde Antragsnummer oder Karten-ID in den Verlauf übernehmen).
+          const sameBoardReplacement = replaced != null && replaced.boardId === routing.board.id;
+          const replacedNumber = replaced != null && sameBoardReplacement ? visibleCardNumber(replaced.number, await getVisibleFieldKeys(replaced.boardId, tx)) : null;
+          const { versionId } = await createCardTx(
+            tx, cardId, statusToken, data, location, routing, prepared, draft, settings, hash,
+            replaced
+              ? (sameBoardReplacement ? `Antrag über das Antragsportal eingereicht (ersetzt Antrag ${replacedNumber ?? `#${replaced.id}`})` : "Antrag über das Antragsportal eingereicht (ersetzt einen früheren Antrag)")
+              : "Antrag über das Antragsportal eingereicht",
+          );
           if (replaced) {
-            // Die Begründung erscheint öffentlich auf der Statusseite des alten Antrags: nur die sichtbare
-            // Antragsnummer, nie die interne Karten-ID.
-            await withdrawCardTx(tx, replaced, { reason: number ? `Ersetzt durch Antrag ${number}` : "Ersetzt durch einen neuen Antrag", source: "replacement" });
+            // Neutraler Text in cards.withdrawal_reason: eine angezeigte Ersatz-Antragsnummer wird
+            // beim Lesen dynamisch aus application_replacements ermittelt (live Board-Zugriff und
+            // live Sichtbarkeit des Felds „Antragsnummer“ auf dem Zielboard).
+            await withdrawCardTx(tx, replaced, { reason: "Ersetzt durch einen neuen Antrag", source: "replacement" });
             await tx.insert(applicationReplacements).values({ oldCardId: replaced.id, newCardId: cardId });
           }
           await tx.delete(applicationDrafts).where(eq(applicationDrafts.id, draft.id));

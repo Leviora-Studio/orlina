@@ -17,7 +17,7 @@ type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
  */
 export async function liveCashbookActor(tx: Tx, user: User): Promise<User> {
     const [live] = await tx.select().from(users).where(eq(users.id, user.id)).for("share");
-    if (!live?.isActive || live.isSystem)
+    if (!live?.isActive || live.isSystem || live.sessionVersion !== user.sessionVersion)
         throw new Error("Sie haben nicht die nötigen Rechte für dieses Kassenbuch.");
     return live;
 }

@@ -33,6 +33,9 @@ export default async function ConnectionsPage() {
     id: b.id,
     name: b.name,
   }));
+  // Nur noch lesbare, aktive Boards serialisieren (kein Existenz-/Löschorakel wie bei API-Tokens).
+  const readableIds = new Set(boards.map((b) => b.id));
+  const visibleRows = rows.filter((r) => readableIds.has(r.boardId));
   const fmt = (date: Date) =>
     date.toLocaleString("de-DE", { timeZone: "Europe/Berlin" });
   return (
@@ -51,7 +54,7 @@ export default async function ConnectionsPage() {
       )}
       {grants.map(({ grant: g, name }) => (
         <McpConnection
-          key={`${g.id}-${g.scope}-${g.restricted}-${rows
+          key={`${g.id}-${g.scope}-${g.restricted}-${visibleRows
             .filter((r) => r.grantId === g.id)
             .map((r) => r.boardId)
             .join(",")}`}
@@ -61,7 +64,7 @@ export default async function ConnectionsPage() {
             name,
             scope: g.scope,
             allBoards: !g.restricted,
-            boardIds: rows
+            boardIds: visibleRows
               .filter((r) => r.grantId === g.id)
               .map((r) => r.boardId),
             createdAt: fmt(g.createdAt),

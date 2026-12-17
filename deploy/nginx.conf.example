@@ -44,7 +44,27 @@ ssl_prefer_server_ciphers off;
 limit_req_zone $binary_remote_addr zone=orlina_public:10m rate=10r/s;
 # Anmelde-, OAuth- und API-Endpunkte des internen vhosts (ohne Sitzung erreichbar).
 limit_req_zone $binary_remote_addr zone=orlina_auth:10m rate=10r/s;
+# Genereller Schutz des internen vhosts gegen Burst-Fluten.
+limit_req_zone $binary_remote_addr zone=orlina_internal:10m rate=30r/s;
 limit_req_status 429;
+
+# Geheimnisse aus URL-Pfaden (Status-Tokens, Entwurfs-Tokens) und Query-Strings
+# (?code=..., ?ticket=...) vor dem Schreiben ins Access-Log entfernen:
+# `$uri` enthält grundsätzlich keinen Query-String, und `$http_referer` wird
+# nicht geloggt (Token-Schutz).
+map $uri $orlina_log_uri {
+    default                                           $uri;
+    "~^(/status/)[^/]+(.*)$"                          $1[redacted]$2;
+    "~^(/feedback/status/)[^/]+(.*)$"                 $1[redacted]$2;
+    "~^(/inventar/status/)[^/]+(.*)$"                 $1[redacted]$2;
+    "~^(/api/status/)[^/]+(.*)$"                      $1[redacted]$2;
+    "~^(/api/inventar/status/)[^/]+(.*)$"             $1[redacted]$2;
+    "~^(/antrag/entwurf/)[^/]+(.*)$"                  $1[redacted]$2;
+}
+
+log_format orlina_redacted '$remote_addr - $remote_user [$time_local] '
+                           '"$request_method $orlina_log_uri $server_protocol" '
+                           '$status $body_bytes_sent "-" "$http_user_agent"';
 
 # --- Gemeinsame Proxy-Einstellungen (per include in beide vhosts ziehbar) ---
 # Hier inline gehalten, damit die Datei eigenständig bleibt. Wer mag, lagert den
@@ -57,6 +77,7 @@ limit_req_status 429;
 server {
     listen 80;
     server_name orlina.sturahsa.de;
+    access_log /var/log/nginx/orlina-access.log orlina_redacted;
     return 301 https://orlina.sturahsa.de$request_uri;   # feste Domain, NICHT $host
 }
 
@@ -64,25 +85,66 @@ server {
     listen 443 ssl http2;
     server_name orlina.sturahsa.de;
     server_tokens off;
+    access_log /var/log/nginx/orlina-access.log orlina_redacted;
 
     ssl_certificate     /etc/letsencrypt/live/orlina.sturahsa.de/fullchain.pem;
     ssl_certificate_key /etc/letsencrypt/live/orlina.sturahsa.de/privkey.pem;
 
     add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
 
-    # Interne Anhänge/Uploads — großzügig (vgl. antrag-vhost-Kommentar).
-    client_max_body_size 105m;
+    # Kleiner Standard für JSON-/Auth-/API-Endpunkte (verhindert unnötige
+    # 105-MB-Request-Pufferung auf unauthentifizierten Pfaden); nur echte
+    # Upload-Pfade heben das Limit gezielt an.
+    client_max_body_size 2m;
 
     # Direkteinstieg in den internen Bereich. Nur der exakte Root-Pfad wird
     # umgeleitet; /intern, /admin, /api, /_next/… proxien normal weiter.
     # Relativer Redirect → bleibt auf orlina.sturahsa.de.
     location = / {
+        limit_req zone=orlina_internal burst=60 nodelay;
         return 302 /intern;
     }
 
-    # Ohne Sitzung erreichbare Endpunkte (OIDC-Callback, OAuth, Bearer-API, MCP)
-    # vor der App drosseln; die App begrenzt zusätzlich je IP/Token.
-    location ~ ^/(api/auth/|oauth/|\.well-known/oauth|api/v1/|api/mcp) {
+    # Öffentliche Pfade auf dem internen Host drosseln bzw. auf die öffentliche
+    # Domain umleiten, damit sie die öffentlichen Rate-Limits nicht umgehen.
+    location ~ ^/(api/public|api/status|api/inventar|antrag|status|feedback|inventar)(/|$) {
+        limit_req zone=orlina_public burst=60 nodelay;
+        client_max_body_size 30m;
+        proxy_pass http://127.0.0.1:3010;
+        proxy_http_version 1.1;
+
+        proxy_set_header Host              $host;
+        proxy_set_header X-Forwarded-Host  $host;
+        proxy_set_header X-Real-IP         $remote_addr;
+        proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+
+        proxy_set_header Connection "";
+        proxy_request_buffering on;
+        proxy_read_timeout 1h;
+    }
+
+    # REST-Anhangs-Upload (max. 25 MB + Multipart-Overhead).
+    location ~ ^/api/v1/cards/[0-9]+/attachments/?$ {
+        limit_req zone=orlina_auth burst=30 nodelay;
+        client_max_body_size 30m;
+        proxy_pass http://127.0.0.1:3010;
+        proxy_http_version 1.1;
+
+        proxy_set_header Host              $host;
+        proxy_set_header X-Forwarded-Host  $host;
+        proxy_set_header X-Real-IP         $remote_addr;
+        proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+
+        proxy_set_header Connection "";
+        proxy_request_buffering on;
+        proxy_read_timeout 5m;
+    }
+
+    # Ohne Sitzung erreichbare Endpunkte (OIDC-Callback, Login, OAuth, Bearer-API, MCP)
+    # vor der App drosseln; die App begrenzt zusätzlich je IP/Token. Erbt client_max_body_size 2m.
+    location ~ ^/(api/auth|oauth|\.well-known/oauth|api/v1|api/mcp|login)(/|$) {
         limit_req zone=orlina_auth burst=60 nodelay;
         proxy_pass http://127.0.0.1:3010;
         proxy_http_version 1.1;
@@ -99,7 +161,26 @@ server {
         proxy_read_timeout 5m;
     }
 
+    # Authentifizierte interne Bereiche mit Datei-Uploads (Anhänge, PDFs, Word-Vorlagen, Belege).
+    location ~ ^/(intern|admin|finanzen|vorlagen)(/|$) {
+        limit_req zone=orlina_internal burst=120 nodelay;
+        client_max_body_size 35m;
+        proxy_pass http://127.0.0.1:3010;
+        proxy_http_version 1.1;
+
+        proxy_set_header Host              $host;
+        proxy_set_header X-Forwarded-Host  $host;
+        proxy_set_header X-Real-IP         $remote_addr;
+        proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+
+        proxy_set_header Connection "";
+        proxy_request_buffering on;
+        proxy_read_timeout 1h;
+    }
+
     location / {
+        limit_req zone=orlina_internal burst=120 nodelay;
         proxy_pass http://127.0.0.1:3010;
         proxy_http_version 1.1;
 
@@ -127,6 +208,7 @@ server {
 server {
     listen 80;
     server_name antrag.sturahsa.de;
+    access_log /var/log/nginx/orlina-access.log orlina_redacted;
     return 301 https://antrag.sturahsa.de$request_uri;
 }
 
@@ -134,22 +216,73 @@ server {
     listen 443 ssl http2;
     server_name antrag.sturahsa.de;
     server_tokens off;
+    access_log /var/log/nginx/orlina-access.log orlina_redacted;
 
     ssl_certificate     /etc/letsencrypt/live/antrag.sturahsa.de/fullchain.pem;
     ssl_certificate_key /etc/letsencrypt/live/antrag.sturahsa.de/privkey.pem;
 
     add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
 
-    # Das öffentliche Formular sendet bis zu 4 Dateien (je max. 25 MB) in EINER
-    # Server-Action. Das Limit muss die Summe abdecken, sonst weist nginx die
-    # Anfrage mit 413 ab, BEVOR die App die freundliche Pro-Datei-Meldung liefern
-    # kann. ~105 MB = 4×25 MB + Overhead; bleibt unter dem App-Limit (150 MB,
-    # serverActions.bodySizeLimit).
-    client_max_body_size 105m;
+    # Kleiner Standard für öffentliche JSON-/Status-/Feedback-Anfragen; nur die
+    # Mehrfach-Upload-Endpunkte erhalten 105 MB bzw. Einzel-Uploads 30 MB.
+    client_max_body_size 2m;
 
-    # KEIN Root-Redirect: „/" ist hier direkt das öffentliche Formular.
-    # (Interne Pfade wie /intern wären technisch erreichbar, aber SSO-geschützt;
-    #  bewusst nicht gesperrt — „einfache" Trennung nur über den Start-Pfad.)
+    # Öffentliches Antragsformular („/“) und öffentliche Antrags-API senden bis zu
+    # 4 Dateien (je max. 25 MB) in EINER Anfrage (~105 MB inkl. Overhead; bleibt
+    # unter dem App-Limit von 150 MB in serverActions.bodySizeLimit).
+    location = / {
+        limit_req zone=orlina_public burst=20 nodelay;
+        client_max_body_size 105m;
+        proxy_pass http://127.0.0.1:3010;
+        proxy_http_version 1.1;
+
+        proxy_set_header Host              $host;
+        proxy_set_header X-Forwarded-Host  $host;
+        proxy_set_header X-Real-IP         $remote_addr;
+        proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+
+        proxy_set_header Connection "";
+        proxy_request_buffering on;
+        proxy_read_timeout 5m;
+    }
+
+    location = /api/public/v1/applications {
+        limit_req zone=orlina_public burst=20 nodelay;
+        client_max_body_size 105m;
+        proxy_pass http://127.0.0.1:3010;
+        proxy_http_version 1.1;
+
+        proxy_set_header Host              $host;
+        proxy_set_header X-Forwarded-Host  $host;
+        proxy_set_header X-Real-IP         $remote_addr;
+        proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+
+        proxy_set_header Connection "";
+        proxy_request_buffering on;
+        proxy_read_timeout 5m;
+    }
+
+    # Öffentliche Einzel-Datei-Uploads (max. 25 MB: Antragsportal-Ausweis, Status-Nachreichungen/Quittungen, Leihverträge).
+    location ~ ^/(antrag|status|inventar)(/|$) {
+        limit_req zone=orlina_public burst=60 nodelay;
+        client_max_body_size 30m;
+        proxy_pass http://127.0.0.1:3010;
+        proxy_http_version 1.1;
+
+        proxy_set_header Host              $host;
+        proxy_set_header X-Forwarded-Host  $host;
+        proxy_set_header X-Real-IP         $remote_addr;
+        proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+
+        proxy_set_header Connection "";
+        proxy_request_buffering on;
+        proxy_read_timeout 1h;
+    }
+
+    # Übrige öffentliche Pfade (Feedback, Status-API JSON, statische Assets) erben 2m.
     location / {
         limit_req zone=orlina_public burst=60 nodelay;
         proxy_pass http://127.0.0.1:3010;
@@ -182,6 +315,7 @@ server {
 server {
     listen 80;
     server_name beschlussregister.sturahsa.de;
+    access_log /var/log/nginx/orlina-access.log orlina_redacted;
     return 301 https://beschlussregister.sturahsa.de$request_uri;
 }
 
@@ -189,6 +323,7 @@ server {
     listen 443 ssl http2;
     server_name beschlussregister.sturahsa.de;
     server_tokens off;
+    access_log /var/log/nginx/orlina-access.log orlina_redacted;
 
     ssl_certificate     /etc/letsencrypt/live/beschlussregister.sturahsa.de/fullchain.pem;
     ssl_certificate_key /etc/letsencrypt/live/beschlussregister.sturahsa.de/privkey.pem;

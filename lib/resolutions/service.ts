@@ -19,7 +19,7 @@ type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
 
 async function liveUser(tx: Tx, user: User, admin = false): Promise<User> {
   const [row] = await tx.select().from(users).where(eq(users.id, user.id)).for("share");
-  if (!row || !row.isActive) throw new ResolutionError("Dein Konto ist nicht aktiv.");
+  if (!row || !row.isActive || row.isSystem || row.sessionVersion !== user.sessionVersion) throw new ResolutionError("Dein Konto ist nicht aktiv.");
   if (admin && row.role !== "admin") throw new ResolutionError("Nur Administrationskonten dürfen das Beschlussregister einrichten.");
   return row;
 }
@@ -157,11 +157,11 @@ export async function addRegisterAccess(user: User, registerId: number, subject:
     await liveUser(tx, user, true);
     await lockRegister(tx, registerId);
     if (userId !== null) {
-      const [target] = await tx.select({ id: users.id }).from(users).where(and(eq(users.id, userId), eq(users.isActive, true), eq(users.isSystem, false)));
+      const [target] = await tx.select({ id: users.id }).from(users).where(and(eq(users.id, userId), eq(users.isActive, true), eq(users.isSystem, false))).for("share");
       if (!target) throw new ResolutionError("Die Person ist nicht verfügbar.");
       await tx.insert(resolutionRegisterAccess).values({ registerId, userId, accessLevel }).onConflictDoUpdate({ target: [resolutionRegisterAccess.registerId, resolutionRegisterAccess.userId], set: { accessLevel } });
     } else {
-      const [target] = await tx.select({ id: groups.id }).from(groups).where(and(activeRows.groups, eq(groups.id, groupId!)));
+      const [target] = await tx.select({ id: groups.id }).from(groups).where(and(activeRows.groups, eq(groups.id, groupId!))).for("share");
       if (!target) throw new ResolutionError("Die Gruppe ist nicht verfügbar.");
       await tx.insert(resolutionRegisterAccess).values({ registerId, groupId, accessLevel }).onConflictDoUpdate({ target: [resolutionRegisterAccess.registerId, resolutionRegisterAccess.groupId], set: { accessLevel } });
     }
@@ -262,7 +262,7 @@ export async function createResolution(user: User, registerId: number, input: Re
   return db.transaction(async (tx) => {
     const actor = await liveUser(tx, user);
     const register = await lockRegister(tx, registerId);
-    const { level } = await requireRegister(actor, registerId, "write");
+    const { level } = await requireRegister(actor, registerId, "write", tx);
     if (level !== "write") throw new ResolutionError("Kein Schreibzugriff.");
     let counter = register.numberNext;
     let number = formatResolutionNumber({ prefix: register.numberPrefix, separator: register.numberSeparator, padding: register.numberPadding, code: register.numberCode }, counter);
@@ -287,8 +287,8 @@ const NOT_FOUND = "Beschluss nicht gefunden.";
 async function resolutionForWrite(user: User, id: number, executor: Tx | typeof db = db) {
   if (!Number.isSafeInteger(id) || id < 1 || id > 2147483647) throw new ResolutionError(NOT_FOUND);
   const [row] = await executor.select().from(resolutions).where(and(eq(resolutions.id, id), isNull(resolutions.deletedAt)));
-  const register = row ? await getRegister(row.registerId) : null;
-  const level = register ? await registerLevel(user, register) : null;
+  const register = row ? await getRegister(row.registerId, executor) : null;
+  const level = register ? await registerLevel(user, register, executor) : null;
   if (!row || !level) throw new ResolutionError(NOT_FOUND);
   if (level !== "write") throw new ResolutionError("Kein Schreibzugriff auf dieses Beschlussregister.");
   return row;
@@ -300,7 +300,7 @@ async function lockResolution(tx: Tx, user: User, id: number, revision: number) 
   await lockRegister(tx, current.registerId);
   const [row] = await tx.select().from(resolutions).where(and(eq(resolutions.id, id), isNull(resolutions.deletedAt))).for("update");
   if (!row) throw new ResolutionError(NOT_FOUND);
-  await requireRegister(actor, row.registerId, "write");
+  await requireRegister(actor, row.registerId, "write", tx);
   if (row.revision !== revision) throw new ResolutionError("Der Beschluss wurde zwischenzeitlich geändert. Bitte neu laden; deine Eingaben bleiben im Formular erhalten.");
   return { row, actor };
 }

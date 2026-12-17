@@ -40,7 +40,7 @@ function requireActiveAdmin(user: User) {
  * deactivation during slow work (finance comparison, queued closings) is not overtaken.
  */
 async function lockLiveAdmin(tx: Tx, user: User) {
-  if (!await isLiveAdmin(tx, user.id)) throw new FiscalYearError("Nur Administrationskonten dürfen Haushaltsjahre verwalten.");
+  if (!await isLiveAdmin(tx, user.id, user.sessionVersion)) throw new FiscalYearError("Nur Administrationskonten dürfen Haushaltsjahre verwalten.");
 }
 function requireWord(input: unknown, word: string) {
   if (typeof input !== "string" || input.trim() !== word) throw new FiscalYearError(`Bitte ${word} genau so eingeben.`);
@@ -402,10 +402,15 @@ export async function openCardsOfBoard(board: Board) {
  */
 export async function transferCards(user: User, cardIds: number[], targetBoardId: number, targetStatusId: number) {
   requireActiveAdmin(user);
-  const ids = [...new Set(cardIds)];
+  const ids = [...new Set(cardIds)].sort((a, b) => a - b);
   if (!ids.length || ids.length > 500 || !ids.every(validId) || !validId(targetBoardId) || !validId(targetStatusId)) throw new FiscalYearError("Bitte Karten und Zielspalte auswählen.");
   return db.transaction(async tx => {
     await lockLiveAdmin(tx, user);
+    // Gleiche Sperrreihenfolge wie lib/public-workflow.ts (advisory 0x5055 → boards → cards),
+    // damit gleichzeitige öffentliche Status-Einreichungen und Jahresüberträge nicht kollidieren.
+    for (const id of ids) {
+      await tx.execute(sql`SELECT pg_advisory_xact_lock(${0x5055}, ${id})`);
+    }
     const [target] = await tx.select().from(boards).where(and(activeRows.boards, eq(boards.id, targetBoardId))).for("update");
     if (!target?.isApplicationBoard || target.fiscalYearId == null || target.closedAt) throw new FiscalYearError("Bitte ein offenes Antragsboard eines Haushaltsjahres als Ziel wählen.");
     const targetYear = await lockOpenYear(tx, target.fiscalYearId);
@@ -517,6 +522,7 @@ export async function moveCashbookEntries(user: User, entryIds: number[], target
       await tx.execute(sql`select set_config('orlina.year_move', ${String(entry.id)}, true)`);
       await tx.update(cashbookEntries).set({ cashbookId: target.id }).where(eq(cashbookEntries.id, entry.id));
       await tx.update(cashbookActivity).set({ cashbookId: target.id }).where(eq(cashbookActivity.entryId, entry.id));
+      await tx.update(cashbookArchiveJobs).set({ cashbookId: target.id }).where(eq(cashbookArchiveJobs.entryId, entry.id));
       await tx.execute(sql`select set_config('orlina.year_move', '', true)`);
       // New revision: forms and in-flight actions prepared against the old book fail their revision check.
       await tx.update(cashbookEntries).set({ revision: sql`${cashbookEntries.revision} + 1` }).where(eq(cashbookEntries.id, entry.id));
@@ -655,15 +661,34 @@ async function closeFinanceBoardLocked(user: User, fb: typeof financeBoards.$inf
     if (year.archivedAt) throw new FiscalYearError("Das Haushaltsjahr ist archiviert.");
     const accountIds = (await tx.select({ accountId: fiscalYearAccounts.accountId }).from(fiscalYearAccounts).where(eq(fiscalYearAccounts.fiscalYearId, year.id))).map(row => row.accountId);
     const openBooks = accountIds.length ? await tx.select({ name: cashbooks.name }).from(cashbooks).where(and(activeRows.cashbooks, inArray(cashbooks.accountId, accountIds), eq(cashbooks.year, year.year), isNull(cashbooks.closedAt))) : [];
+    const openYearBoards = await tx.select({ name: boards.name }).from(boards).where(and(activeRows.boards, eq(boards.fiscalYearId, year.id), isNull(boards.closedAt)));
     // Serialize every remaining writer of the comparison before computing it: postings and
-    // corrections in the account's cashbooks (any year) and plans on still open application
-    // boards without year (or legacy sources). Boards and cashbooks of this year are closed.
+    // corrections in the account's cashbooks (any year) and plans/positions on ALL still-open
+    // non-inventory boards contributing to accountFinanceProjection (application boards without year,
+    // non-application boards with legacy/position rows, boards of this year, and legacy sources).
     if (locked.accountId != null) await tx.select({ id: cashbooks.id }).from(cashbooks).where(and(activeRows.cashbooks, eq(cashbooks.accountId, locked.accountId))).orderBy(asc(cashbooks.id)).for("share");
     const sourceIds = (await tx.select({ boardId: financeBoardSources.boardId }).from(financeBoardSources).where(eq(financeBoardSources.financeBoardId, locked.id))).map(row => row.boardId);
-    await tx.select({ id: boards.id }).from(boards).where(and(activeRows.boards, eq(boards.isApplicationBoard, true), isNull(boards.closedAt), sourceIds.length ? sql`(${boards.fiscalYearId} is null or ${inArray(boards.id, sourceIds)})` : isNull(boards.fiscalYearId))).orderBy(asc(boards.id)).for("update");
+    await tx
+      .select({ id: boards.id })
+      .from(boards)
+      .where(
+        and(
+          activeRows.boards,
+          isNull(boards.inventoryBoardId),
+          isNull(boards.closedAt),
+          or(
+            isNull(boards.fiscalYearId),
+            eq(boards.fiscalYearId, year.id),
+            ...(sourceIds.length ? [inArray(boards.id, sourceIds)] : []),
+          ),
+        ),
+      )
+      .orderBy(asc(boards.id))
+      .for("update");
     const data = await loadFinanceData(locked);
     const differences = forecastDifferences(data.live, data.actual);
     const problems: string[] = [];
+    if (openYearBoards.length) problems.push(`Zuerst alle Antragsboards des Jahres sperren: ${openYearBoards.map(row => row.name).join(", ")}.`);
     if (openBooks.length) problems.push(`Zuerst alle Kassenbücher des Jahres sperren: ${openBooks.map(row => row.name).join(", ")}.`);
     if (differences.length) problems.push(`Live- und tatsächliche Ausgaben weichen noch ab, es gibt also offene Einplanungen oder Fehler:\n${differences.map(row => `HT ${row.title}: live ${formatCents(row.live)}, tatsächlich ${formatCents(row.actual)}`).join("\n")}`);
     if (problems.length) throw new FiscalYearError(`Die Finanzübersicht kann noch nicht gesperrt werden:\n${problems.join("\n")}`);

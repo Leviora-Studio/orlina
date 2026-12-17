@@ -8,11 +8,13 @@ import { TrashError } from "@/lib/trash-error";
 import { activeRows } from "@/lib/trash-visibility";
 
 import { revalidatePath } from "next/cache";
-import { eq, max } from "drizzle-orm";
+import { and, eq, max } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "@/lib/db";
 import { priorities } from "@/lib/db/schema";
 import { requireAdmin } from "@/lib/auth";
+import { isLiveAdmin } from "@/lib/authz";
+import { isDbId } from "@/lib/db-id";
 import { PRIORITY_COLOR_OPTIONS } from "@/lib/constants";
 
 export type State = { error?: string; success?: string };
@@ -31,7 +33,7 @@ export async function createPriorityAction(
   _prev: State,
   formData: FormData,
 ): Promise<State> {
-  await requireAdmin();
+  const user = await requireAdmin();
   const parsed = schema.safeParse({
     label: formData.get("label"),
     color: formData.get("color"),
@@ -39,14 +41,19 @@ export async function createPriorityAction(
   if (!parsed.success) {
     return { error: parsed.error.issues[0]?.message ?? "Ungültig." };
   }
-  const [row] = await db.select({ m: max(priorities.position) }).from(priorities).where(activeRows.priorities);
-  await db.insert(priorities).values({
-    label: parsed.data.label,
-    color: parsed.data.color,
-    position: (row?.m ?? -1) + 1,
+  const res = await db.transaction(async (tx): Promise<State> => {
+    if (!(await isLiveAdmin(tx, user.id, user.sessionVersion))) return { error: "Fehlende Berechtigung." };
+    const [row] = await tx.select({ m: max(priorities.position) }).from(priorities).where(activeRows.priorities);
+    await tx.insert(priorities).values({
+      label: parsed.data.label,
+      color: parsed.data.color,
+      position: (row?.m ?? -1) + 1,
+    });
+    return { success: `Priorität „${parsed.data.label}" angelegt.` };
   });
+  if (res.error) return res;
   revalidatePath("/admin/priorities");
-  return { success: `Priorität „${parsed.data.label}" angelegt.` };
+  return res;
 }
 
 export async function updatePriorityAction(
@@ -54,7 +61,8 @@ export async function updatePriorityAction(
   _prev: State,
   formData: FormData,
 ): Promise<State> {
-  await requireAdmin();
+  const user = await requireAdmin();
+  if (!isDbId(id)) return { error: "Ungültige Priorität." };
   const parsed = schema.safeParse({
     label: formData.get("label"),
     color: formData.get("color"),
@@ -62,12 +70,19 @@ export async function updatePriorityAction(
   if (!parsed.success) {
     return { error: parsed.error.issues[0]?.message ?? "Ungültig." };
   }
-  await db
-    .update(priorities)
-    .set({ label: parsed.data.label, color: parsed.data.color })
-    .where(eq(priorities.id, id));
+  const res = await db.transaction(async (tx): Promise<State> => {
+    if (!(await isLiveAdmin(tx, user.id, user.sessionVersion))) return { error: "Fehlende Berechtigung." };
+    const updated = await tx
+      .update(priorities)
+      .set({ label: parsed.data.label, color: parsed.data.color })
+      .where(and(activeRows.priorities, eq(priorities.id, id)))
+      .returning({ id: priorities.id });
+    if (!updated.length) return { error: "Priorität nicht gefunden." };
+    return { success: "Gespeichert." };
+  });
+  if (res.error) return res;
   revalidatePath("/admin/priorities");
-  return { success: "Gespeichert." };
+  return res;
 }
 
 export async function deletePriorityAction(id: number, confirmation?: unknown): Promise<{ error?: string } | void> {

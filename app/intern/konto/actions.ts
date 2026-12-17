@@ -8,14 +8,14 @@ import { and, eq, sql } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import { db } from "@/lib/db";
 import { apiTokenBoards, apiTokens, users } from "@/lib/db/schema";
-import { requireUser } from "@/lib/auth";
+import { reloadLiveUser, requireUser } from "@/lib/auth";
 import { refreshIdentity } from "@/lib/auth/session-identity";
 import { getSession, saveSession } from "@/lib/auth/session";
 import { provisionUser } from "@/lib/auth/provision";
-import { invalidateSsoTokens } from "@/lib/auth/sso";
+import { invalidateSsoTokens, isSsoTokenEnded } from "@/lib/auth/sso";
 import { getAccessibleBoards } from "@/lib/authz";
 import { generateApiToken } from "@/lib/api-token";
-import { fetchUserInfo, refreshAccessToken } from "@/lib/oidc";
+import { fetchUserInfo, refreshAccessToken, revokeToken } from "@/lib/oidc";
 import { rateLimit } from "@/lib/rate-limit";
 import { CertError, encryptCert, inspectP12Isolated, MAX_P12_PASSPHRASE_LENGTH } from "@/lib/cert";
 import { CERTIFICATE_EXT, MAX_CERTIFICATE_BYTES } from "@/lib/constants";
@@ -121,33 +121,64 @@ export async function resyncProfileAction(): Promise<{
     return { ok: false, error: "Zu viele Versuche. Bitte kurz warten." };
   }
   const session = await getSession();
-  let accessToken=session.accessToken;
+  const oldRefresh = session.refreshToken;
+  const oldAccess = session.accessToken;
+  let accessToken = oldAccess;
   let rotated: string | null = null;
-  if(session.refreshToken){
-    const refreshed=await refreshAccessToken(session.refreshToken);
-    if(!refreshed)return {ok:false,error:"Das Profil konnte beim SSO nicht aktualisiert werden. Bitte später erneut versuchen."};
-    accessToken=refreshed.access_token;
-    if(refreshed.refresh_token && refreshed.refresh_token!==session.refreshToken)rotated=refreshed.refresh_token;
+  if (oldRefresh) {
+    const refreshed = await refreshAccessToken(oldRefresh);
+    if (!refreshed) {
+      return { ok: false, error: "Das Profil konnte beim SSO nicht aktualisiert werden. Bitte später erneut versuchen." };
+    }
+    accessToken = refreshed.access_token;
+    if (refreshed.refresh_token && refreshed.refresh_token !== oldRefresh) {
+      rotated = refreshed.refresh_token;
+    }
   }
-  // Erst das Subject prüfen, dann ein rotiertes Refresh-Token übernehmen und an das Konto binden.
-  // Bei Fehler oder Widerspruch bleibt die bisherige Sitzung unverändert (eine strikte Rotation beim
-  // SSO beendet sie dann bei der nächsten Prüfung).
+  const rejectRotated = async () => {
+    if (!rotated) return;
+    invalidateSsoTokens([rotated], session.authExpiresAt);
+    await revokeToken(rotated, "refresh_token");
+  };
+  // Erst Subject und Live-Sitzungsstand prüfen, dann Profil aktualisieren und erst danach
+  // ein rotiertes Refresh-Token ins Cookie schreiben (kein Wiederbeleben abgemeldeter Sitzungen).
   const claims = await fetchUserInfo(accessToken);
   if (!claims || claims.sub !== user.sub) {
-    if (rotated) invalidateSsoTokens([rotated], session.authExpiresAt);
+    await rejectRotated();
     return {
       ok: false,
       error: "SSO-Sitzung abgelaufen — bitte ab- und wieder anmelden.",
     };
   }
-  if (rotated && session.refreshToken) {
-    // The rotated token replaces the old one; copies of the previous cookie end here.
-    invalidateSsoTokens([session.refreshToken],session.authExpiresAt);
-    session.refreshToken=rotated;Object.assign(session,refreshIdentity(user.sub!,rotated));
-    await saveSession(session);
+  if (isSsoTokenEnded(oldRefresh) || isSsoTokenEnded(oldAccess) || !(await reloadLiveUser(user))) {
+    await rejectRotated();
+    return {
+      ok: false,
+      error: "Die Sitzung ist nicht mehr gültig. Bitte erneut anmelden.",
+    };
   }
   const res = await provisionUser(claims);
-  if (!res.ok) return { ok: false, error: "Aktualisierung fehlgeschlagen." };
+  if (!res.ok) {
+    await rejectRotated();
+    return { ok: false, error: "Aktualisierung fehlgeschlagen." };
+  }
+  // Nach eventuellem Profilbild-Download in provisionUser erneut prüfen, bevor ein neues
+  // Session-Cookie geschrieben wird.
+  if (isSsoTokenEnded(oldRefresh) || isSsoTokenEnded(oldAccess) || !(await reloadLiveUser(user))) {
+    await rejectRotated();
+    return {
+      ok: false,
+      error: "Die Sitzung ist nicht mehr gültig. Bitte erneut anmelden.",
+    };
+  }
+  if (rotated && oldRefresh) {
+    // The rotated token replaces the old one; copies of the previous cookie end locally and upstream.
+    invalidateSsoTokens([oldRefresh], session.authExpiresAt);
+    await revokeToken(oldRefresh, "refresh_token");
+    session.refreshToken = rotated;
+    Object.assign(session, refreshIdentity(user.sub!, rotated));
+    await saveSession(session);
+  }
   revalidatePath("/intern/konto");
   return { ok: true };
 }

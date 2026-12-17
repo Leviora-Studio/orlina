@@ -35,22 +35,28 @@ function checkRevision(value:number){if(!Number.isSafeInteger(value)||value<0)th
 export async function wordTemplateSettings(user:User,areaId:number){
   const area=await requireArea(user,areaId,"settings");
   if(!area.wordTemplatePath)return null;
-  try{return inspectWordTemplate(await readFile(absPath(area.wordTemplatePath)));}
-  catch{throw new MeetingError("Die Wordvorlage ist nicht lesbar. Bitte erneut hochladen.");}
+  if(area.wordTemplateInfo)return area.wordTemplateInfo;
+  // Fallback für Altbestände ohne zwischengespeicherte Metadaten: immer über das gemeinsame
+  // Word-Slot- und Rate-Limit-Budget, damit GET-Anfragen den Event-Loop nicht blockieren.
+  return withWordSlot(user,async()=>{
+    try{return inspectWordTemplate(await readFile(absPath(area.wordTemplatePath!)));}
+    catch{throw new MeetingError("Die Wordvorlage ist nicht lesbar. Bitte erneut hochladen.");}
+  });
 }
 export async function uploadWordTemplate(user:User,areaId:number,file:File,revision:number){
   await requireArea(user,areaId,"settings");checkRevision(revision);
   if(!/\.(docx|dotx)$/i.test(file.name)||!file.size||file.size>MAX_UPLOAD_BYTES)throw new MeetingError("Bitte eine DOCX- oder DOTX-Vorlage bis 25 MB auswählen.");
   const bytes=Buffer.from(await file.arrayBuffer());
-  const configuration=await withWordSlot(user,async()=>{try{return inspectWordTemplate(bytes).configuration;}catch(error){throw new MeetingError(reportErrorMessage(error,"Ungültige Wordvorlage.","word-template-upload"));}});
+  const info=await withWordSlot(user,async()=>{try{return inspectWordTemplate(bytes);}catch(error){throw new MeetingError(reportErrorMessage(error,"Ungültige Wordvorlage.","word-template-upload"));}});
+  const configuration=info.configuration;
   const stored=await saveNamedBuffer(`meeting-areas/${areaId}/word-templates`,displayFileName(file.name),bytes,"application/octet-stream");
   let oldPath:string|null=null;
   try{
     await db.transaction(async tx=>{
       const current=await lockAreaSettings(tx,user,areaId);
       if(!current||current.wordTemplateRevision!==revision)throw new MeetingError("Die Vorlage wurde zwischenzeitlich geändert. Bitte neu laden.");
-      await requireArea(user,areaId,"settings");oldPath=current.wordTemplatePath;
-      await tx.update(meetingAreas).set({wordTemplatePath:stored.relPath,wordTemplateName:stored.filename,wordConfiguration:configuration,wordTemplateRevision:revision+1}).where(eq(meetingAreas.id,areaId));
+      oldPath=current.wordTemplatePath;
+      await tx.update(meetingAreas).set({wordTemplatePath:stored.relPath,wordTemplateName:stored.filename,wordConfiguration:configuration,wordTemplateInfo:info,wordTemplateRevision:revision+1}).where(eq(meetingAreas.id,areaId));
       await tx.update(meetings).set({revision:sql`${meetings.revision}+1`}).where(trashAnd(activeRows.meetings,eq(meetings.areaId,areaId)));
     });
   }catch(error){await deleteStoredFile(stored.relPath);throw error;}
@@ -64,7 +70,6 @@ export async function saveWordConfiguration(user:User,areaId:number,configuratio
   await db.transaction(async tx=>{
     const current=await lockAreaSettings(tx,user,areaId);
     if(!current||current.wordTemplateRevision!==revision||current.wordTemplatePath!==area.wordTemplatePath)throw new MeetingError("Die Vorlage wurde zwischenzeitlich geändert. Bitte neu laden.");
-    await requireArea(user,areaId,"settings");
     await tx.update(meetingAreas).set({wordConfiguration:configuration,wordTemplateRevision:revision+1}).where(eq(meetingAreas.id,areaId));
     await tx.update(meetings).set({revision:sql`${meetings.revision}+1`}).where(trashAnd(activeRows.meetings,eq(meetings.areaId,areaId)));
   });
@@ -75,8 +80,8 @@ export async function removeWordTemplate(user:User,areaId:number,revision:number
     const current=await lockAreaSettings(tx,user,areaId);
     if(!current||current.wordTemplateRevision!==revision)throw new MeetingError("Die Vorlage wurde zwischenzeitlich geändert. Bitte neu laden.");
     if(typeof templateName!=="string"||templateName!==current.wordTemplateName)throw new MeetingError("Bitte den aktuellen Namen der Wordvorlage exakt eingeben.");
-    await requireArea(user,areaId,"settings");path=current.wordTemplatePath;
-    await tx.update(meetingAreas).set({wordTemplatePath:null,wordTemplateName:null,wordConfiguration:null,wordTemplateRevision:revision+1}).where(eq(meetingAreas.id,areaId));
+    path=current.wordTemplatePath;
+    await tx.update(meetingAreas).set({wordTemplatePath:null,wordTemplateName:null,wordConfiguration:null,wordTemplateInfo:null,wordTemplateRevision:revision+1}).where(eq(meetingAreas.id,areaId));
     await tx.update(meetings).set({revision:sql`${meetings.revision}+1`}).where(trashAnd(activeRows.meetings,eq(meetings.areaId,areaId)));
   });
   if(path)await deleteStoredFile(path);

@@ -327,37 +327,105 @@ type MoveDb = typeof db | Parameters<Parameters<typeof db.transaction>[0]>[0];
 
 /**
  * Re-reads person and board inside a writing transaction (both FOR SHARE) and checks the
- * live write permission. A deactivation, demotion, revoked grant, closed/trashed board or a
- * card moved to another board in the meantime (`expectedBoardId`) yields null. Callers lock
- * the card first (FOR UPDATE) and pass its current board ID.
+ * live write permission. A deactivation, demotion, revoked session/grant, closed/trashed board
+ * or a card moved to another board in the meantime (`expectedBoardId`) yields null.
  */
-export async function lockLiveBoardWriter(tx: MoveDb, userId: number, boardId: number, expectedBoardId?: number): Promise<{ user: User; board: Board } | null> {
+export async function lockLiveBoardWriter(
+  tx: MoveDb,
+  userId: number,
+  boardId: number,
+  expectedBoardId?: number,
+  sessionVersion?: number,
+): Promise<{ user: User; board: Board } | null> {
   if (expectedBoardId != null && boardId !== expectedBoardId) return null;
   const [user] = await tx.select().from(users).where(eq(users.id, userId)).for("share");
   const [board] = await tx.select().from(boards).where(trashAnd(activeRows.boards, eq(boards.id, boardId))).for("share");
-  if (!user?.isActive || !board || !(await canEditBoard(user, board, tx))) return null;
+  if (
+    !user?.isActive ||
+    user.isSystem ||
+    (sessionVersion !== undefined && user.sessionVersion !== sessionVersion) ||
+    !board ||
+    !(await canEditBoard(user, board, tx))
+  ) return null;
   return { user, board };
 }
 
 /**
  * Wie lockLiveBoardWriter, aber für vollständige Verwaltung: Person (FOR SHARE) und Board
- * (FOR UPDATE) werden in der schreibenden Transaktion neu gelesen. `requireBoardManage` ist pro
- * Request zwischengespeichert und überholt eine zwischenzeitliche Herabstufung nicht.
+ * (FOR UPDATE) werden in der schreibenden Transaktion neu gelesen.
  */
-export async function lockLiveBoardManager(tx: MoveDb, userId: number, boardId: number): Promise<{ user: User; board: Board } | null> {
+export async function lockLiveBoardManager(
+  tx: MoveDb,
+  userId: number,
+  boardId: number,
+  sessionVersion?: number,
+): Promise<{ user: User; board: Board } | null> {
   const [user] = await tx.select().from(users).where(eq(users.id, userId)).for("share");
   const [board] = await tx.select().from(boards).where(trashAnd(activeRows.boards, eq(boards.id, boardId))).for("update");
-  if (!user?.isActive || !board || board.inventoryBoardId != null || !(await canManageBoard(user, board, tx))) return null;
+  if (
+    !user?.isActive ||
+    user.isSystem ||
+    (sessionVersion !== undefined && user.sessionVersion !== sessionVersion) ||
+    !board ||
+    board.inventoryBoardId != null ||
+    !(await canManageBoard(user, board, tx))
+  ) return null;
+  return { user, board };
+}
+
+/**
+ * Wie lockLiveBoardManager, aber für die delegierbaren Board-Einstellungen (`canConfigureBoardSettings`).
+ */
+export async function lockLiveBoardSettings(
+  tx: MoveDb,
+  userId: number,
+  boardId: number,
+  sessionVersion?: number,
+): Promise<{ user: User; board: Board } | null> {
+  const [user] = await tx.select().from(users).where(eq(users.id, userId)).for("share");
+  const [board] = await tx.select().from(boards).where(trashAnd(activeRows.boards, eq(boards.id, boardId))).for("update");
+  if (
+    !user?.isActive ||
+    user.isSystem ||
+    (sessionVersion !== undefined && user.sessionVersion !== sessionVersion) ||
+    !board ||
+    board.inventoryBoardId != null ||
+    !(await canConfigureBoardSettings(user, board, tx))
+  ) return null;
   return { user, board };
 }
 
 /**
  * Liest die handelnde Person in der schreibenden Transaktion neu (FOR SHARE): Eine
- * Herabstufung oder Deaktivierung während langsamer Vorarbeit wird nicht überholt.
+ * Herabstufung, Deaktivierung oder beendete Sitzung während langsamer Vorarbeit wird nicht überholt.
  */
-export async function isLiveAdmin(tx: MoveDb, userId: number): Promise<boolean> {
-  const [live] = await tx.select({ role: users.role, isActive: users.isActive, isSystem: users.isSystem }).from(users).where(eq(users.id, userId)).for("share");
-  return !!live?.isActive && !live.isSystem && live.role === "admin";
+export async function isLiveAdmin(tx: MoveDb, userId: number, sessionVersion?: number): Promise<boolean> {
+  const [live] = await tx
+    .select({ role: users.role, isActive: users.isActive, isSystem: users.isSystem, sessionVersion: users.sessionVersion })
+    .from(users)
+    .where(eq(users.id, userId))
+    .for("share");
+  return (
+    !!live?.isActive &&
+    !live.isSystem &&
+    live.role === "admin" &&
+    (sessionVersion === undefined || live.sessionVersion === sessionVersion)
+  );
+}
+
+/** Wie isLiveAdmin, aber für Admin oder Template-Verwalter. */
+export async function isLiveTemplateManager(tx: MoveDb, userId: number, sessionVersion?: number): Promise<boolean> {
+  const [live] = await tx
+    .select({ role: users.role, isActive: users.isActive, isSystem: users.isSystem, sessionVersion: users.sessionVersion })
+    .from(users)
+    .where(eq(users.id, userId))
+    .for("share");
+  return (
+    !!live?.isActive &&
+    !live.isSystem &&
+    (live.role === "admin" || live.role === "template_manager") &&
+    (sessionVersion === undefined || live.sessionVersion === sessionVersion)
+  );
 }
 
 /** Office rules never grant read access and never restrict stronger write grants. */

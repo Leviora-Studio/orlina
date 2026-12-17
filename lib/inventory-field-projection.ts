@@ -38,24 +38,56 @@ export function maskInventoryItemDetail<
     lendable: boolean;
     availability: "available" | "lent" | "not_lendable";
     availableQuantity: number;
+    lentQuantity?: number;
+    loanStatusId?: number | null;
+    loanStatusName?: string | null;
   },
 >(
   item: T,
   visible: ReadonlySet<string>,
   canEdit: boolean,
-): Omit<T, "condition" | "lendable" | "availability" | "availableQuantity"> & {
+): Omit<
+  T,
+  | "condition"
+  | "lendable"
+  | "availability"
+  | "availableQuantity"
+  | "lentQuantity"
+  | "loanStatusId"
+  | "loanStatusName"
+> & {
   condition: T["condition"] | null;
   lendable: boolean | null;
   availability: DisplayAvailability | null;
   availableQuantity: number | null;
+  lentQuantity: number | null;
 } {
   const masked = maskHiddenInventoryFields(item, visible);
+  const {
+    condition: maskedCondition,
+    lendable: maskedLendable,
+    availability: _maskedAvailability,
+    availableQuantity: maskedAvailableQuantity,
+    lentQuantity: maskedLentQuantity,
+    loanStatusId: _retiredLoanStatusId,
+    loanStatusName: _retiredLoanStatusName,
+    ...rest
+  } = masked;
+  void _maskedAvailability;
+  void _retiredLoanStatusId;
+  void _retiredLoanStatusName;
   return {
-    ...masked,
-    condition: visible.has("condition") ? masked.condition : null,
-    lendable: visible.has("lendable") ? masked.lendable : null,
+    ...rest,
+    condition: visible.has("condition") ? maskedCondition : null,
+    lendable: visible.has("lendable") ? maskedLendable : null,
     availability: projectDisplayAvailability(item, visible),
-    availableQuantity: visible.has("availability") || canEdit ? masked.availableQuantity : null,
+    availableQuantity: visible.has("availability") || canEdit ? maskedAvailableQuantity : null,
+    lentQuantity:
+      maskedLentQuantity === undefined
+        ? null
+        : visible.has("availability") || canEdit
+          ? maskedLentQuantity
+          : null,
   };
 }
 

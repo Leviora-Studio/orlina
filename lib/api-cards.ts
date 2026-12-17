@@ -217,17 +217,14 @@ async function buildCardValues(
   if ("applicantNote" in input) v.applicantNote = input.applicantNote ?? null;
   if ("archived" in input) {
     // Das Web kennt KEIN manuelles Archivieren (nur den Done-Spalten-Scheduler).
-    // Wiederherstellen (archived=false) darf im Web jedes Board-Mitglied → erlaubt.
+    // Wiederherstellen (archived=false) wird erst unter Kartensperre auf tatsächlich
+    // archivierte Karten normaler Boards angewendet (kein Löschen von doneSince auf aktiven Karten).
     if (input.archived === true) {
       return fail(
         400,
         "Manuelles Archivieren ist nicht möglich (nur Wiederherstellen).",
       );
     }
-    v.archivedAt = null;
-    // Done-Archiv-Uhr zurücksetzen, sonst würde der Sweep eine in der
-    // Done-Spalte wiederhergestellte Karte sofort wieder archivieren.
-    v.doneSince = null;
   }
 
   if ("statusId" in input && input.statusId != null) {
@@ -479,6 +476,12 @@ export async function updateCardViaApi(
   const statusOnly = Object.keys(input).length === 1 && typeof input.statusId === "number";
   if (!fullWrite && (!statusOnly || !(await canMoveBoardCard(user, board, card, input.statusId!)))) return fail(403, "Nur ausdrücklich erlaubte Statuswechsel sind zulässig.");
   if (card.lockedAt && Object.keys(input).some(key => !["statusId", "position"].includes(key))) return fail(409, new CardFrozenError().message);
+  if (card.archivedAt != null && card.lockedAt != null && "statusId" in input && input.statusId != null && input.statusId !== card.statusId) {
+    return fail(409, "Diese Karte liegt im Archiv und ist dauerhaft gesperrt.");
+  }
+  if (input.archived === false && card.archivedAt != null && (board.isApplicationBoard || board.inventoryBoardId != null)) {
+    return fail(409, "Auf diesem Board können archivierte Karten nicht wiederhergestellt werden.");
+  }
   if (lockedSubmissionKeys(input, PORTAL_SUBMISSION_API_KEYS).length && await isPortalCard(card.id)) return fail(409, PORTAL_SUBMISSION_LOCKED_MESSAGE);
   if ("title" in input && (!input.title || !input.title.trim()))
     return fail(400, "Feld 'title' darf nicht leer sein.");
@@ -509,13 +512,14 @@ export async function updateCardViaApi(
   }
 
   const wantsReposition = requestedStatusId != null || "position" in input;
+  const wantsUnarchive = input.archived === false;
 
-  if (Object.keys(update).length === 0 && !wantsReposition && !input.budgetPositions && assigneeUserIds === undefined) {
+  if (Object.keys(update).length === 0 && !wantsReposition && !wantsUnarchive && !input.budgetPositions && assigneeUserIds === undefined) {
     return { ok: true, value: card }; // nichts zu tun
   }
 
   let committedMove: { id: number; name: string } | null = null;
-  update.updatedAt = new Date();
+  const hasExplicitFieldUpdate = Object.keys(update).length > 0;
   try { committedMove = await db.transaction(async (tx): Promise<{ id: number; name: string } | null> => {
     // Rechte, Token-Board und Felder wurden für das bisherige Board geprüft: eine zwischenzeitlich
     // (Jahresübertrag) verschobene Karte wird nicht auf ihrem neuen Board geändert. Die
@@ -537,11 +541,23 @@ export async function updateCardViaApi(
     if (locked.lockedAt && Object.keys(input).some(key => !["statusId", "position"].includes(key))) throw new CardFrozenError();
     const fresh = await guardBudgetCardUpdate(tx, card.id, update, board.id);
     const visible = await recheckFieldsAndAccount(tx, liveBoard, input, update.accountId, fresh.accountId);
+    let unarchived = false;
+    if (wantsUnarchive && fresh.archivedAt != null) {
+      if (liveBoard.isApplicationBoard || liveBoard.inventoryBoardId != null) {
+        throw new CardMoveRejected("Auf diesem Board können archivierte Karten nicht wiederhergestellt werden.");
+      }
+      update.archivedAt = null;
+      if (requestedStatusId == null) update.doneSince = null;
+      unarchived = true;
+    }
     // Zielspalte unter FOR SHARE prüfen und sperren: eine parallele Spaltenlöschung darf die
     // Schutzprüfungen nicht umgehen und keinen FK-500 erzeugen.
     let oldStatusName = "?";
     let move: { id: number; name: string } | null = null;
     if (requestedStatusId != null) {
+      if (fresh.archivedAt != null && fresh.lockedAt != null) {
+        throw new CardMoveRejected("Diese Karte liegt im Archiv und ist dauerhaft gesperrt.");
+      }
       const [targetStatus] = await tx
         .select({ id: boardStatuses.id, name: boardStatuses.name })
         .from(boardStatuses)
@@ -558,17 +574,26 @@ export async function updateCardViaApi(
         .where(trashAnd(activeRows.boardStatuses, eq(boardStatuses.id, fresh.statusId)))
         .limit(1);
       oldStatusName = oldStatus?.name ?? "?";
-      update.doneSince = doneSinceForStatus(effectiveDoneStatusId(liveBoard), targetStatus.id, fresh.doneSince);
+      // Wie im Web: Statuswechsel einer ungesperrten archivierten Karte aktiviert sie wieder
+      // (keine unsichtbare Phantom-Karte in der Zielspalte); Leih-Systemboards bleiben unberührt.
+      if (fresh.archivedAt != null && !fresh.lockedAt && liveBoard.inventoryBoardId == null) {
+        update.archivedAt = null;
+        unarchived = true;
+      }
+      update.doneSince = doneSinceForStatus(effectiveDoneStatusId(liveBoard), targetStatus.id, unarchived ? null : fresh.doneSince);
       if (!fresh.lockedAt) update.resubmittedAt = null; // Statuswechsel hebt „Nachgereicht" auf
       move = targetStatus;
     }
     if (input.budgetPositions) await writeBudgetPositions(tx, fresh, input.budgetPositions, input.budgetRevision!, visible);
-    if (Object.keys(update).length > 0) {
+    const hasCardWrite = hasExplicitFieldUpdate || unarchived || move != null;
+    if (hasCardWrite) {
+      update.updatedAt = new Date();
       await tx.update(cards).set(update).where(eq(cards.id, card.id));
     }
-    // Zielspalte aus dem frischen Stand: Ein paralleler Spaltenwechsel darf keine veraltete
-    // Spalte neu nummerieren; archivierte Karten werden nicht in aktive Positionen einsortiert.
-    if (wantsReposition && fresh.archivedAt == null) {
+    // Zielspalte aus dem frischen Stand und dem Zustand NACH der Wiederherstellung:
+    // Eine kombinierte Wiederherstellung+Positionierung sortiert ein; archivierte Karten nicht.
+    const isArchivedAfter = unarchived ? false : fresh.archivedAt != null;
+    if (wantsReposition && !isArchivedAfter) {
       await repositionCard(tx, board.id, move?.id ?? fresh.statusId, card.id, input.position);
     }
     if (assigneeUserIds !== undefined) {
@@ -577,8 +602,22 @@ export async function updateCardViaApi(
       const detail = assigneeActivityDetail(added.map(nameOf), removed.map(nameOf));
       if (detail) await tx.insert(cardActivity).values({ cardId: card.id, userId: liveUser.id, type: "assignee", detail });
     }
-    // Status- und Deadline-Aktivität atomar in derselben Transaktion mit den gesperrten Werten.
-    if (move) {
+    // Status-, Wiederherstellungs- und Deadline-Aktivität atomar in derselben Transaktion mit den gesperrten Werten.
+    if (unarchived && move) {
+      await tx.insert(cardActivity).values({
+        cardId: card.id,
+        userId: liveUser.id,
+        type: "status",
+        detail: `Aus dem Archiv wiederhergestellt: ${oldStatusName} → ${move.name}`,
+      });
+    } else if (unarchived) {
+      await tx.insert(cardActivity).values({
+        cardId: card.id,
+        userId: liveUser.id,
+        type: "status",
+        detail: "Aus dem Archiv wiederhergestellt",
+      });
+    } else if (move) {
       await tx.insert(cardActivity).values({
         cardId: card.id,
         userId: liveUser.id,

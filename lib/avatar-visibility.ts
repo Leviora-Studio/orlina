@@ -93,8 +93,8 @@ export async function canViewAvatar(viewer: User, targetId: number): Promise<boo
           (m.owner_id <> ${v} and not exists (select 1 from meeting_area_managers mm where mm.area_id = m.id and mm.user_id = ${v})
             and (m.owner_id = ${t} or m.id in (select area_id from meeting_area_access where user_id = ${t} or group_id in (select group_id from tg))))
           or exists (select 1 from meetings mt where mt.area_id = m.id and mt.deleted_at is null and mt.owner_id = ${t})
-          or exists (select 1 from meeting_topics tp join meetings mt on mt.id = tp.meeting_id where mt.area_id = m.id and mt.deleted_at is null and tp.deleted_at is null and tp.created_by = ${t})
-          or exists (select 1 from meeting_documents md join meeting_topics tp on tp.id = md.topic_id join meetings mt on mt.id = tp.meeting_id where mt.area_id = m.id and mt.deleted_at is null and tp.deleted_at is null and md.uploaded_by = ${t})
+          or exists (select 1 from meeting_topics tp join meetings mt on mt.id = tp.meeting_id where mt.area_id = m.id and mt.deleted_at is null and tp.deleted_at is null and tp.created_by = ${t} and ((not tp.confidential and (tp.parent_id is null or not exists (select 1 from meeting_topics pt where pt.id = tp.parent_id and pt.confidential))) or m.owner_id = ${v}))
+          or exists (select 1 from meeting_documents md join meeting_topics tp on tp.id = md.topic_id join meetings mt on mt.id = tp.meeting_id where mt.area_id = m.id and mt.deleted_at is null and tp.deleted_at is null and md.uploaded_by = ${t} and ((not tp.confidential and (tp.parent_id is null or not exists (select 1 from meeting_topics pt where pt.id = tp.parent_id and pt.confidential))) or m.owner_id = ${v}))
         ))
       or exists (select 1 from cashbooks k where k.deleted_at is null
         and (${archiveReader} or k.account_id is null or not exists (

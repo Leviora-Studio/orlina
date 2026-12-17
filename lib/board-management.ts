@@ -48,7 +48,7 @@ async function setManager(actor: User, kind: ManagementKind, boardId: number, us
     const [board] = await tx.select({ ownerId: resource.ownerId, system: systemBoard(kind) }).from(resource).where(and(eq(resource.id, boardId),isNull(resource.deletedAt))).for("update");
     const [liveActor] = await tx.select().from(users).where(eq(users.id, actor.id)).for("share");
     const [owner] = ownersTable ? await tx.select().from(ownersTable).where(and(eq(ownersTable.boardId, boardId), eq(ownersTable.userId, actor.id))) : [];
-    if (!board || board.system || !liveActor?.isActive ||
+    if (!board || board.system || !liveActor?.isActive || liveActor.isSystem || liveActor.sessionVersion !== actor.sessionVersion ||
       (liveActor.role !== "admin" && board.ownerId !== actor.id && !owner)) {
       throw new BoardManagementError("Nur Eigentümer und Admins dürfen Verwaltungsrechte vergeben oder entziehen.");
     }

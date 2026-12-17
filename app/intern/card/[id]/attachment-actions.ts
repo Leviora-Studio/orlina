@@ -39,8 +39,8 @@ async function access(cardId: number) {
  * Unter der Kartensperre: Die Karte liegt noch auf demselben Board, ist nicht dauerhaft gesperrt
  * und die Person darf dort live schreiben (auch nach Deaktivierung/Herabstufung oder Übertrag).
  */
-async function stillWritable(tx: Parameters<Parameters<typeof db.transaction>[0]>[0], userId: number, boardId: number, current: { boardId: number; lockedAt: Date | null }) {
-  return !current.lockedAt && !!(await lockLiveBoardWriter(tx, userId, current.boardId, boardId));
+async function stillWritable(tx: Parameters<Parameters<typeof db.transaction>[0]>[0], userId: number, boardId: number, current: { boardId: number; lockedAt: Date | null }, sessionVersion?: number) {
+  return !current.lockedAt && !!(await lockLiveBoardWriter(tx, userId, current.boardId, boardId, sessionVersion));
 }
 const NOT_WRITABLE: State = { error: "Das Ticket kann nicht mehr bearbeitet werden. Bitte neu laden." };
 
@@ -51,7 +51,7 @@ export async function createAttachmentFolderAction(cardId: number, _prev: State,
   const result = await db.transaction(async (tx): Promise<State> => {
     const [current] = await tx.select().from(cards).where(trashAnd(activeRows.cards, eq(cards.id, card.id))).for("update");
     if (!current) return { error: "Das Ticket wurde gelöscht." };
-    if (!(await stillWritable(tx, user.id, card.boardId, current))) return NOT_WRITABLE;
+    if (!(await stillWritable(tx, user.id, card.boardId, current, user.sessionVersion))) return NOT_WRITABLE;
     const liveVisible = await getVisibleFieldKeys(current.boardId, tx);
     if (!hasVisibleAttachmentField(liveVisible)) return { error: "Auf diesem Board sind keine Dateifelder aktiviert." };
     const folders = await tx.select().from(attachmentFolders).where(trashAnd(activeRows.attachmentFolders, eq(attachmentFolders.cardId, card.id)));
@@ -83,7 +83,7 @@ export async function organizeAttachmentAction(cardId: number, attachmentId: num
   const result = await db.transaction(async (tx): Promise<State> => {
     const [currentCard] = await tx.select().from(cards).where(trashAnd(activeRows.cards, eq(cards.id, card.id))).for("update");
     if (!currentCard) return { error: "Das Ticket wurde gelöscht." };
-    if (!(await stillWritable(tx, user.id, card.boardId, currentCard))) return NOT_WRITABLE;
+    if (!(await stillWritable(tx, user.id, card.boardId, currentCard, user.sessionVersion))) return NOT_WRITABLE;
     // Feldsichtbarkeit live (die Board-Zeile ist FOR SHARE gesperrt).
     const visible = await getVisibleFieldKeys(card.boardId, tx);
     const [att] = await tx.select().from(attachments).where(trashAnd(activeRows.attachments, and(eq(attachments.id, attachmentId), eq(attachments.cardId, card.id)))).for("update");

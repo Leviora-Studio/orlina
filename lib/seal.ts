@@ -42,7 +42,7 @@ async function store(user: User, input: { p12: Buffer; passphrase: string; sourc
   if (info.notBefore.getTime() > Date.now()) throw new SealError("Das Zertifikat ist noch nicht gültig.");
   return db.transaction(async (tx) => {
     await tx.execute(sql`SELECT pg_advisory_xact_lock(${0x5345414c})`);
-    if (!await isLiveAdmin(tx, user.id)) throw new SealError("Nur Administrationskonten dürfen Siegelzertifikate verwalten.");
+    if (!await isLiveAdmin(tx, user.id, user.sessionVersion)) throw new SealError("Nur Administrationskonten dürfen Siegelzertifikate verwalten.");
     const [duplicate] = await tx.select({ id: sealCertificates.id }).from(sealCertificates).where(eq(sealCertificates.fingerprintSha256, fingerprint));
     if (duplicate) throw new SealError("Dieses Zertifikat ist bereits hinterlegt.");
     // Ein neues Zertifikat gilt nur für neue Anträge; das bisherige wird stillgelegt.
@@ -115,7 +115,7 @@ export async function markSealCompromised(user: User, id: number): Promise<void>
   requireAdmin(user);
   const now = new Date();
   await db.transaction(async (tx) => {
-    if (!await isLiveAdmin(tx, user.id)) throw new SealError("Nur Administrationskonten dürfen Siegelzertifikate verwalten.");
+    if (!await isLiveAdmin(tx, user.id, user.sessionVersion)) throw new SealError("Nur Administrationskonten dürfen Siegelzertifikate verwalten.");
     const [row] = await tx.select().from(sealCertificates).where(eq(sealCertificates.id, id)).for("update");
     if (!row) throw new SealError("Zertifikat nicht gefunden.");
     if (row.compromisedAt) return;
@@ -142,5 +142,5 @@ export async function activeSealCertificate(): Promise<SealCertificate | null> {
 export async function sealPdf(pdf: Buffer, certificate: SealCertificate, reason = "Eingangssiegel Orlina"): Promise<Buffer> {
   const p12 = Buffer.from(decryptSecret(certificate.p12Enc), "base64");
   const passphrase = decryptSecret(certificate.passEnc);
-  return signPdf(pdf, { p12, passphrase, signerName: certificate.subject, dateLabel: "", reason, certify: 1 });
+  return signPdf(pdf, { p12, passphrase, signerName: certificate.subject, dateLabel: "", reason, certify: 1, priority: "public" });
 }

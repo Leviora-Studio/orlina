@@ -31,7 +31,7 @@ export async function saveApplicationSettings(user: User, input: { revision: num
     catch { throw new PortalSettingsError("Bitte einen gültigen Link zur Datenschutzerklärung (http/https) eingeben."); }
   }
   return db.transaction(async (tx) => {
-    if (!(await isLiveAdmin(tx, user.id))) throw new PortalSettingsError("Nur Administrationskonten verwalten das Antragsportal.");
+    if (!(await isLiveAdmin(tx, user.id, user.sessionVersion))) throw new PortalSettingsError("Nur Administrationskonten verwalten das Antragsportal.");
     const [current] = await tx.select().from(applicationSettings).where(eq(applicationSettings.id, 1)).for("update");
     if (!current || current.revision !== input.revision) throw new PortalSettingsError("Die Einstellungen wurden inzwischen geändert. Bitte neu laden.");
     const changed = current.declarationText !== text;
@@ -70,7 +70,7 @@ export async function setOfferThreshold(user: User, locationId: number, cents: n
   if (!user.isActive || user.role !== "admin") throw new PortalSettingsError("Nur Administrationskonten verwalten Standorte.");
   if (!Number.isSafeInteger(cents) || cents < 0 || cents > 100_000_000) throw new PortalSettingsError("Bitte einen Betrag zwischen 0 € und 1.000.000 € eingeben.");
   await db.transaction(async (tx) => {
-    if (!(await isLiveAdmin(tx, user.id))) throw new PortalSettingsError("Nur Administrationskonten verwalten Standorte.");
+    if (!(await isLiveAdmin(tx, user.id, user.sessionVersion))) throw new PortalSettingsError("Nur Administrationskonten verwalten Standorte.");
     const [row] = await tx.update(locations).set({ offerThresholdCents: cents }).where(and(activeRows.locations, eq(locations.id, locationId), eq(locations.module, "finance"))).returning({ id: locations.id });
     if (!row) throw new PortalSettingsError("Standort nicht gefunden.");
   });

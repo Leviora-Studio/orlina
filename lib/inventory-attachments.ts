@@ -124,7 +124,11 @@ export async function addInventoryAttachment(
  * „changed": Die Datei wurde zwischenzeitlich ersetzt (z. B. PDF-Bearbeitung);
  * es wird nichts gelöscht.
  */
-export async function deleteInventoryAttachment(id: number, actorUserId: number): Promise<"deleted" | "missing" | "changed" | "forbidden"> {
+export async function deleteInventoryAttachment(
+  id: number,
+  actorUserId: number,
+  sessionVersion?: number,
+): Promise<"deleted" | "missing" | "changed" | "forbidden"> {
   const [row] = await db
     .select()
     .from(inventoryAttachments)
@@ -143,7 +147,7 @@ export async function deleteInventoryAttachment(id: number, actorUserId: number)
       .from(inventoryItems)
       .where(trashAnd(activeRows.inventoryItems, eq(inventoryItems.id, row.itemId)))
       .for("share");
-    if (!item || !(await lockLiveInventoryWriter(tx, actorUserId, item.boardId))) return "forbidden" as const;
+    if (!item || !(await lockLiveInventoryWriter(tx, actorUserId, item.boardId, sessionVersion))) return "forbidden" as const;
     const [gone] = await tx
       .delete(inventoryAttachments)
       .where(and(eq(inventoryAttachments.id, id), eq(inventoryAttachments.path, row.path)))

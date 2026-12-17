@@ -13,16 +13,20 @@ import { Icon } from "@/components/ui/Icon";
 import { PageHeader } from "@/components/ui/PageHeader";
 import { Badge } from "@/components/ui/Badge";
 import { EmptyState } from "@/components/ui/EmptyState";
-import { and, asc, eq, isNull, isNotNull } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, isNotNull } from "drizzle-orm";
 import { db } from "@/lib/db";
-import { cards, boardCardFields, boardStatuses } from "@/lib/db/schema";
+import { applicationReplacements, cards, boardCardFields, boardStatuses } from "@/lib/db/schema";
 import {
+  canAccessBoard,
   canConfigureBoardSettings,
   canEditBoard,
+  getBoardById,
   getOfficeMoveRules,
   getBoardMemberUsers,
   requireBoardAccess,
 } from "@/lib/authz";
+import { getVisibleFieldKeys } from "@/lib/board-fields";
+import { boardAllowedAccountIds } from "@/lib/fiscal-years";
 import { canConfigureInventorySettings, getInventoryBoardById } from "@/lib/inventory";
 import { getPriorities } from "@/lib/priorities";
 import { getAccounts } from "@/lib/accounts";
@@ -81,6 +85,7 @@ export default async function BoardPage({
       lockedAt: cards.lockedAt,
       withdrawnAt: cards.withdrawnAt,
       withdrawalReason: cards.withdrawalReason,
+      withdrawalSource: cards.withdrawalSource,
       amendedAt: cards.amendedAt,
       amendmentSeenAt: cards.amendmentSeenAt,
       eventDate: cards.eventDate,
@@ -111,6 +116,36 @@ export default async function BoardPage({
     .orderBy(asc(boardCardFields.position));
   const visible = fieldRows.map((r) => r.k);
   const visibleSet = new Set(visible);
+
+  // Ersatz-Begründungen dynamisch aus application_replacements mit live Board-Zugriff und
+  // live Sichtbarkeit des Felds „Antragsnummer“ auflösen (keine fremden Nummern im Board-Payload).
+  const replacementCardIds = cardRows
+    .filter((row) => row.withdrawnAt != null && row.withdrawalSource === "replacement" && row.statusId !== board.withdrawnStatusId)
+    .map((row) => row.id);
+  const replacementLabelByCardId = new Map<number, string>();
+  if (replacementCardIds.length) {
+    const repRows = await db
+      .select({ oldCardId: applicationReplacements.oldCardId, newBoardId: cards.boardId, newNumber: cards.number })
+      .from(applicationReplacements)
+      .innerJoin(cards, trashAnd(activeRows.cards, eq(cards.id, applicationReplacements.newCardId)))
+      .where(inArray(applicationReplacements.oldCardId, replacementCardIds));
+    const boardNumberAllowed = new Map<number, boolean>();
+    for (const rep of repRows) {
+      if (replacementLabelByCardId.has(rep.oldCardId)) continue;
+      let allow = boardNumberAllowed.get(rep.newBoardId);
+      if (allow === undefined) {
+        const readable = rep.newBoardId === board.id
+          ? true
+          : await getBoardById(rep.newBoardId).then((target) => !!target && canAccessBoard(user, target));
+        allow = readable && (await getVisibleFieldKeys(rep.newBoardId)).has("number");
+        boardNumberAllowed.set(rep.newBoardId, allow);
+      }
+      replacementLabelByCardId.set(
+        rep.oldCardId,
+        allow && rep.newNumber ? `Ersetzt durch Antrag ${rep.newNumber}` : "Ersetzt durch einen neuen Antrag",
+      );
+    }
+  }
 
   // hasAvatar nur freigeben, wenn canViewAvatar das Bild erlaubt (kein Existenzorakel).
   const viewableAvatars = visibleSet.has("assignee")
@@ -160,7 +195,11 @@ export default async function BoardPage({
       priorityId: r.priorityId,
       resubmitted: r.resubmittedAt != null,
       // Antragsportal: zurückgezogen (rot, bis die Karte in der Zurückgezogen-Spalte liegt) und neue Fassung.
-      withdrawn: r.withdrawnAt != null && r.statusId !== board.withdrawnStatusId ? (r.withdrawalReason || "ohne Begründung") : null,
+      withdrawn: r.withdrawnAt != null && r.statusId !== board.withdrawnStatusId
+        ? (r.withdrawalSource === "replacement"
+            ? (replacementLabelByCardId.get(r.id) ?? "Ersetzt durch einen neuen Antrag")
+            : (r.withdrawalReason || "ohne Begründung"))
+        : null,
       amended: r.amendedAt != null && (r.amendmentSeenAt == null || r.amendmentSeenAt < r.amendedAt),
       pendingLock: board.isApplicationBoard && !r.lockedAt && !!statuses.find(s => s.id === r.statusId)?.isLockColumn,
       deadline: r.deadline,
@@ -198,6 +237,18 @@ export default async function BoardPage({
 
   const headerLink = "btn-secondary px-3 lg:px-4";
   const boardArchived = await isFiscalYearArchived(board.fiscalYearId);
+  // Client-Props für Neuanlage: Kontenauswahl nur bei sichtbarem Kontofeld, gefiltert auf
+  // erlaubte Konten des Boards; auf Leih-Systemboards ist keine manuelle Kartenanlage möglich.
+  const canCreateCard = canEdit && board.inventoryBoardId == null;
+  const allowedAccountIds = canCreateCard && visibleSet.has("account") ? await boardAllowedAccountIds(board) : null;
+  const newCardAccounts = !canCreateCard || !visibleSet.has("account")
+    ? []
+    : allowedAccountIds !== null
+      ? accounts.filter((a) => allowedAccountIds.includes(a.id))
+      : accounts;
+  const newCardDefaultAccountId = visibleSet.has("account") && board.defaultAccountId != null && newCardAccounts.some((a) => a.id === board.defaultAccountId)
+    ? board.defaultAccountId
+    : null;
   return (
     <div>
       {(board.closedAt || boardArchived) && <div className="mb-4"><ClosedNotice closedAt={board.closedAt} archived={boardArchived} what="Dieses Antragsboard" /></div>}
@@ -241,12 +292,12 @@ export default async function BoardPage({
                 <span className="hidden lg:inline">Einstellungen</span>
               </Link>
             ))}
-          {canEdit && <NewCardButton
+          {canCreateCard && <NewCardButton
             boardId={boardId}
             visible={visible}
             priorities={priorities}
-            accounts={accounts}
-            defaultAccountId={board.defaultAccountId}
+            accounts={newCardAccounts}
+            defaultAccountId={newCardDefaultAccountId}
             currentUser={{
               id: user.id,
               username: user.username,

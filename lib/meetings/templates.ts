@@ -7,6 +7,8 @@ import {asc,and,eq,sql} from "drizzle-orm";
 import {db} from "@/lib/db";
 import {meetingAreaTemplates,meetingAreas,users,type User} from "@/lib/db/schema";
 import {canManageTemplates} from "@/lib/auth";
+import {isLiveTemplateManager} from "@/lib/authz";
+import {isDbId} from "@/lib/db-id";
 import {sanitizeSingleLine,sanitizeMultiLine} from "@/lib/text";
 import {MeetingError,requireArea,lockAreaSettings,canManageArea} from "./access";
 import {defaultTopicsInput,type DefaultTopic} from "./presets";
@@ -16,11 +18,15 @@ function revision(value:number){if(!Number.isSafeInteger(value)||value<0)throw n
 export async function meetingTemplates(user:User){if(!user.isActive)throw new MeetingError("Kein Zugriff.");return db.select().from(meetingAreaTemplates).where(activeRows.meetingAreaTemplates).orderBy(asc(meetingAreaTemplates.name));}
 export async function saveMeetingTemplate(user:User,id:number|null,name:string,description:string,raw:unknown,rev:number){
  manager(user);revision(rev);name=sanitizeSingleLine(name);description=sanitizeMultiLine(description);
+ if(id!=null&&!isDbId(id))throw new MeetingError("Die Vorlage ist nicht verfügbar.");
  if(!name||name.length>120||description.length>5000)throw new MeetingError("Bitte einen gültigen Vorlagennamen und eine Beschreibung angeben.");
  const values={name,description,topics:topics(raw)};
- if(id==null){const [created]=await db.insert(meetingAreaTemplates).values(values).returning();return created.id;}
- const updated=await db.update(meetingAreaTemplates).set({...values,revision:sql`${meetingAreaTemplates.revision}+1`}).where(and(eq(meetingAreaTemplates.id,id),eq(meetingAreaTemplates.revision,rev))).returning({id:meetingAreaTemplates.id});
- if(!updated.length)throw new MeetingError("Die Vorlage wurde zwischenzeitlich geändert. Bitte neu laden.");return id;
+ return db.transaction(async tx=>{
+  if(!await isLiveTemplateManager(tx,user.id,user.sessionVersion))throw new MeetingError("Vorlagenverwaltung erfordert Admin- oder Vorlagenverwalterrechte.");
+  if(id==null){const [created]=await tx.insert(meetingAreaTemplates).values(values).returning();return created.id;}
+  const updated=await tx.update(meetingAreaTemplates).set({...values,revision:sql`${meetingAreaTemplates.revision}+1`}).where(and(eq(meetingAreaTemplates.id,id),eq(meetingAreaTemplates.revision,rev))).returning({id:meetingAreaTemplates.id});
+  if(!updated.length)throw new MeetingError("Die Vorlage wurde zwischenzeitlich geändert. Bitte neu laden.");return id;
+ });
 }
 export async function deleteMeetingTemplate(user:User,id:number,rev:number,entityName?:unknown){
   manager(user); revision(rev);

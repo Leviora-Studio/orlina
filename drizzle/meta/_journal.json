@@ -1009,6 +1009,13 @@
       "when": 1797519600000,
       "tag": "0143_security_round8",
       "breakpoints": true
+    },
+    {
+      "idx": 144,
+      "version": "7",
+      "when": 1797606000000,
+      "tag": "0144_security_round10",
+      "breakpoints": true
     }
   ]
 }

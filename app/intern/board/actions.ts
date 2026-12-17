@@ -105,17 +105,17 @@ export async function moveCardAction(
     // inzwischen gesperrtes Board wirken auch auf eine bereits laufende Anfrage.
     const [liveUser] = await tx.select().from(users).where(eq(users.id, user.id)).for("share");
     const [liveBoard] = await tx.select().from(boards).where(trashAnd(activeRows.boards, eq(boards.id, board.id))).for("share");
-    if (!fresh || !liveUser || !liveBoard || !(await canMoveBoardCard(liveUser, liveBoard, fresh, statusId, tx))) throw new Error("Dieser Statuswechsel ist nicht mehr erlaubt. Bitte neu laden.");
+    if (!fresh || !liveUser?.isActive || liveUser.isSystem || liveUser.sessionVersion !== user.sessionVersion || !liveBoard || !(await canMoveBoardCard(liveUser, liveBoard, fresh, statusId, tx))) throw new Error("Dieser Statuswechsel ist nicht mehr erlaubt. Bitte neu laden.");
     if (fresh.archivedAt != null) throw new Error("Diese Karte ist archiviert. Bitte zuerst aus dem Archiv wiederherstellen.");
     fullWrite = await canEditBoard(liveUser, liveBoard, tx);
     if (!fullWrite && fresh.statusId !== card.statusId) throw new Error("Die Karte wurde zwischenzeitlich verschoben. Bitte neu laden.");
     previousStatusId = fresh.statusId;
     statusChanged = fresh.statusId !== statusId;
-    const finalError = statusChanged ? await bookedFinalStatusError(cardId, board, statusId, tx) : null;
+    const finalError = statusChanged ? await bookedFinalStatusError(cardId, liveBoard, statusId, tx) : null;
     if (finalError) throw new Error(finalError);
     // Leihboard: Erreicht die Karte die Ausleih-Spalte, muss der Bestand unter
     // denselben Sperren wie bei Anfragen noch frei sein (keine Überbuchung).
-    const loanError = statusChanged && board.inventoryBoardId != null ? await loanCardMoveError(tx, cardId, statusId) : null;
+    const loanError = statusChanged && liveBoard.inventoryBoardId != null ? await loanCardMoveError(tx, cardId, statusId) : null;
     if (loanError) throw new Error(loanError);
     if (statusChanged) {
       await tx
@@ -125,7 +125,7 @@ export async function moveCardAction(
           statusId,
           updatedAt: new Date(),
           ...(fresh.lockedAt ? {} : { resubmittedAt: null }),
-          doneSince: doneSinceForStatus(effectiveDoneStatusId(board), statusId, fresh.doneSince),
+          doneSince: doneSinceForStatus(effectiveDoneStatusId(liveBoard), statusId, fresh.doneSince),
         })
         .where(eq(cards.id, cardId));
     }
@@ -195,38 +195,43 @@ export async function createBlankCardAction(
     .limit(1);
   if (!firstStatus) return { error: "Board hat keine Spalten." };
 
-  const [maxRow] = await db
-    .select({ m: sql<number>`coalesce(max(${cards.position}), -1)` })
-    .from(cards)
-    .where(trashAnd(activeRows.cards, and(eq(cards.boardId, boardId), eq(cards.statusId, firstStatus.id))));
-
-  const position = (maxRow?.m ?? -1) + 1;
-  // Karte + Aktivitätseintrag atomar anlegen; Token-Kollision wird durch
-  // erneutes Würfeln abgefangen, sonst freundliche Fehlermeldung.
   let newId: number | undefined;
   try {
     for (let attempt = 0; ; attempt++) {
       try {
         newId = await db.transaction(async (tx) => {
-          // Live (FOR SHARE): kein Anlegen nach Deaktivierung, entzogener Freigabe oder Jahresabschluss.
-          if (!(await lockLiveBoardWriter(tx, user.id, boardId))) throw new Error("write-revoked");
+          // Live (FOR SHARE): kein Anlegen nach Deaktivierung, Sitzungswiderruf, entzogener Freigabe oder Jahresabschluss.
+          const live = await lockLiveBoardWriter(tx, user.id, boardId, boardId, user.sessionVersion);
+          if (!live || live.board.inventoryBoardId != null) throw new Error("write-revoked");
+          const [liveFirstStatus] = await tx
+            .select({ id: boardStatuses.id })
+            .from(boardStatuses)
+            .where(trashAnd(activeRows.boardStatuses, eq(boardStatuses.boardId, live.board.id)))
+            .orderBy(asc(boardStatuses.position))
+            .limit(1);
+          if (!liveFirstStatus) throw new Error("no-status");
+          const [liveMaxRow] = await tx
+            .select({ m: sql<number>`coalesce(max(${cards.position}), -1)` })
+            .from(cards)
+            .where(trashAnd(activeRows.cards, and(eq(cards.boardId, live.board.id), eq(cards.statusId, liveFirstStatus.id))));
+          const livePosition = (liveMaxRow?.m ?? -1) + 1;
           const [c] = await tx
             .insert(cards)
             .values({
-              boardId,
-              statusId: firstStatus.id,
+              boardId: live.board.id,
+              statusId: liveFirstStatus.id,
               title: "Neue Karte",
               applicant: "",
               token: generateToken(),
-              creatorUserId: user.id,
-              accountId: board.defaultAccountId ?? null,
-              position,
-              doneSince: doneSinceForStatus(effectiveDoneStatusId(board), firstStatus.id, null),
+              creatorUserId: live.user.id,
+              accountId: live.board.defaultAccountId ?? null,
+              position: livePosition,
+              doneSince: doneSinceForStatus(effectiveDoneStatusId(live.board), liveFirstStatus.id, null),
             })
             .returning({ id: cards.id });
           await tx.insert(cardActivity).values({
             cardId: c.id,
-            userId: user.id,
+            userId: live.user.id,
             type: "created",
             detail: "Karte erstellt",
           });
@@ -262,7 +267,7 @@ export async function finalizeNewCardAction(cardId: number): Promise<void> {
     const [fresh] = await tx.select({ boardId: cards.boardId, lockedAt: cards.lockedAt }).from(cards)
       .where(trashAnd(activeRows.cards, eq(cards.id, cardId))).for("update");
     // Gesperrte Karten behalten ihre (fehlende) Nummer; der Sperr-Trigger wiese die Vergabe sonst mit einem 500 ab.
-    if (!fresh || fresh.lockedAt || !(await lockLiveBoardWriter(tx, user.id, fresh.boardId, board.id))) return;
+    if (!fresh || fresh.lockedAt || !(await lockLiveBoardWriter(tx, user.id, fresh.boardId, board.id, user.sessionVersion))) return;
     await assignCardNumberTx(tx, board.id, cardId);
   });
   revalidatePath(`/intern/board/${card.boardId}`);

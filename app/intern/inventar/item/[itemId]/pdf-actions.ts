@@ -6,9 +6,10 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { revalidatePath } from "next/cache";
-import { and, eq } from "drizzle-orm";
+import { and, eq, isNotNull } from "drizzle-orm";
 import { db } from "@/lib/db";
-import { inventoryAttachments } from "@/lib/db/schema";
+import { inventoryAttachments, inventoryLoans } from "@/lib/db/schema";
+import { activeRows } from "@/lib/trash-visibility";
 import { requireUser } from "@/lib/auth";
 import { isDbId } from "@/lib/db-id";
 import {
@@ -17,6 +18,7 @@ import {
   lockLiveInventoryWriter,
 } from "@/lib/inventory";
 import { getInventoryItemById } from "@/lib/inventory-items";
+import { getLoanById } from "@/lib/inventory-loans";
 import { getInventoryAttachmentById } from "@/lib/inventory-attachments";
 import { absPath, deleteStoredFile, saveNamedBuffer, withPdfSuffix } from "@/lib/attachments";
 import { rateLimit } from "@/lib/rate-limit";
@@ -27,6 +29,10 @@ import type {
   SavePdfInput,
   SavePdfResult,
 } from "@/app/intern/card/[id]/pdf-actions";
+
+const TERMINAL_LOAN_STATUSES = new Set(["rejected", "withdrawn"]);
+const TERMINAL_LOAN_MSG =
+  "Dateien abgelehnter oder zurückgezogener Vorgänge können nicht mehr bearbeitet werden.";
 
 /**
  * Speichert die im In-App-Viewer vorgenommenen PDF-Änderungen (Freitext +
@@ -62,6 +68,20 @@ export async function saveInventoryPdfEditsAction(
   if (att.mime !== "application/pdf") {
     return { ok: false, error: "Nur PDF-Dateien können bearbeitet werden." };
   }
+  // Vom Entleiher hochgeladene Verträge (uploadedBy === null) bleiben unverändert
+  // erhalten (append-only): In-place-Ersetzen würde die Herkunft überschreiben.
+  if (mode === "replace" && att.kind === "loan_contract" && att.uploadedBy === null) {
+    return {
+      ok: false,
+      error: "Vom Entleiher hochgeladene Verträge können nicht überschrieben werden. Bitte als neue Kopie speichern.",
+    };
+  }
+  if (att.loanId != null) {
+    const loan = await getLoanById(att.loanId);
+    if (!loan || TERMINAL_LOAN_STATUSES.has(loan.status)) {
+      return { ok: false, error: TERMINAL_LOAN_MSG };
+    }
+  }
 
   let pdf: Buffer;
   try {
@@ -91,7 +111,17 @@ export async function saveInventoryPdfEditsAction(
     const beforeSha = await prehashStoredFile("inventory_attachments", att.id, oldPath);
     try {
       await db.transaction(async (tx) => {
-        if (!(await lockLiveInventoryWriter(tx, user.id, board.id))) throw new Error("no-access");
+        if (!(await lockLiveInventoryWriter(tx, user.id, board.id, user.sessionVersion))) throw new Error("no-access");
+        if (att.loanId != null) {
+          const [lockedLoan] = await tx
+            .select({ status: inventoryLoans.status })
+            .from(inventoryLoans)
+            .where(and(activeRows.inventoryLoans, eq(inventoryLoans.id, att.loanId)))
+            .for("share");
+          if (!lockedLoan || TERMINAL_LOAN_STATUSES.has(lockedLoan.status)) {
+            throw new Error("loan-terminal");
+          }
+        }
         const [updated] = await tx
           .update(inventoryAttachments)
           .set({
@@ -101,7 +131,13 @@ export async function saveInventoryPdfEditsAction(
             uploadedAt: new Date(),
             uploadedBy: user.id,
           })
-          .where(and(eq(inventoryAttachments.id, att.id), eq(inventoryAttachments.path, oldPath)))
+          .where(
+            and(
+              eq(inventoryAttachments.id, att.id),
+              eq(inventoryAttachments.path, oldPath),
+              att.kind === "loan_contract" ? isNotNull(inventoryAttachments.uploadedBy) : undefined,
+            ),
+          )
           .returning();
         if (!updated) throw new Error("attachment-changed");
         await logFileEvent(tx, { ...inventoryFileFields(updated), action: signed ? "sign_replace" : "edit_replace", actor: userActor(user.id), sha256: saved.sha256,
@@ -110,6 +146,7 @@ export async function saveInventoryPdfEditsAction(
     } catch (error) {
       await deleteStoredFile(saved.relPath);
       if ((error as Error)?.message === "attachment-changed") return { ok: false, error: "Die PDF-Datei wurde inzwischen geändert oder gelöscht. Bitte neu öffnen." };
+      if ((error as Error)?.message === "loan-terminal") return { ok: false, error: TERMINAL_LOAN_MSG };
       if ((error as Error)?.message === "no-access") return { ok: false, error: "Kein Zugriff." };
       console.error("[inventory-pdf-edit] replace failed:", pdfErrorSummary(error));
       return { ok: false, error: "Die PDF-Datei konnte nicht gespeichert werden." };
@@ -129,7 +166,17 @@ export async function saveInventoryPdfEditsAction(
   let ins: { id: number };
   try {
     ins = await db.transaction(async (tx) => {
-      if (!(await lockLiveInventoryWriter(tx, user.id, board.id))) throw new Error("no-access");
+      if (!(await lockLiveInventoryWriter(tx, user.id, board.id, user.sessionVersion))) throw new Error("no-access");
+      if (att.loanId != null) {
+        const [lockedLoan] = await tx
+          .select({ status: inventoryLoans.status })
+          .from(inventoryLoans)
+          .where(and(activeRows.inventoryLoans, eq(inventoryLoans.id, att.loanId)))
+          .for("share");
+        if (!lockedLoan || TERMINAL_LOAN_STATUSES.has(lockedLoan.status)) {
+          throw new Error("loan-terminal");
+        }
+      }
       // Die Quelle muss unverändert vorhanden sein (sonst entstünde eine Kopie eines gelöschten/ersetzten Stands).
       const [current] = await tx.select({ id: inventoryAttachments.id }).from(inventoryAttachments)
         .where(and(eq(inventoryAttachments.id, att.id), eq(inventoryAttachments.itemId, item.id), eq(inventoryAttachments.path, att.path))).for("update");
@@ -154,6 +201,7 @@ export async function saveInventoryPdfEditsAction(
   } catch (error) {
     await deleteStoredFile(saved.relPath);
     if ((error as Error)?.message === "attachment-changed") return { ok: false, error: "Die PDF-Datei wurde inzwischen geändert oder gelöscht. Bitte neu öffnen." };
+    if ((error as Error)?.message === "loan-terminal") return { ok: false, error: TERMINAL_LOAN_MSG };
     if ((error as Error)?.message === "no-access") return { ok: false, error: "Kein Zugriff." };
     console.error("[inventory-pdf-edit] copy failed:", pdfErrorSummary(error));
     return { ok: false, error: "Die PDF-Datei konnte nicht gespeichert werden." };

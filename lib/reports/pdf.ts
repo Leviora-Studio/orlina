@@ -17,7 +17,7 @@
  * übernommen.
  */
 import { PDFDocument, PDFHexString, PDFName, type PDFRef } from "pdf-lib";
-import { PdfRendererUnavailable } from "@/lib/pdf-render/chromium";
+import { PdfRendererUnavailable, throwIfPdfAborted, withSharedPdfContext } from "@/lib/pdf-render/chromium";
 import { chunkPdf, stampRunningElements, uniquifyFontSubsets, type RunningElements } from "@/lib/pdf-render/compose";
 import { esc, escLines, formatDateTimeDe, htmlDocument, PDF_COLORS } from "@/lib/pdf-render/document";
 import { tableHtml, tablePageFormat, type Table } from "@/lib/export";
@@ -39,6 +39,8 @@ type Bookmark = { title: string; page: number; level: number };
 
 const MAX_IMPORT_BYTES = 300 * 1024 * 1024;
 const MAX_PAGES = 2500;
+/** Kumulative Zeitgrenze über alle Abschnitte eines Reports (inkl. Inhaltsverzeichnis und Kopf-/Fußzeilen). */
+export const REPORT_RENDER_TIMEOUT_MS = 120_000;
 
 const REPORT_CSS = `
   /* Deckblatt */
@@ -364,11 +366,14 @@ export class ReportPdf {
     this.ops.push({ type: "chart", title, subtitle, rows, marker });
   }
 
-  async finish(): Promise<Buffer> {
+  async finish(options?: { signal?: AbortSignal; timeoutMs?: number }): Promise<Buffer> {
     if (!this.ops.some((op) => op.type !== "bookmark")) this.cover("Keine Einträge", "Für diese Auswahl sind keine Unterlagen vorhanden.");
     if (process.env.PDF_RENDERER === "legacy") return this.legacy();
     try {
-      return await this.render();
+      return await withSharedPdfContext(
+        () => this.render(),
+        { timeoutMs: options?.timeoutMs ?? REPORT_RENDER_TIMEOUT_MS, signal: options?.signal },
+      );
     } catch (error) {
       if (!(error instanceof PdfRendererUnavailable)) throw error;
       console.warn(`[pdf] Report: ${error.message} — verwende pdf-lib-Fallback.`);
@@ -407,6 +412,7 @@ export class ReportPdf {
     };
 
     for (const [opIndex, op] of this.ops.entries()) {
+      throwIfPdfAborted();
       const at = out.getPageCount();
       if (op.type === "bookmark") {
         marks.push({ title: op.title, level: op.level, page: at });
@@ -474,6 +480,7 @@ export class ReportPdf {
       marks.splice(marks.findIndex((mark) => mark.page > 0) === -1 ? marks.length : marks.findIndex((mark) => mark.page > 0), 0, { title: "Inhalt", level: 0, page: 1 });
     }
 
+    throwIfPdfAborted();
     const elements: RunningElements = { organization: "Orlina", documentType: this.title, footerTitle: this.title };
     await stampRunningElements(out, [...generated].sort((a, b) => a - b).map((index) => ({ index, elements })), formatDateTimeDe());
 

@@ -85,6 +85,21 @@ const error = json(
   { $ref: "#/components/schemas/ErrorResponse" },
   "Ungültige Eingabe, fehlende Berechtigung oder nicht gefunden.",
 );
+const attachmentBusy = {
+  description:
+    "Gleichzeitigkeitsgrenze für Anhang-Übertragungen erreicht. Client sollte nach `Retry-After` Sekunden erneut anfragen.",
+  headers: {
+    "Retry-After": {
+      description: "Empfohlene Wartezeit in Sekunden.",
+      schema: { type: "integer", minimum: 1 },
+    },
+  },
+  content: {
+    "application/json": {
+      schema: { $ref: "#/components/schemas/ErrorResponse" },
+    },
+  },
+};
 const responses = (schema: object, created = false) => ({
   [created ? 201 : 200]: json(schema),
   400: error,
@@ -271,7 +286,7 @@ export const extraPaths = {
       operationId: "listAssignableUsers",
       summary: "Zuweisbare Nutzer nachschlagen",
       description:
-        "Requires visible assignee or creator field. Only active users with board access; no email, avatar paths or credentials.",
+        "Requires visible assignee or creator field. Tokens with write scope and live board write or settings access on an open board receive active board members; read-only tokens, archive readers, and closed boards receive only active users already visible as creator or assignee on active cards of the board. No email, avatar paths or credentials.",
       parameters: [
         pathId(),
         ...pageParameters,
@@ -431,6 +446,7 @@ export const extraPaths = {
       responses: {
         ...responses(envelope("attachment", ref("Attachment")), true),
         413: error,
+        503: attachmentBusy,
       },
     },
   },
@@ -454,6 +470,7 @@ export const extraPaths = {
         401: error,
         404: error,
         409: { ...error, description: "A sealed application PDF no longer matches its stored checksum and is not delivered." },
+        503: attachmentBusy,
       },
     },
   },

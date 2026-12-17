@@ -297,7 +297,7 @@ paths:
       description: Only live accessible and token-allowed boards. Always paginated. Hidden fields cannot
         match searches, filters or deadline sorting. accountId also matches budget positions.
         Unknown query parameters return 400.
-      parameters: &a26
+      parameters: &a27
         - &a6
           name: limit
           in: query
@@ -316,7 +316,7 @@ paths:
             minimum: 0
             maximum: 1000000
             default: 0
-        - &a13
+        - &a14
           name: q
           in: query
           required: false
@@ -325,7 +325,7 @@ paths:
             maxLength: 200
           description: Literal substring search (case-insensitive) in title and visible number, applicant,
             notes and budget title; % and _ are literal.
-        - &a14
+        - &a15
           name: boardId
           in: query
           required: false
@@ -334,17 +334,17 @@ paths:
           in: query
           required: false
           schema: *a1
-        - &a15
+        - &a16
           name: priorityId
           in: query
           required: false
           schema: *a1
-        - &a16
+        - &a17
           name: accountId
           in: query
           required: false
           schema: *a1
-        - &a17
+        - &a18
           name: assigneeUserId
           in: query
           required: false
@@ -359,13 +359,13 @@ paths:
               - "true"
               - all
             default: "false"
-        - &a18
+        - &a19
           name: unassigned
           in: query
           required: false
           schema:
             type: boolean
-        - &a19
+        - &a20
           name: overdue
           in: query
           required: false
@@ -373,7 +373,7 @@ paths:
             type: boolean
           description: Deadline before today's date in Europe/Berlin, not in the board's done column and not
             archived. Hidden deadlines never match.
-        - &a20
+        - &a21
           name: deadlineBefore
           in: query
           required: false
@@ -381,7 +381,7 @@ paths:
             type: string
             format: date
           description: Exclusive upper bound.
-        - &a21
+        - &a22
           name: deadlineAfter
           in: query
           required: false
@@ -389,7 +389,7 @@ paths:
             type: string
             format: date
           description: Exclusive lower bound.
-        - &a22
+        - &a23
           name: sort
           in: query
           required: false
@@ -421,8 +421,10 @@ paths:
         - Boards
       operationId: listAssignableUsers
       summary: Zuweisbare Nutzer nachschlagen
-      description: Requires visible assignee or creator field. Only active users with board access; no
-        email, avatar paths or credentials.
+      description: Requires visible assignee or creator field. Tokens with write scope and live board
+        write or settings access on an open board receive active board members; read-only tokens,
+        archive readers, and closed boards receive only active users already visible as creator or
+        assignee on active cards of the board. No email, avatar paths or credentials.
       parameters:
         - name: id
           in: path
@@ -855,6 +857,19 @@ paths:
         "409": *a2
         "413": *a2
         "429": *a3
+        "503": &a12
+          description: Gleichzeitigkeitsgrenze für Anhang-Übertragungen erreicht. Client sollte nach
+            `Retry-After` Sekunden erneut anfragen.
+          headers:
+            Retry-After:
+              description: Empfohlene Wartezeit in Sekunden.
+              schema:
+                type: integer
+                minimum: 1
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
   /api/v1/cards/{id}/attachments/{attachmentId}:
     get:
       tags:
@@ -898,6 +913,7 @@ paths:
           description: A sealed application PDF no longer matches its stored checksum and is not delivered.
           content: *a11
         "429": *a3
+        "503": *a12
   /api/v1/cards/{id}/attachments/{attachmentId}/text:
     get:
       tags:
@@ -970,7 +986,7 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/ApiInfo"
-        "401": &a12
+        "401": &a13
           description: "Kein oder ungültiger API-Token. Der Header `Authorization: Bearer …` fehlt, ist
             fehlerhaft, der Token wurde widerrufen oder das Konto ist deaktiviert."
           content:
@@ -1008,7 +1024,7 @@ paths:
                     type: array
                     items:
                       $ref: "#/components/schemas/Board"
-        "401": *a12
+        "401": *a13
         "429": *a3
   /api/v1/boards/{id}:
     get:
@@ -1043,12 +1059,12 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/BoardDetail"
-        "401": *a12
-        "404": &a23
+        "401": *a13
+        "404": &a24
           description: Board nicht gefunden — **oder** der Nutzer hat keinen Zugriff darauf, **oder** der
             Token ist auf andere Boards beschränkt. Bewusst identisch, damit die Existenz fremder
             Boards nicht preisgegeben wird.
-          content: &a27
+          content: &a28
             application/json:
               schema:
                 $ref: "#/components/schemas/ErrorResponse"
@@ -1099,7 +1115,6 @@ paths:
               - all
         - *a6
         - *a7
-        - *a13
         - *a14
         - *a15
         - *a16
@@ -1109,6 +1124,7 @@ paths:
         - *a20
         - *a21
         - *a22
+        - *a23
       responses:
         "200":
           description: Karten des Boards.
@@ -1136,7 +1152,7 @@ paths:
                     applicant: Max Mustermann
                     number: A_0042_2026
                     priorityId: 3
-                    assigneeUserIds: &a24
+                    assigneeUserIds: &a25
                       - 7
                     deadline: 2026-02-01
                     approvedAmountCents: 25000
@@ -1145,7 +1161,7 @@ paths:
                   limit: 50
                   offset: 0
                   hasMore: false
-        "400": &a25
+        "400": &a26
           description: "Ungültige Eingabe: kaputtes JSON, unbekanntes Body-Feld, Schema-Verstoß, ein am Board
             **deaktiviertes** Feld, eine nicht zum Board gehörende `statusId`, eine unbekannte
             `priorityId`/`accountId`, ein für das Board nicht freigegebenes neues `accountId`, ein
@@ -1166,8 +1182,8 @@ paths:
                   summary: Feld am Board deaktiviert
                   value:
                     error: Feld 'budgetTitle' ist auf diesem Board nicht aktiviert.
-        "401": *a12
-        "404": *a23
+        "401": *a13
+        "404": *a24
         "429": *a3
     post:
       tags:
@@ -1219,7 +1235,7 @@ paths:
               schema:
                 $ref: "#/components/schemas/CardEnvelope"
               example:
-                card: &a28
+                card: &a29
                   id: 42
                   budgetMode: single
                   budgetRevision: 0
@@ -1237,14 +1253,14 @@ paths:
                   applicant: Max Mustermann
                   number: A_0042_2026
                   priorityId: 3
-                  assigneeUserIds: *a24
+                  assigneeUserIds: *a25
                   deadline: 2026-02-01
                   approvedAmountCents: 25000
                   notes: null
                 budgetPositions: []
-        "400": *a25
-        "401": *a12
-        "403": &a29
+        "400": *a26
+        "401": *a13
+        "403": &a30
           description: "Schreibzugriff verweigert: Der Token hat nur Lese-Rechte (`scope=read`) oder dem
             Nutzer fehlt live das Board-Schreibrecht."
           content:
@@ -1256,7 +1272,7 @@ paths:
                   summary: Token nur lesend
                   value:
                     error: Dieser Token hat nur Lese-Rechte (scope=read).
-        "404": *a23
+        "404": *a24
         "409":
           description: "Leihvorgang-Board: Dessen Karten werden ausschließlich über das Inventar verwaltet,
             die API ist dort nur lesend."
@@ -1266,7 +1282,7 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
               example:
                 error: "Leihvorgang-Board: Karten werden über das Inventar verwaltet (API nur lesend)."
-        "413": &a31
+        "413": &a32
           description: Request-Body größer als 1 MB (1.000.000 Byte). Die Grenze gilt beim Lesen, auch ohne
             `Content-Length` (chunked/HTTP-2).
           content:
@@ -1291,7 +1307,7 @@ paths:
 
         **Berechtigung:** jeder gültige Token; die Ergebnismenge folgt den Board-Zugriffen des
         Nutzers.
-      parameters: *a26
+      parameters: *a27
       responses:
         "200":
           description: Zugewiesene Karten.
@@ -1319,7 +1335,7 @@ paths:
                     applicant: Max Mustermann
                     number: A_0042_2026
                     priorityId: 3
-                    assigneeUserIds: *a24
+                    assigneeUserIds: *a25
                     deadline: 2026-02-01
                     approvedAmountCents: 25000
                     notes: null
@@ -1328,12 +1344,12 @@ paths:
                   limit: 50
                   offset: 0
                   hasMore: false
-        "400": *a25
-        "401": *a12
+        "400": *a26
+        "401": *a13
         "404":
           description: Der Filter `boardId` verweist auf ein Board, das nicht existiert, für den Nutzer nicht
             zugänglich ist oder vom Token ausgeschlossen wird.
-          content: *a27
+          content: *a28
         "429": *a3
   /api/v1/cards/{id}:
     get:
@@ -1381,14 +1397,14 @@ paths:
                   applicant: Max Mustermann
                   number: A_0042_2026
                   priorityId: 3
-                  assigneeUserIds: *a24
+                  assigneeUserIds: *a25
                   deadline: 2026-02-01
                   approvedAmountCents: 25000
                   notes: null
                   boardName: Antragsboard
                 budgetPositions: []
-        "401": *a12
-        "404": &a30
+        "401": *a13
+        "404": &a31
           description: Karte nicht gefunden — **oder** kein Zugriff auf ihr Board, **oder** der Token ist auf
             andere Boards beschränkt.
           content:
@@ -1463,12 +1479,12 @@ paths:
               schema:
                 $ref: "#/components/schemas/CardEnvelope"
               example:
-                card: *a28
+                card: *a29
                 budgetPositions: []
-        "400": *a25
-        "401": *a12
-        "403": *a29
-        "404": *a30
+        "400": *a26
+        "401": *a13
+        "403": *a30
+        "404": *a31
         "409":
           description: "Konflikt: Leihvorgang-Board (Karten werden über das Inventar verwaltet, API nur
             lesend), die Karte ist dauerhaft gesperrt (nur `statusId`/`position` bleiben änderbar),
@@ -1481,7 +1497,7 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
               example:
                 error: "Leihvorgang-Board: Karten werden über das Inventar verwaltet (API nur lesend)."
-        "413": *a31
+        "413": *a32
         "429": *a3
     delete:
       tags:
@@ -1536,10 +1552,10 @@ paths:
                     const: true
               example:
                 ok: true
-        "400": *a25
-        "401": *a12
-        "403": *a29
-        "404": *a30
+        "400": *a26
+        "401": *a13
+        "403": *a30
+        "404": *a31
         "409":
           description: "Konflikt: Leihvorgang-Board (Karten werden über das Inventar verwaltet, API nur
             lesend), die Karte ist dauerhaft gesperrt und nicht löschbar, oder der Papierkorb lehnt
@@ -1550,7 +1566,7 @@ paths:
                 $ref: "#/components/schemas/ErrorResponse"
               example:
                 error: Diese Karte ist dauerhaft gesperrt.
-        "413": *a31
+        "413": *a32
         "429": *a3
 components:
   securitySchemes:
@@ -2224,8 +2240,9 @@ components:
         - description
         - accountId
       description: "Stable, unique UUID per row; array order determines stored order. Omitted amounts
-        remain unchanged (new rows: null; initial first row: previous card value). Hidden amounts
-        must remain unchanged. Each amount and its total are limited to 2,000,000,000 cents."
+        remain unchanged (new rows: null; initial first row: previous card value). Hidden amount
+        fields MUST be omitted from the payload (sending any hidden amount key returns 400). Each
+        amount and its total are limited to 2,000,000,000 cents."
       properties:
         id:
           type: string

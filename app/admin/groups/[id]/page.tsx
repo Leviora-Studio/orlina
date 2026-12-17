@@ -46,6 +46,7 @@ export default async function GroupDetailPage({
   const allUsers = await db
     .select({ id: users.id, username: users.username })
     .from(users)
+    .where(trashAnd(eq(users.isActive, true), eq(users.isSystem, false)))
     .orderBy(users.username);
   const candidates = allUsers.filter((u) => !memberIds.has(u.id));
 

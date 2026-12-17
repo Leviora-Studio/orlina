@@ -85,10 +85,10 @@ type Tx = Parameters<Parameters<typeof db.transaction>[0]>[0];
  * Die Karte liegt noch auf demselben Board, die Person darf dort live schreiben (Deaktivierung,
  * Herabstufung, entzogene Freigabe, gesperrtes Board) und die Karte ist nicht dauerhaft gesperrt.
  */
-async function lockWritableCard(tx: Tx, userId: number, boardId: number, cardId: number) {
+async function lockWritableCard(tx: Tx, userId: number, boardId: number, cardId: number, sessionVersion?: number) {
   const [fresh] = await tx.select().from(cards).where(trashAnd(activeRows.cards, eq(cards.id, cardId))).for("update");
   if (!fresh) throw new CardWriteRejected(CARD_GONE);
-  const live = await lockLiveBoardWriter(tx, userId, fresh.boardId, boardId);
+  const live = await lockLiveBoardWriter(tx, userId, fresh.boardId, boardId, sessionVersion);
   if (!live) throw new CardWriteRejected(WRITE_REVOKED);
   if (fresh.lockedAt) throw new CardWriteRejected(CARD_FROZEN);
   return { card: fresh, ...live };
@@ -314,25 +314,15 @@ export async function saveCardAction(
       update.priorityId = null;
     }
   }
+  let requestedAccountId: number | null | undefined;
   if (visible.has("account") && "accountId" in values) {
     const v = values.accountId ?? null;
-    if (isDbId(v)) {
-      const [acc] = await db
-        .select({ id: accounts.id })
-        .from(accounts)
-        .where(trashAnd(activeRows.accounts, eq(accounts.id, v)))
-        .limit(1);
-      if (!acc) update.accountId = null;
-      else {
-        // Same rule as the shared planning writer: only accounts the board (or its fiscal year)
-        // permits; the card's current account stays valid.
-        const allowed = v === card.accountId ? null : await boardAllowedAccountIds(board);
-        if (allowed !== null && !allowed.includes(v))
-          return { ok: false, error: "Bitte nur Konten wählen, die für dieses Board freigegeben sind." };
-        update.accountId = v;
-      }
-    } else {
+    if (v === null) {
       update.accountId = null;
+    } else if (isDbId(v)) {
+      requestedAccountId = v;
+    } else {
+      return { ok: false, error: "Bitte nur Konten wählen, die für dieses Board freigegeben sind." };
     }
   }
   if (visible.has("notes") && "notes" in values) {
@@ -350,8 +340,27 @@ export async function saveCardAction(
     // Karte, Zuweisungen und Aktivität gemeinsam unter der Kartensperre: Eine inzwischen
     // übertragene oder gesperrte Karte bzw. entzogene Rechte verhindern jede Teiländerung.
     await db.transaction(async (tx) => {
-      const { card: fresh } = await lockWritableCard(tx, user.id, board.id, card.id);
-      await requireSameVisibleFields(tx, board.id, visible);
+      const { card: fresh, board: liveBoard } = await lockWritableCard(tx, user.id, board.id, card.id, user.sessionVersion);
+      await requireSameVisibleFields(tx, liveBoard.id, visible);
+      if (requestedAccountId !== undefined) {
+        if (requestedAccountId === null || requestedAccountId === fresh.accountId) {
+          update.accountId = requestedAccountId;
+        } else {
+          // Konto-Existenz und Board-Freigabe gemeinsam unter Sperren prüfen und einheitlich
+          // ablehnen (kein Existenzorakel für globale Konten-IDs).
+          const [acc] = await tx
+            .select({ id: accounts.id })
+            .from(accounts)
+            .where(trashAnd(activeRows.accounts, eq(accounts.id, requestedAccountId)))
+            .for("share")
+            .limit(1);
+          const allowed = await boardAllowedAccountIds(liveBoard, tx);
+          if (!acc || (allowed !== null && !allowed.includes(requestedAccountId))) {
+            throw new CardWriteRejected("Bitte nur Konten wählen, die für dieses Board freigegeben sind.");
+          }
+          update.accountId = requestedAccountId;
+        }
+      }
       await guardBudgetCardUpdate(tx, card.id, update);
       await tx.update(cards).set(update).where(eq(cards.id, card.id));
       if (targetAssignees) {
@@ -383,7 +392,7 @@ export async function saveBudgetPositionsAction(cardId: number, rows: unknown, r
     const result = await db.transaction(async (tx) => {
       let fresh: typeof cards.$inferSelect;
       try {
-        fresh = (await lockWritableCard(tx, user.id, board.id, card.id)).card;
+        fresh = (await lockWritableCard(tx, user.id, board.id, card.id, user.sessionVersion)).card;
         await requireSameVisibleFields(tx, board.id, visible);
       } catch (error) {
         throw error instanceof CardWriteRejected ? new BudgetValidationError(error.message) : error;
@@ -434,18 +443,20 @@ export async function setCardStatusAction(
   await db.transaction(async (tx) => {
     const [fresh] = await tx.select().from(cards).where(trashAnd(activeRows.cards, eq(cards.id, card.id))).for("update");
     if (!fresh || fresh.boardId !== board.id) throw new Error(CARD_GONE);
-    // Volles Schreibrecht live (Deaktivierung, Herabstufung oder entzogene Freigabe während der Anfrage).
-    if (!(await lockLiveBoardWriter(tx, user.id, fresh.boardId, board.id))) throw new Error(WRITE_REVOKED);
+    // Volles Schreibrecht live (Deaktivierung, Sitzungswiderruf, Herabstufung oder entzogene Freigabe).
+    const live = await lockLiveBoardWriter(tx, user.id, fresh.boardId, board.id, user.sessionVersion);
+    if (!live) throw new Error(WRITE_REVOKED);
+    const liveBoard = live.board;
     previousStatusId = fresh.statusId;
     statusChanged = fresh.statusId !== statusId;
     if (!statusChanged) return;
     // Gesperrte Karten behalten archivedAt; ihre Verschiebung erzeugte eine unsichtbare Karte.
     if (fresh.archivedAt != null && fresh.lockedAt) throw new Error("Diese Karte liegt im Archiv und ist dauerhaft gesperrt.");
-    const finalError = await bookedFinalStatusError(fresh.id, board, statusId, tx);
+    const finalError = await bookedFinalStatusError(fresh.id, liveBoard, statusId, tx);
     if (finalError) throw new Error(finalError);
     // Leihboard: Erreicht die Karte die Ausleih-Spalte, muss der Bestand unter
     // denselben Sperren wie bei Anfragen noch frei sein (keine Überbuchung).
-    if (board.inventoryBoardId != null) {
+    if (liveBoard.inventoryBoardId != null) {
       const loanError = await loanCardMoveError(tx, fresh.id, statusId);
       if (loanError) throw new Error(loanError);
     }
@@ -456,7 +467,7 @@ export async function setCardStatusAction(
       .from(cards)
       .where(
         trashAnd(activeRows.cards, and(
-          eq(cards.boardId, board.id),
+          eq(cards.boardId, liveBoard.id),
           eq(cards.statusId, statusId),
           isNull(cards.archivedAt),
         )),
@@ -472,9 +483,9 @@ export async function setCardStatusAction(
         // Eine archivierte Karte wird durch den Statuswechsel wieder aktiv
         // (sonst „Phantom"-Karte mit neuem Status, die ausgeblendet bleibt).
         // Leihkarten bleiben, wie sie sind: deren Archiv steuert das Inventar.
-        ...(fresh.lockedAt || board.inventoryBoardId != null ? {} : { archivedAt: null }),
+        ...(fresh.lockedAt || liveBoard.inventoryBoardId != null ? {} : { archivedAt: null }),
         doneSince: doneSinceForStatus(
-          effectiveDoneStatusId(board),
+          effectiveDoneStatusId(liveBoard),
           statusId,
           fresh.doneSince,
         ),
@@ -545,7 +556,7 @@ export async function uploadAttachmentAction(
       // Alle Datei-Erstellungen derselben Karte serialisieren. Das stellt auch
       // sicher, dass ein manueller Upload `Anweisung 2.pdf` bei der nächsten
       // automatischen Nummerierung unmittelbar berücksichtigt wird.
-      await lockWritableCard(tx, user.id, board.id, card.id);
+      await lockWritableCard(tx, user.id, board.id, card.id, user.sessionVersion);
       if (!(await getVisibleFieldKeys(board.id, tx)).has(CARD_ATTACHMENT_FIELD[kind])) throw new CardWriteRejected("Dieses Feld ist auf dem Board nicht aktiviert.");
       // Unter der Kartensperre erneut: Eine parallel eingegangene Portal-Fassung belegt den Slot selbst.
       if (kind === "finance_request" && await isPortalCard(card.id, tx)) throw new PortalFinanceRequestError();
@@ -629,7 +640,7 @@ export async function deleteAttachmentAction(
   const staged = await db.transaction(async (tx) => {
     // Karte gesperrt? (requireMutableCard sperrt die Zeile) — dann live Board, Schreibrecht und Feld.
     const fresh = await requireMutableCard(tx, card.id);
-    if (!(await lockLiveBoardWriter(tx, user.id, fresh.boardId, board.id))) return false;
+    if (!(await lockLiveBoardWriter(tx, user.id, fresh.boardId, board.id, user.sessionVersion))) return false;
     if (!isCardAttachmentVisible(att, await getVisibleFieldKeys(board.id, tx))) return false;
     await stageAttachmentTrash(tx, card.id, att.id, user.id, { details: { source: "web" }, hashes });
     return true;
@@ -674,7 +685,7 @@ export async function addCommentAction(
   if (!body) return { error: "Kommentar darf nicht leer sein." };
   try {
     await db.transaction(async (tx) => {
-      await lockWritableCard(tx, user.id, board.id, card.id);
+      await lockWritableCard(tx, user.id, board.id, card.id, user.sessionVersion);
       await tx.insert(cardComments).values({
         cardId: card.id,
         userId: user.id,
@@ -706,7 +717,7 @@ export async function deleteCommentAction(
   if (!c) return;
   if (c.userId !== user.id && !(await canManageBoard(user, board))) return;
   await db.transaction(async (tx) => {
-    const live = await lockWritableCard(tx, user.id, board.id, card.id);
+    const live = await lockWritableCard(tx, user.id, board.id, card.id, user.sessionVersion);
     // Fremde Kommentare nur mit live geprüftem Verwaltungsrecht (Person und Board sind FOR SHARE gesperrt).
     if (c.userId !== user.id && !(await canManageBoard(live.user, live.board, tx))) throw new CardWriteRejected(WRITE_REVOKED);
     await tx.delete(cardComments).where(and(eq(cardComments.id, c.id), eq(cardComments.cardId, card.id)));

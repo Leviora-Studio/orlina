@@ -49,7 +49,7 @@ export async function writeBudgetPlan(user: User, cardId: number, revision: numb
     if (!source || context.expectedBoardId != null && source.board.id !== context.expectedBoardId) throw new BudgetPlanError("Karte nicht verfügbar.");
     // Person und Board unter Sperre live (FOR SHARE): Deaktivierung, Herabstufung oder entzogene
     // Freigabe nach der Prüfung des Aufrufs verhindern das Speichern.
-    const live = await lockLiveBoardWriter(tx, user.id, source.board.id);
+    const live = await lockLiveBoardWriter(tx, user.id, source.board.id, context.expectedBoardId, context.fromApi ? undefined : user.sessionVersion);
     const board = live?.board;
     if (!live || !board?.isApplicationBoard || board.inventoryBoardId != null) throw new BudgetPlanError("Zum Einplanen ist Schreibzugriff auf ein aktives Antragsboard erforderlich.");
     const [card] = await tx.select().from(cards).where(trashAnd(activeRows.cards, eq(cards.id,cardId))).for("update");

@@ -75,14 +75,27 @@ async function recheckSourceBoards(live:User,boardIds:ReadonlySet<number>){
   }
 }
 export async function buildMeetingApplications(user:User,id:number,modules:("applications"|"protocols")[]) {
-  const meeting=await requireMeeting(user,id),topics=agendaTopics(await visibleTopics(user,id),meeting),ids=topics.flatMap(t=>t.isFinanceItem&&t.financeCardId!=null&&["scheduled","treated"].includes(t.state)&&(t.parentId==null||["scheduled","treated"].includes(topics.find(p=>p.id===t.parentId)?.state??""))?[t.financeCardId]:[]),report=await ReportPdf.create(`Sitzungsunterlagen ${meeting.title}`);
+  const meeting=await requireMeeting(user,id);
+  const topics=agendaTopics(await visibleTopics(user,id),meeting);
+  const topicById=new Map(topics.map(t=>[t.id,t]));
+  const includedTopics=topics.filter(t=>t.isFinanceItem&&t.financeCardId!=null&&["scheduled","treated"].includes(t.state)&&(t.parentId==null||["scheduled","treated"].includes(topicById.get(t.parentId)?.state??"")));
+  const includedConfidential=modules.includes("applications")&&includedTopics.some(t=>t.confidential||(t.parentId!=null&&topicById.get(t.parentId)?.confidential===true));
+  const includedTopicIds=modules.includes("applications")?includedTopics.map(t=>t.id):[];
+  const ids=includedTopics.map(t=>t.financeCardId!);
+  const report=await ReportPdf.create(`Sitzungsunterlagen ${meeting.title}`);
   report.cover("Finanzanträge und Sitzungsunterlagen",`${meeting.committee} / ${meeting.title}`,[`${ids.length} zugängliche Finanzanträge in Tagesordnungsreihenfolge`,...modules.map((m,i)=>`${i+1}. ${m==="applications"?"Finanzanträge und Anlagen":"Ergebnisprotokoll"}`)]);
   let accessedBoards=new Set<number>();
   for(const section of modules){if(section==="applications"){report.cover("Finanzanträge und Anlagen",meeting.title,["Je Antrag: Deckblatt, Antragsbescheid, Finanzantrag, Anlage A, Anlage B und Studierendenausweis, soweit vorhanden und freigegeben."]);accessedBoards=await addApplications(report,user,ids);if(!ids.length)await report.facts("Keine Finanzanträge",meeting.title,[["Hinweis","In der zugänglichen Tagesordnung sind keine Finanzanträge eingeplant."]]);}else{report.cover("Ergebnisprotokoll",meeting.title);const protocol=await currentResultProtocol(id);if(!protocol)throw new Error("Für diese Sitzung wurde noch kein Ergebnisprotokoll hochgeladen. Wähle nur Finanzanträge oder lade zuerst das Protokoll hoch.");await report.append(await protocolBytes(protocol),protocol.filename,1);}}
   const output=await report.finish();
-  // Nach dem langsamen Zusammenstellen mit dem aktuellen Stand der Person erneut prüfen (Sitzung + Quellboards).
+  // Nach dem langsamen Zusammenstellen mit dem aktuellen Stand der Person erneut prüfen (Sitzung, Vertraulichkeit + Quellboards).
   const live=await liveMeetingUser(user);
-  await requireMeeting(live,id);
+  await requireMeeting(live,id,includedConfidential?"manage":"read");
+  if(includedTopicIds.length){
+    const liveVisibleIds=new Set((await visibleTopics(live,id)).map(t=>t.id));
+    if(includedTopicIds.some(tid=>!liveVisibleIds.has(tid))){
+      throw new Error("Die Tagesordnung oder Vertraulichkeit dieser Sitzung wurde während des Exports geändert.");
+    }
+  }
   await recheckSourceBoards(live,accessedBoards);
   return output;
 }

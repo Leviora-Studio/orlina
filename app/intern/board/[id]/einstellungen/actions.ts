@@ -23,7 +23,7 @@ import { and, asc, eq, isNull, max, ne, sql } from "drizzle-orm";
 import { z } from "zod";
 import { db } from "@/lib/db";
 import { accounts, boardAccess, boardOfficeRoles, boardOfficeStatuses, boardArchive, boardCardFields, boardInstructionForms, boardNumbering, boards, boardStatuses, cards, groups, users } from "@/lib/db/schema";
-import { canAccessBoard, lockLiveBoardManager, requireBoardManage, requireBoardSettingsAccess } from "@/lib/authz";
+import { canAccessBoard, lockLiveBoardManager, lockLiveBoardSettings, requireBoardManage, requireBoardSettingsAccess } from "@/lib/authz";
 import { isForeignKeyViolation } from "@/lib/db-errors";
 
 import { ARCHIVE_FOLDER_FIELD_KEYS, CARD_FIELD_KEYS, ATTACHMENT_FIELD_KEYS, LEGACY_FINANCE_FIELD_KEYS, DEFAULT_ARCHIVE_FOLDER_SEPARATOR, PDF_MIME } from "@/lib/constants";
@@ -450,52 +450,64 @@ export async function addAccessUserAction(
   boardId: number,
   formData: FormData,
 ): Promise<void> {
-  await requireBoardSettingsAccess(boardId);
+  const { user } = await requireBoardSettingsAccess(boardId);
   const accessLevel = parseAccessLevel(formData.get("accessLevel"));
   if (!accessLevel) return;
   const userId = Number(formData.get("userId"));
   if (!Number.isSafeInteger(userId) || userId < 1 || userId > 2147483647) return;
-  // Freigaben nur an aktive Konten, nie an das Systemkonto (wie Sitzungen/Kassenbücher).
-  const exists = await db
-    .select({ id: users.id })
-    .from(users)
-    .where(and(eq(users.id, userId), eq(users.isActive, true), eq(users.isSystem, false)))
-    .limit(1);
-  if (!exists.length) return;
-  await db.insert(boardAccess).values({ boardId, userId, accessLevel }).onConflictDoUpdate({ target: [boardAccess.boardId, boardAccess.userId], set: { accessLevel } });
-  rev(boardId);
+  const saved = await db.transaction(async (tx) => {
+    if (!(await lockLiveBoardSettings(tx, user.id, boardId, user.sessionVersion))) return false;
+    // Freigaben nur an aktive Konten, nie an das Systemkonto (wie Sitzungen/Kassenbücher).
+    const [exists] = await tx
+      .select({ id: users.id })
+      .from(users)
+      .where(and(eq(users.id, userId), eq(users.isActive, true), eq(users.isSystem, false)))
+      .for("share");
+    if (!exists) return false;
+    await tx.insert(boardAccess).values({ boardId, userId, accessLevel }).onConflictDoUpdate({ target: [boardAccess.boardId, boardAccess.userId], set: { accessLevel } });
+    return true;
+  });
+  if (saved) rev(boardId);
 }
 
 export async function addAccessGroupAction(
   boardId: number,
   formData: FormData,
 ): Promise<void> {
-  await requireBoardSettingsAccess(boardId);
+  const { user } = await requireBoardSettingsAccess(boardId);
   const accessLevel = parseAccessLevel(formData.get("accessLevel"));
   if (!accessLevel) return;
   const groupId = Number(formData.get("groupId"));
   if (!Number.isSafeInteger(groupId) || groupId < 1 || groupId > 2147483647) return;
-  const exists = await db
-    .select({ id: groups.id })
-    .from(groups)
-    .where(trashAnd(activeRows.groups, eq(groups.id, groupId)))
-    .limit(1);
-  if (!exists.length) return;
-  await db.insert(boardAccess).values({ boardId, groupId, accessLevel }).onConflictDoUpdate({ target: [boardAccess.boardId, boardAccess.groupId], set: { accessLevel } });
-  rev(boardId);
+  const saved = await db.transaction(async (tx) => {
+    if (!(await lockLiveBoardSettings(tx, user.id, boardId, user.sessionVersion))) return false;
+    const [exists] = await tx
+      .select({ id: groups.id })
+      .from(groups)
+      .where(trashAnd(activeRows.groups, eq(groups.id, groupId)))
+      .for("share");
+    if (!exists) return false;
+    await tx.insert(boardAccess).values({ boardId, groupId, accessLevel }).onConflictDoUpdate({ target: [boardAccess.boardId, boardAccess.groupId], set: { accessLevel } });
+    return true;
+  });
+  if (saved) rev(boardId);
 }
 
 export async function removeAccessAction(
   boardId: number,
   accessId: number,
 ): Promise<void> {
-  await requireBoardSettingsAccess(boardId);
+  const { user } = await requireBoardSettingsAccess(boardId);
   // Manipulierte RPC-Argumente dürfen keinen pg-Fehler/500 auslösen.
   if (!isDbId(accessId)) return;
-  await db
-    .delete(boardAccess)
-    .where(and(eq(boardAccess.id, accessId), eq(boardAccess.boardId, boardId)));
-  rev(boardId);
+  const removed = await db.transaction(async (tx) => {
+    if (!(await lockLiveBoardSettings(tx, user.id, boardId, user.sessionVersion))) return false;
+    await tx
+      .delete(boardAccess)
+      .where(and(eq(boardAccess.id, accessId), eq(boardAccess.boardId, boardId)));
+    return true;
+  });
+  if (removed) rev(boardId);
 }
 
 // --- Kartenfelder -------------------------------------------------------
@@ -504,7 +516,7 @@ export async function setCardFieldsAction(
   _prev: State,
   formData: FormData,
 ): Promise<State> {
-  await requireBoardSettingsAccess(boardId);
+  const { user } = await requireBoardSettingsAccess(boardId);
   // Reihenfolge der editierbaren Felder (CSV der field_keys); Anhang-Slots
   // werden danach einsortiert (ihre Reihenfolge ist nicht relevant).
   const order = String(formData.get("order") ?? "")
@@ -519,11 +531,13 @@ export async function setCardFieldsAction(
   };
   const result = await db.transaction(async (tx) => {
     await lockLocationBoard(tx, boardId);
+    const live = await lockLiveBoardSettings(tx, user.id, boardId, user.sessionVersion);
+    if (!live) return { error: "Kein Zugriff." };
+    const currentBoard = live.board;
     const required = await getLocationRequiredFieldKeys(boardId, tx);
     if (required.some((key) => !(ATTACHMENT_FIELD_KEYS as readonly string[]).includes(key) && formData.get(`field_${key}`) !== "on")) {
       return { error: "Pflichtfelder können nicht deaktiviert werden: Auf Antragsboards füllt der eingereichte Antrag sie aus; sonst bleiben sie aktiv, solange das Board einem Standort, einer Umfrage oder einem Inventar zugeordnet ist." };
     }
-    const [currentBoard] = await tx.select().from(boards).where(trashAnd(activeRows.boards, eq(boards.id,boardId)));
     for (const key of CARD_FIELD_KEYS) {
       if ((ATTACHMENT_FIELD_KEYS as readonly string[]).includes(key) && key !== "other_pdfs") continue;
       if (!currentBoard.legacyFinanceFields && LEGACY_FINANCE_FIELD_KEYS.includes(key)) continue;
@@ -549,7 +563,7 @@ export async function setBoardNumberingAction(
   _prev: State,
   formData: FormData,
 ): Promise<State> {
-  await requireBoardSettingsAccess(boardId);
+  const { user } = await requireBoardSettingsAccess(boardId);
   const enabled = formData.get("enabled") === "on";
   const prefix = String(formData.get("prefix") ?? "").slice(0, 30);
   const year = String(formData.get("year") ?? "").slice(0, 20);
@@ -568,13 +582,18 @@ export async function setBoardNumberingAction(
   }
   const next = Number(nextRaw);
 
-  await db
-    .insert(boardNumbering)
-    .values({ boardId, enabled, prefix, year, code, separator, padding, next })
-    .onConflictDoUpdate({
-      target: boardNumbering.boardId,
-      set: { enabled, prefix, year, code, separator, padding, next },
-    });
+  const saved = await db.transaction(async (tx) => {
+    if (!(await lockLiveBoardSettings(tx, user.id, boardId, user.sessionVersion))) return false;
+    await tx
+      .insert(boardNumbering)
+      .values({ boardId, enabled, prefix, year, code, separator, padding, next })
+      .onConflictDoUpdate({
+        target: boardNumbering.boardId,
+        set: { enabled, prefix, year, code, separator, padding, next },
+      });
+    return true;
+  });
+  if (!saved) return { error: "Kein Zugriff." };
   rev(boardId);
   return { success: "Antragsnummer-Einstellungen gespeichert." };
 }
@@ -592,7 +611,7 @@ export async function setInstructionFormAction(
 
   if (!file) {
     const result = await db.transaction(async (tx) => {
-      if (!(await lockLiveBoardManager(tx, user.id, boardId))) return "board-missing" as const;
+      if (!(await lockLiveBoardManager(tx, user.id, boardId, user.sessionVersion))) return "board-missing" as const;
       const [current] = await tx
         .select({ boardId: boardInstructionForms.boardId })
         .from(boardInstructionForms)
@@ -642,7 +661,7 @@ export async function setInstructionFormAction(
   let oldPath: string | null = null;
   try {
     oldPath = await db.transaction(async (tx) => {
-      if (!(await lockLiveBoardManager(tx, user.id, boardId))) throw new Error("board-missing");
+      if (!(await lockLiveBoardManager(tx, user.id, boardId, user.sessionVersion))) throw new Error("board-missing");
       const [current] = await tx
         .select({ path: boardInstructionForms.path })
         .from(boardInstructionForms)
@@ -695,7 +714,7 @@ export async function deleteInstructionFormAction(
   const invalid=deleteConfirmationError(confirmation);if(invalid)return invalid;
   try{
   const oldPath = await db.transaction(async (tx) => {
-    if (!(await lockLiveBoardManager(tx, user.id, boardId))) return null;
+    if (!(await lockLiveBoardManager(tx, user.id, boardId, user.sessionVersion))) return null;
     const [current] = await tx
       .select({ path: boardInstructionForms.path,filename:boardInstructionForms.filename })
       .from(boardInstructionForms)
@@ -722,7 +741,7 @@ export async function setArchiveConfigAction(
   _prev: State,
   formData: FormData,
 ): Promise<State> {
-  await requireBoardSettingsAccess(boardId);
+  const { user } = await requireBoardSettingsAccess(boardId);
   const enabled = formData.get("enabled") === "on";
   const ncUrl = String(formData.get("ncUrl") ?? "").trim() || null;
   const ncUsername = String(formData.get("ncUsername") ?? "").trim() || null;
@@ -730,23 +749,7 @@ export async function setArchiveConfigAction(
   const newPassword = String(formData.get("ncPassword") ?? "");
   const invalid = nextcloudConfigError({ ncUrl, ncUsername, targetFolder });
   if (invalid) return { error: invalid };
-
-  const [existing] = await db
-    .select()
-    .from(boardArchive)
-    .where(eq(boardArchive.boardId, boardId))
-    .limit(1);
-  // The stored password is write-only: it is never sent to a changed server/user.
-  const retained = retainedNextcloudPassword(existing, { ncUrl, ncUsername }, newPassword ? encryptSecret(newPassword) : null);
-  if ("error" in retained) return { error: retained.error };
-  const ncPasswordEnc = retained.passwordEnc;
-
-  if (enabled && (!ncUrl || !ncUsername || !targetFolder || !ncPasswordEnc)) {
-    return {
-      error:
-        "Zum Aktivieren bitte URL, Benutzer, Passwort und Zielordner angeben.",
-    };
-  }
+  const newPasswordEnc = newPassword ? encryptSecret(newPassword) : null;
 
   // Ordnername-Konfiguration: CSV der Felder in der gewählten Reihenfolge
   // (aus dem sortierbaren Feld) + Trennzeichen (leer → Leerzeichen).
@@ -764,21 +767,31 @@ export async function setArchiveConfigAction(
   let folderSeparator = String(formData.get("folderSeparator") ?? "").slice(0, 5);
   if (folderSeparator === "") folderSeparator = DEFAULT_ARCHIVE_FOLDER_SEPARATOR;
 
-  await db
-    .insert(boardArchive)
-    .values({
-      boardId,
-      enabled,
-      ncUrl,
-      ncUsername,
-      ncPasswordEnc,
-      targetFolder,
-      folderFields,
-      folderSeparator,
-    })
-    .onConflictDoUpdate({
-      target: boardArchive.boardId,
-      set: {
+  const res = await db.transaction(async (tx): Promise<State> => {
+    if (!(await lockLiveBoardSettings(tx, user.id, boardId, user.sessionVersion))) {
+      return { error: "Kein Zugriff." };
+    }
+    const [existing] = await tx
+      .select()
+      .from(boardArchive)
+      .where(eq(boardArchive.boardId, boardId))
+      .for("update");
+    // The stored password is write-only: it is never sent to a changed server/user.
+    const retained = retainedNextcloudPassword(existing, { ncUrl, ncUsername }, newPasswordEnc);
+    if ("error" in retained) return { error: retained.error };
+    const ncPasswordEnc = retained.passwordEnc;
+
+    if (enabled && (!ncUrl || !ncUsername || !targetFolder || !ncPasswordEnc)) {
+      return {
+        error:
+          "Zum Aktivieren bitte URL, Benutzer, Passwort und Zielordner angeben.",
+      };
+    }
+
+    await tx
+      .insert(boardArchive)
+      .values({
+        boardId,
         enabled,
         ncUrl,
         ncUsername,
@@ -786,10 +799,24 @@ export async function setArchiveConfigAction(
         targetFolder,
         folderFields,
         folderSeparator,
-      },
-    });
+      })
+      .onConflictDoUpdate({
+        target: boardArchive.boardId,
+        set: {
+          enabled,
+          ncUrl,
+          ncUsername,
+          ncPasswordEnc,
+          targetFolder,
+          folderFields,
+          folderSeparator,
+        },
+      });
+    return { success: "Archiv-Einstellungen gespeichert." };
+  });
+  if (res.error) return res;
   rev(boardId);
-  return { success: "Archiv-Einstellungen gespeichert." };
+  return res;
 }
 
 export async function testArchiveAction(
@@ -851,49 +878,60 @@ export async function deleteBoardConfirmedAction(
 }
 
 export async function updateAccessLevelAction(boardId: number, accessId: number, formData: FormData): Promise<void> {
-  await requireBoardSettingsAccess(boardId);
+  const { user } = await requireBoardSettingsAccess(boardId);
   const accessLevel = parseAccessLevel(formData.get("accessLevel"));
   if (!accessLevel || !isDbId(accessId)) return;
-  await db.transaction(async (tx) => {
+  const saved = await db.transaction(async (tx) => {
+    if (!(await lockLiveBoardSettings(tx, user.id, boardId, user.sessionVersion))) return false;
     const [grant] = await tx
       .select({ id: boardAccess.id, userId: boardAccess.userId, groupId: boardAccess.groupId })
       .from(boardAccess)
       .where(and(eq(boardAccess.id, accessId), eq(boardAccess.boardId, boardId)))
       .for("update");
-    if (!grant) return;
+    if (!grant) return false;
     if (grant.userId != null) {
       const [target] = await tx.select({ id: users.id }).from(users).where(and(eq(users.id, grant.userId), eq(users.isActive, true), eq(users.isSystem, false))).for("share");
-      if (!target) return;
+      if (!target) return false;
     } else if (grant.groupId != null) {
       const [target] = await tx.select({ id: groups.id }).from(groups).where(trashAnd(activeRows.groups, eq(groups.id, grant.groupId))).for("share");
-      if (!target) return;
+      if (!target) return false;
     } else {
-      return;
+      return false;
     }
     await tx.update(boardAccess).set({ accessLevel }).where(and(eq(boardAccess.id, accessId), eq(boardAccess.boardId, boardId)));
+    return true;
   });
-  rev(boardId);
+  if (saved) rev(boardId);
 }
 
 export async function saveOfficeRoleAction(boardId: number, _previous: { error?: string; success?: string }, formData: FormData): Promise<{ error?: string; success?: string }> {
-  const { board } = await requireBoardManage(boardId);
+  const { user } = await requireBoardManage(boardId);
   const enabled = formData.get("enabled") === "on";
   const userId = Number(formData.get("userId"));
   const sourceIds = [...new Set(formData.getAll("sourceStatusIds").map(Number))];
   const targetIds = [...new Set(formData.getAll("targetStatusIds").map(Number))];
   if (enabled) {
     if (!Number.isSafeInteger(userId) || userId < 1 || userId > 2147483647) return { error: "Bitte eine Person mit Board-Zugriff auswählen." };
-    const [person] = await db.select().from(users).where(and(eq(users.id, userId), eq(users.isActive, true))).limit(1);
-    if (!person || !(await canAccessBoard(person, board))) return { error: "Die Person benötigt bereits mindestens lesenden Zugriff auf dieses Board." };
-    const statuses = await db.select({ id: boardStatuses.id }).from(boardStatuses).where(trashAnd(activeRows.boardStatuses, eq(boardStatuses.boardId, boardId)));
-    const valid = new Set(statuses.map(status => status.id));
-    if (!sourceIds.length || !targetIds.length || [...sourceIds, ...targetIds].some(id => !Number.isSafeInteger(id) || !valid.has(id))) return { error: "Bitte mindestens eine gültige Ausgangsspalte und Zielspalte dieses Boards auswählen." };
+    if (!sourceIds.length || !targetIds.length || [...sourceIds, ...targetIds].some(id => !Number.isSafeInteger(id) || id < 1 || id > 2147483647)) {
+      return { error: "Bitte mindestens eine gültige Ausgangsspalte und Zielspalte dieses Boards auswählen." };
+    }
   }
-  await db.transaction(async tx => {
+  const res = await db.transaction(async tx => {
+    const live = await lockLiveBoardManager(tx, user.id, boardId, user.sessionVersion);
+    if (!live) return { error: "Kein Zugriff." };
+    if (enabled) {
+      const [person] = await tx.select().from(users).where(and(eq(users.id, userId), eq(users.isActive, true), eq(users.isSystem, false))).for("share");
+      if (!person || !(await canAccessBoard(person, live.board, "read", tx))) return { error: "Die Person benötigt bereits mindestens lesenden Zugriff auf dieses Board." };
+      const statuses = await tx.select({ id: boardStatuses.id }).from(boardStatuses).where(trashAnd(activeRows.boardStatuses, eq(boardStatuses.boardId, boardId))).for("share");
+      const valid = new Set(statuses.map(status => status.id));
+      if ([...sourceIds, ...targetIds].some(id => !valid.has(id))) return { error: "Bitte mindestens eine gültige Ausgangsspalte und Zielspalte dieses Boards auswählen." };
+    }
     await tx.insert(boardOfficeRoles).values({ boardId, enabled, userId: enabled ? userId : null }).onConflictDoUpdate({ target: boardOfficeRoles.boardId, set: { enabled, userId: enabled ? userId : null } });
     await tx.delete(boardOfficeStatuses).where(eq(boardOfficeStatuses.boardId, boardId));
     if (enabled) await tx.insert(boardOfficeStatuses).values([...sourceIds.map(statusId => ({ boardId, statusId, direction: "source" as const })), ...targetIds.map(statusId => ({ boardId, statusId, direction: "target" as const }))]);
+    return { success: "Bürokraft-Einstellung gespeichert." };
   });
+  if (res.error) return res;
   rev(boardId);
-  return { success: "Bürokraft-Einstellung gespeichert." };
+  return res;
 }

@@ -163,7 +163,7 @@ export async function createInventoryItemAction(
           .from(inventoryItems)
           .where(and(activeRows.inventoryItems, eq(inventoryItems.id, itemId)))
           .for("share");
-        if (!current || current.boardId !== boardId || !(await lockLiveInventoryWriter(tx, user.id, boardId))) {
+        if (!current || current.boardId !== boardId || !(await lockLiveInventoryWriter(tx, user.id, boardId, user.sessionVersion))) {
           throw new Error("no-access");
         }
       });

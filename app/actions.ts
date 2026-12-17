@@ -10,7 +10,12 @@ import {
   isHoneypotFilled,
   makeFormGuard,
 } from "@/lib/antispam";
-import { allowFormRequest } from "@/lib/rate-limit";
+import { allowFormRequest, clientKey } from "@/lib/rate-limit";
+import {
+  FORM_SUBMIT_DAY_LIMIT,
+  PUBLIC_UPLOAD_BUSY_MESSAGE,
+  publicSubmissionSlots,
+} from "@/lib/public-upload-limits";
 import { submitPublicApplication } from "@/lib/public-application-submission";
 import { publicBaseUrl } from "@/lib/public-api";
 
@@ -41,6 +46,9 @@ export async function submitAntragAction(
   if (!(await allowFormRequest("submit"))) {
     return { error: "Zu viele Anfragen. Bitte versuche es in einer Minute erneut." };
   }
+  if (!(await allowFormRequest("submit-day", FORM_SUBMIT_DAY_LIMIT))) {
+    return { error: "Zu viele Einreichungen heute. Bitte versuche es später erneut." };
+  }
   // Spam-Schutz: Honeypot + signierte Zeitfalle. Honeypot und „zu schnell
   // ausgefüllt" werden still verworfen (gefälschte „Danke"-Bestätigung), ohne
   // dass etwas angelegt wird.
@@ -55,21 +63,30 @@ export async function submitAntragAction(
     return { error: FORM_GUARD_EXPIRED_MESSAGE, guard: await makeFormGuard("application") };
   }
 
-  const result = await submitPublicApplication(
-    {
-      locationId: formData.get("locationId"),
-      title: formData.get("title"),
-      applicant: formData.get("applicant"),
-      email: formData.get("email"),
-      files: {
-        finance_request: formData.get("finance_request"),
-        student_card: formData.get("student_card"),
-        annex_a: formData.get("annex_a"),
-        annex_b: formData.get("annex_b"),
+  const release = publicSubmissionSlots.tryAcquire(await clientKey("submit-slot"));
+  if (!release) {
+    return { error: PUBLIC_UPLOAD_BUSY_MESSAGE };
+  }
+  let result;
+  try {
+    result = await submitPublicApplication(
+      {
+        locationId: formData.get("locationId"),
+        title: formData.get("title"),
+        applicant: formData.get("applicant"),
+        email: formData.get("email"),
+        files: {
+          finance_request: formData.get("finance_request"),
+          student_card: formData.get("student_card"),
+          annex_a: formData.get("annex_a"),
+          annex_b: formData.get("annex_b"),
+        },
       },
-    },
-    { activityDetail: "Antrag über das öffentliche Formular eingereicht" },
-  );
+      { activityDetail: "Antrag über das öffentliche Formular eingereicht" },
+    );
+  } finally {
+    release();
+  }
 
   if (!result.ok) {
     // `aborted` kann hier nicht auftreten (kein preflightTx übergeben).

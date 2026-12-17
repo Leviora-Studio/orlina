@@ -7,7 +7,8 @@ import { revalidatePath } from "next/cache";
 import { and, eq, isNull, sql } from "drizzle-orm";
 import { inventoryAttachments } from "@/lib/db/schema";
 import { activeRows } from "@/lib/trash-visibility";
-import { allowFormRequest } from "@/lib/rate-limit";
+import { allowFormRequest, clientKey } from "@/lib/rate-limit";
+import { PUBLIC_UPLOAD_BUSY_MESSAGE, publicSingleUploadSlots } from "@/lib/public-upload-limits";
 import { AUSWEIS_MIME } from "@/lib/constants";
 import { validateUploadContent } from "@/lib/attachments";
 import {
@@ -54,23 +55,26 @@ export async function uploadSignedContractAction(
 
   const file = formData.get("file");
   if (!(file instanceof File)) return { error: "Keine Datei ausgewählt." };
-  // Unterschriebener Vertrag als PDF oder Scan/Foto (PNG/JPG).
-  const err = await validateUploadContent(file, AUSWEIS_MIME);
-  if (err) return { error: err };
-
-  const existing = await listLoanAttachments(loan.id);
-  const signed = existing.filter(
-    (a) => a.kind === "loan_contract" && a.uploadedBy === null,
-  );
-  if (signed.length >= MAX_SIGNED_UPLOADS) {
-    return { error: "Maximale Anzahl erreicht." };
-  }
-
-  // Status, Tracking-Karte und Höchstzahl erneut unter denselben Sperren wie withdrawLoan/syncLoanFromCard prüfen.
+  const release = publicSingleUploadSlots.tryAcquire(await clientKey("inventory-contract-slot"));
+  if (!release) return { error: PUBLIC_UPLOAD_BUSY_MESSAGE };
   try {
+    // Unterschriebener Vertrag als PDF oder Scan/Foto (PNG/JPG).
+    const err = await validateUploadContent(file, AUSWEIS_MIME);
+    if (err) return { error: err };
+
+    const existing = await listLoanAttachments(loan.id);
+    const signed = existing.filter(
+      (a) => a.kind === "loan_contract" && a.uploadedBy === null,
+    );
+    if (signed.length >= MAX_SIGNED_UPLOADS) {
+      return { error: "Maximale Anzahl erreicht." };
+    }
+
+    // Status, Tracking-Karte und Höchstzahl erneut unter denselben Sperren wie withdrawLoan/syncLoanFromCard prüfen.
     await addInventoryAttachment(loan.itemId, "loan_contract", file, null, loan.id, { publicContract: "Unterschriebener Leihvertrag über den Status-Link" }, async (tx) => {
       const locked = await lockLoanForPublicContractTx(tx, loan.id);
       if (!locked) throw new PublicUploadRejected("Für diesen Vorgang sind keine Uploads mehr möglich.");
+      if (locked.itemId !== loan.itemId) throw new PublicUploadRejected("Der Vorgang wurde geändert. Bitte die Seite neu laden und erneut versuchen.");
       const [count] = await tx.select({ value: sql<number>`count(*)::int` }).from(inventoryAttachments)
         .where(and(activeRows.inventoryAttachments, eq(inventoryAttachments.loanId, loan.id), eq(inventoryAttachments.kind, "loan_contract"), isNull(inventoryAttachments.uploadedBy)));
       if ((count?.value ?? 0) >= MAX_SIGNED_UPLOADS) throw new PublicUploadRejected("Maximale Anzahl erreicht.");
@@ -78,6 +82,8 @@ export async function uploadSignedContractAction(
   } catch (error) {
     if (error instanceof PublicUploadRejected) return { error: error.message };
     throw error;
+  } finally {
+    release();
   }
   // Nur anhängen — den Status stellt der Entleiher bewusst per „Vertrag
   // einsenden" weiter (submitContractAction), nicht schon beim Hochladen.

@@ -36,6 +36,10 @@ function isEnded(token:string|undefined):boolean {
   ended.delete(hash);
   return false;
 }
+/** Prüft, ob ein Token auf dieser Instanz bereits beendet wurde (Logout oder Rotation). */
+export function isSsoTokenEnded(token: string | undefined): boolean {
+  return isEnded(token);
+}
 export async function checkSsoSession(session:SessionData, subject:string):Promise<SsoStatus> {
   if(session.authExpiresAt!=null && (!Number.isFinite(session.authExpiresAt) || Date.now()>=session.authExpiresAt))return "invalid";
   const token=session.refreshToken || session.accessToken;

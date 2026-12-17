@@ -8,6 +8,7 @@ import { eq } from "drizzle-orm";
 import { revalidatePath } from "next/cache";
 import { requireAdmin } from "@/lib/auth";
 import { isLiveAdmin } from "@/lib/authz";
+import { isFiscalYearArchived } from "@/lib/archive-access";
 import { db } from "@/lib/db";
 import { boards, inventoryBoards, smtpSettings, emailConfirmationSettings } from "@/lib/db/schema";
 import { encryptSecret } from "@/lib/crypto";
@@ -39,7 +40,7 @@ export async function saveSmtpAction(_previous: EmailState, form: FormData): Pro
   const values = { enabled: form.get("enabled") === "on", host: data.host, port: data.port, security: data.security, username: data.username || null, passwordEnc, fromEmail: data.fromEmail, fromName: sanitizeSingleLine(form.get("fromName")).slice(0, 100) || "Orlina", replyTo: data.replyTo || null };
   // Die DNS-Prüfung lief ohne Sperren; vor dem Schreiben die handelnde Person live prüfen.
   const saved = await db.transaction(async (tx) => {
-    if (!await isLiveAdmin(tx, user.id)) return false;
+    if (!await isLiveAdmin(tx, user.id, user.sessionVersion)) return false;
     await tx.insert(smtpSettings).values(values).onConflictDoUpdate({ target: smtpSettings.id, set: values });
     return true;
   });
@@ -60,17 +61,43 @@ export async function verifySmtpAction(_previous: EmailState): Promise<EmailStat
   finally { transport.close(); }
 }
 export async function saveEmailConfirmationAction(kind: "application" | "feedback" | "inventory", resourceId: number, form: FormData): Promise<void> {
-  await requireAdmin();
+  const user = await requireAdmin();
   if (!["application", "feedback", "inventory"].includes(kind) || !Number.isSafeInteger(resourceId) || resourceId < 1 || resourceId > 2147483647) return;
-  const [resource] = kind === "inventory" ? await db.select({ id: inventoryBoards.id }).from(inventoryBoards).where(trashAnd(activeRows.inventoryBoards, eq(inventoryBoards.id, resourceId))) : await db.select({ id: boards.id }).from(boards).where(trashAnd(activeRows.boards, eq(boards.id, resourceId)));
-  if (!resource) return;
   const enabled = form.get("enabled") === "on";
-  if (kind === "inventory") await db.insert(emailConfirmationSettings).values({ kind, inventoryBoardId: resourceId, enabled }).onConflictDoUpdate({ target: emailConfirmationSettings.inventoryBoardId, set: { enabled } });
-  else await db.insert(emailConfirmationSettings).values({ kind, boardId: resourceId, enabled }).onConflictDoUpdate({ target: [emailConfirmationSettings.boardId, emailConfirmationSettings.kind], set: { enabled } });
-  revalidatePath("/admin/email");
+  const saved = await db.transaction(async (tx) => {
+    if (!(await isLiveAdmin(tx, user.id, user.sessionVersion))) return false;
+    if (kind === "inventory") {
+      const [resource] = await tx
+        .select({ id: inventoryBoards.id })
+        .from(inventoryBoards)
+        .where(trashAnd(activeRows.inventoryBoards, eq(inventoryBoards.id, resourceId)))
+        .for("share");
+      if (!resource) return false;
+      await tx.insert(emailConfirmationSettings).values({ kind, inventoryBoardId: resourceId, enabled }).onConflictDoUpdate({ target: emailConfirmationSettings.inventoryBoardId, set: { enabled } });
+      return true;
+    }
+    const [board] = await tx
+      .select({
+        id: boards.id,
+        closedAt: boards.closedAt,
+        inventoryBoardId: boards.inventoryBoardId,
+        fiscalYearId: boards.fiscalYearId,
+      })
+      .from(boards)
+      .where(trashAnd(activeRows.boards, eq(boards.id, resourceId)))
+      .for("share");
+    if (!board || board.closedAt != null || board.inventoryBoardId != null || (await isFiscalYearArchived(board.fiscalYearId, tx))) {
+      return false;
+    }
+    await tx.insert(emailConfirmationSettings).values({ kind, boardId: resourceId, enabled }).onConflictDoUpdate({ target: [emailConfirmationSettings.boardId, emailConfirmationSettings.kind], set: { enabled } });
+    return true;
+  });
+  if (saved) revalidatePath("/admin/email");
 }
 export async function retryFailedEmailsAction(): Promise<void> {
-  await requireAdmin();
+  const user = await requireAdmin();
+  const allowed = await db.transaction(async (tx) => isLiveAdmin(tx, user.id, user.sessionVersion));
+  if (!allowed) return;
   await retryFailedEmails();
   revalidatePath("/admin/email");
 }

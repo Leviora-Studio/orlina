@@ -19,6 +19,7 @@ import { allowReport, REPORT_RATE_LIMIT_MESSAGE } from "@/lib/reports/limits";
 import { reportErrorMessage } from "@/lib/reports/errors";
 import type { CashbookConfig, CashbookRole } from "@/lib/cashbook-types";
 import { liveCashbookActor, lockEntryInBook, requireCashbook, requireCashbookEntry } from "@/lib/cashbook/access";
+import { cashbookUploadSlots } from "@/lib/cashbook/file-limits";
 import { cashbookCandidates } from "@/lib/cashbook/projection";
 import { currentVersion, versionPayload } from "@/lib/application-portal/versions";
 import { saveCashbookConfig, saveCashbookDraft, saveCashbookGrant, transitionCashbook, correctCashbookEntry, markCashbookInstructionIncorrect, activity } from "@/lib/cashbook/service";
@@ -80,12 +81,37 @@ export async function signCashbookAction(id: number, revision: number, input: Sa
 catch (error) {
     return { ok: false, error: userMessage(error, "Unterschrift fehlgeschlagen.") };
 } }
-export async function uploadBusinessReceiptAction(id: number, revision: number, _previous: CashbookActionState, data: FormData) { const user = await requireUser(); const { entry, book } = await requireCashbookEntry(user, id); await requireCashbook(user, book.id, "write"); if (entry.creatorId !== user.id || entry.state !== "draft" || !entry.data.business || entry.revision !== revision)
-    return { error: "Der Geschäftsbedarfsentwurf ist nicht bearbeitbar." }; const file = data.get("file"); if (!(file instanceof File))
-    return { error: "Bitte eine Quittung auswählen." }; const invalid = await validateUploadContent(file, PDF_MIME); if (invalid)
-    return { error: invalid }; const stored = await storeCashbookFile(book.id, id, Buffer.from(await file.arrayBuffer()), receiptFileName(entry.data.number, entry.files.filter(f => f.kind === "receipt").length + 1, file.name, "application/pdf"), "receipt"); const result = await run(async () => { await db.transaction(async (tx) => { await tx.select({id:cashbooks.id}).from(cashbooks).where(trashAnd(activeRows.cashbooks, eq(cashbooks.id,book.id))).for("share");await requireCashbook(await liveCashbookActor(tx,user),book.id,"write",tx);const fresh = await lockEntryInBook(tx, id, book.id); if (fresh.state !== "draft" || fresh.revision !== revision)
-    throw new Error("Der Vorgang wurde geändert."); await tx.update(cashbookEntries).set({ files: [...replaceInstructionFiles(fresh.files), stored], firstSignedAt: null, secondSignedAt: null, revision: revision + 1 }).where(eq(cashbookEntries.id, id)); await activity(tx, user, book.id, id, "receipt_uploaded", { filename: stored.filename, sha256: stored.sha256 }); }); }); if (result.error)
-    await deleteStoredFile(stored.path); else await removeReplacedInstructions(entry.files); return result; }
+export async function uploadBusinessReceiptAction(id: number, revision: number, _previous: CashbookActionState, data: FormData) {
+  const user = await requireUser();
+  const { entry, book } = await requireCashbookEntry(user, id);
+  await requireCashbook(user, book.id, "write");
+  if (entry.creatorId !== user.id || entry.state !== "draft" || !entry.data.business || entry.revision !== revision)
+    return { error: "Der Geschäftsbedarfsentwurf ist nicht bearbeitbar." };
+  const file = data.get("file");
+  if (!(file instanceof File)) return { error: "Bitte eine Quittung auswählen." };
+  const release = cashbookUploadSlots.tryAcquire(`user:${user.id}`);
+  if (!release) return { error: "Gerade werden zu viele Dateien hochgeladen. Bitte kurz warten und erneut versuchen." };
+  try {
+    const invalid = await validateUploadContent(file, PDF_MIME);
+    if (invalid) return { error: invalid };
+    const stored = await storeCashbookFile(book.id, id, Buffer.from(await file.arrayBuffer()), receiptFileName(entry.data.number, entry.files.filter(f => f.kind === "receipt").length + 1, file.name, "application/pdf"), "receipt");
+    const result = await run(async () => {
+      await db.transaction(async (tx) => {
+        await tx.select({id:cashbooks.id}).from(cashbooks).where(trashAnd(activeRows.cashbooks, eq(cashbooks.id,book.id))).for("share");
+        await requireCashbook(await liveCashbookActor(tx,user),book.id,"write",tx);
+        const fresh = await lockEntryInBook(tx, id, book.id);
+        if (fresh.state !== "draft" || fresh.revision !== revision) throw new Error("Der Vorgang wurde geändert.");
+        await tx.update(cashbookEntries).set({ files: [...replaceInstructionFiles(fresh.files), stored], firstSignedAt: null, secondSignedAt: null, revision: revision + 1 }).where(eq(cashbookEntries.id, id));
+        await activity(tx, user, book.id, id, "receipt_uploaded", { filename: stored.filename, sha256: stored.sha256 });
+      });
+    });
+    if (result.error) await deleteStoredFile(stored.path);
+    else await removeReplacedInstructions(entry.files);
+    return result;
+  } finally {
+    release();
+  }
+}
 
 export async function removeBusinessReceiptAction(id: number, revision: number, fileId: string) {
   const user = await requireUser();
@@ -150,8 +176,14 @@ export async function addWorkingFileAction(entryId: number, _previous: CashbookA
     const user = await requireUser();
     const file = data.get("file");
     if (!(file instanceof File)) return { error: "Bitte eine Datei auswählen." };
-    const result = await run(() => addWorkingFile(user, entryId, file));
-    return result.error ? result : { success: "Bearbeitungshilfe hochgeladen." };
+    const release = cashbookUploadSlots.tryAcquire(`user:${user.id}`);
+    if (!release) return { error: "Gerade werden zu viele Dateien hochgeladen. Bitte kurz warten und erneut versuchen." };
+    try {
+      const result = await run(() => addWorkingFile(user, entryId, file));
+      return result.error ? result : { success: "Bearbeitungshilfe hochgeladen." };
+    } finally {
+      release();
+    }
 }
 export async function addWorkingLinkAction(entryId: number, _previous: CashbookActionState, data: FormData): Promise<CashbookActionState> {
     const user = await requireUser();

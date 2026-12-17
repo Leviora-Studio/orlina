@@ -120,48 +120,81 @@ try {
 
 const P12_WORKER_TIMEOUT_MS = 30_000;
 const MAX_PARALLEL_P12_WORKERS = 2;
+/** Öffentliche/Siegel-Aufträge nutzen höchstens einen Worker und eine eigene kleine Warteschlange,
+ * damit anonyme Portal-Einreichungen nie alle Plätze für angemeldete Signierende blockieren. */
+const MAX_PUBLIC_P12_WORKERS = 1;
 const MAX_WAITING_P12_WORKERS = 16;
+const MAX_PUBLIC_WAITING_P12_WORKERS = 4;
 const P12_QUEUE_TIMEOUT_MS = 30_000;
 const P12_BUSY_ERROR = "Gerade werden zu viele Zertifikate geprüft oder Dokumente signiert. Bitte kurz warten und erneut versuchen.";
 
+export type P12Priority = "internal" | "public";
+
 let activeP12Workers = 0;
-const p12Waiting: { resolve: () => void }[] = [];
+let activePublicP12Workers = 0;
+const p12InternalWaiting: { resolve: () => void }[] = [];
+const p12PublicWaiting: { resolve: () => void }[] = [];
 /** Aktive oder wartende Aufträge je Person: höchstens einer, weitere werden sofort abgewiesen. */
 const p12Keys = new Set<string>();
 
-async function acquireP12Slot(key?: string): Promise<() => void> {
+/** Reserviert einen P12-Worker-Platz; exportiert für Unit-Tests der Prioritätsisolation. */
+export async function acquireP12Slot(key?: string, priority: P12Priority = "internal"): Promise<() => void> {
   if (key != null && p12Keys.has(key)) throw new CertError(P12_BUSY_ERROR, true);
-  if (activeP12Workers >= MAX_PARALLEL_P12_WORKERS || p12Waiting.length) {
-    if (p12Waiting.length >= MAX_WAITING_P12_WORKERS) throw new CertError(P12_BUSY_ERROR, true);
+  const isPublic = priority === "public";
+  const canRunNow = isPublic
+    ? activeP12Workers < MAX_PARALLEL_P12_WORKERS &&
+      activePublicP12Workers < MAX_PUBLIC_P12_WORKERS &&
+      p12InternalWaiting.length === 0 &&
+      p12PublicWaiting.length === 0
+    : activeP12Workers < MAX_PARALLEL_P12_WORKERS &&
+      p12InternalWaiting.length === 0;
+
+  if (!canRunNow) {
+    const queue = isPublic ? p12PublicWaiting : p12InternalWaiting;
+    const maxWaiting = isPublic ? MAX_PUBLIC_WAITING_P12_WORKERS : MAX_WAITING_P12_WORKERS;
+    if (queue.length >= maxWaiting) throw new CertError(P12_BUSY_ERROR, true);
     if (key != null) p12Keys.add(key);
     try {
       await new Promise<void>((resolve, reject) => {
         const waiter = { resolve: () => { clearTimeout(timer); resolve(); } };
         const timer = setTimeout(() => {
-          const index = p12Waiting.indexOf(waiter);
-          if (index >= 0) p12Waiting.splice(index, 1);
+          const index = queue.indexOf(waiter);
+          if (index >= 0) queue.splice(index, 1);
           reject(new CertError(P12_BUSY_ERROR, true));
         }, P12_QUEUE_TIMEOUT_MS);
         timer.unref?.();
-        p12Waiting.push(waiter);
+        queue.push(waiter);
       });
     } catch (error) {
       if (key != null) p12Keys.delete(key);
       throw error;
     }
-    // The releasing job handed its slot over (activeP12Workers stays counted).
+    // The releasing job handed its slot over (counters already updated by releaser).
   } else {
     if (key != null) p12Keys.add(key);
     activeP12Workers++;
+    if (isPublic) activePublicP12Workers++;
   }
   let released = false;
   return () => {
     if (released) return;
     released = true;
     if (key != null) p12Keys.delete(key);
-    const next = p12Waiting.shift();
-    if (next) next.resolve();
-    else activeP12Workers--;
+    if (isPublic) activePublicP12Workers = Math.max(0, activePublicP12Workers - 1);
+    const nextInternal = p12InternalWaiting.shift();
+    if (nextInternal) {
+      nextInternal.resolve();
+      return;
+    }
+    if (activePublicP12Workers < MAX_PUBLIC_P12_WORKERS) {
+      const nextPublic = p12PublicWaiting.shift();
+      if (nextPublic) {
+        activePublicP12Workers++;
+        nextPublic.resolve();
+        return;
+      }
+    }
+    activeP12Workers = Math.max(0, activeP12Workers - 1);
   };
 }
 
@@ -173,9 +206,10 @@ type P12WorkerResult =
 async function runP12Worker(
   data: { mode: "inspect" | "sign"; p12: Buffer; passphrase: string; content?: Buffer; signingTime?: number },
   slotKey: string | undefined,
+  priority: P12Priority = "internal",
 ): Promise<P12WorkerResult> {
   if (data.passphrase.length > MAX_P12_PASSPHRASE_LENGTH) throw new CertError(CERT_OPEN_ERROR);
-  const release = await acquireP12Slot(slotKey);
+  const release = await acquireP12Slot(slotKey, priority);
   let worker: Worker | undefined;
   let timer: NodeJS.Timeout | undefined;
   try {
@@ -271,8 +305,9 @@ export async function signCmsIsolated(
   content: Buffer,
   signingTime: Date = new Date(),
   slotKey?: string,
+  priority: P12Priority = "internal",
 ): Promise<Buffer> {
-  const result = await runP12Worker({ mode: "sign", p12: p12Der, passphrase, content, signingTime: signingTime.getTime() }, slotKey);
+  const result = await runP12Worker({ mode: "sign", p12: p12Der, passphrase, content, signingTime: signingTime.getTime() }, slotKey, priority);
   if (!("signature" in result)) throw new CertError(CERT_OPEN_ERROR);
   return Buffer.from(result.signature);
 }

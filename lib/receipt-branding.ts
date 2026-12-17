@@ -43,7 +43,7 @@ export async function saveReceiptBranding(user:User,scope:ReceiptScope|undefined
   }
   // Bilddekodierung lief ohne Sperren; vor dem Schreiben die handelnde Person live prüfen.
   return db.transaction(async tx=>{
-    if(!await isLiveAdmin(tx,user.id))return {error:"Kein Zugriff."};
+    if(!await isLiveAdmin(tx,user.id,user.sessionVersion))return {error:"Kein Zugriff."};
     if(scope){const table=scope.kind==="location"?locations:feedbackAreas;const rows=await tx.update(table).set({receiptBrandingEnabled:enabled,receiptOrganization:organization,receiptLogoPng:logoPng}).where(and(eq(table.id,scope.id),isNull(table.deletedAt))).returning({id:table.id});if(!rows.length)return {error:"Standort oder Umfrage nicht mehr vorhanden."};}
     else await tx.insert(receiptBranding).values({id:1,organization,logoPng}).onConflictDoUpdate({target:receiptBranding.id,set:{organization,logoPng}});
     return {success:"Gestaltung der Empfangsbestätigungen gespeichert."};

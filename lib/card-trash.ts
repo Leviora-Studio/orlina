@@ -7,6 +7,7 @@ import { cards, trashEntries, users, type User } from "@/lib/db/schema";
 import type { PoolClient } from "pg";
 import { canAccessBoard, getBoardById } from "@/lib/authz";
 import { getVisibleFieldKeys } from "@/lib/board-fields";
+import { isDbId } from "@/lib/db-id";
 import { TrashError } from "@/lib/trash-error";
 
 /** Einheitliche Antwort für fehlende und fremde Einträge eines Board-Papierkorbs (kein ID-Orakel). */
@@ -26,9 +27,9 @@ export function cardTrashContext(value: unknown): CardTrashContext {
 export async function authorizeCardTrash(client: PoolClient, user: User, rawContext: unknown, boardId?: number) {
   const context = cardTrashContext(rawContext);
   if (boardId !== undefined && context.boardId !== boardId) throw new TrashError(BOARD_TRASH_ENTRY_MISSING);
-  const person = (await client.query("select role,is_active from users where id=$1 for share", [user.id])).rows[0];
+  const person = (await client.query("select role,is_active,is_system,session_version from users where id=$1 for share", [user.id])).rows[0];
   const locked=(await client.query("select inventory_board_id,closed_at from boards where id=$1 and deleted_at is null for share",[context.boardId])).rows[0];
-  if(!person?.is_active||!locked)throw new TrashError("Kein Schreibzugriff auf dieses Board.");
+  if(!person?.is_active||person.is_system||person.session_version!==user.sessionVersion||!locked)throw new TrashError("Kein Schreibzugriff auf dieses Board.");
   if(locked.inventory_board_id!=null)throw new TrashError("Leihvorgang-Karten bitte über das Inventar verwalten.");
   if(locked.closed_at!=null)throw new TrashError("Gesperrte oder archivierte Inhalte eines Haushaltsjahres können nicht gelöscht werden.");
   // Gemeinsame Schreibprüfung (Eigentümer, Freigaben, gesperrte Boards, archivierte Haushaltsjahre)
@@ -51,7 +52,7 @@ export async function boardCardTrash(user: User, boardId: number) {
 }
 export async function restoreBoardCard(user: User, boardId: number, id: number, confirmation: unknown) {
   if (typeof confirmation !== "string" || confirmation.trim() !== "WIEDERHERSTELLEN") throw new TrashError("Bitte WIEDERHERSTELLEN genau so eingeben.");
-  if (!Number.isSafeInteger(boardId) || boardId < 1 || !Number.isSafeInteger(id) || id < 1) throw new TrashError("Ungültiger Karten-Eintrag.");
+  if (!isDbId(boardId) || !isDbId(id)) throw new TrashError("Ungültiger Karten-Eintrag.");
   // Erst das eigene Board prüfen, dann den Eintrag: fremde und fehlende Einträge sind nicht unterscheidbar.
   const board = await getBoardById(boardId);
   if (!board || !await canAccessBoard(user, board, "write")) throw new TrashError("Kein Schreibzugriff auf dieses Board.");

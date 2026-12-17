@@ -23,7 +23,7 @@ import { SignPdf, Signer } from "@signpdf/signpdf";
 import { pdflibAddPlaceholder } from "@signpdf/placeholder-pdf-lib";
 import { appendPdfRevision, documentHasSignatures } from "@/lib/pdf-incremental";
 import { placeVisibleBox, sanitizeWinAnsi } from "@/lib/pdf-edit";
-import { signCmsIsolated } from "@/lib/cert";
+import { signCmsIsolated, type P12Priority } from "@/lib/cert";
 
 const SIGNATURE_LENGTH = 30000;
 // Gleiche Werte wie die Voreinstellungen von @signpdf (Platzhalter, PKCS#7 detached).
@@ -57,6 +57,8 @@ export type SignOptions = {
   certify?: 1 | 2 | 3;
   /** Höchstens ein gleichzeitiger Signaturauftrag je Schlüssel (z. B. `user:<id>`). */
   slotKey?: string;
+  /** Priorität der P12-Worker-Vergabe (`public` für anonyme Antragsportal-Siegel). */
+  priority?: P12Priority;
 };
 
 /**
@@ -64,11 +66,11 @@ export type SignOptions = {
  * Worker (`signCmsIsolated`), nie synchron auf dem Event-Loop.
  */
 class IsolatedP12Signer extends Signer {
-  constructor(private readonly opts: Pick<SignOptions, "p12" | "passphrase" | "slotKey">) {
+  constructor(private readonly opts: Pick<SignOptions, "p12" | "passphrase" | "slotKey" | "priority">) {
     super();
   }
   async sign(pdfBuffer: Buffer, signingTime?: Date): Promise<Buffer> {
-    return signCmsIsolated(this.opts.p12, this.opts.passphrase, pdfBuffer, signingTime ?? new Date(), this.opts.slotKey);
+    return signCmsIsolated(this.opts.p12, this.opts.passphrase, pdfBuffer, signingTime ?? new Date(), this.opts.slotKey, this.opts.priority);
   }
 }
 

@@ -33,6 +33,9 @@ pdfjs.GlobalWorkerOptions.workerSrc = new URL(
   import.meta.url,
 ).toString();
 
+// Keine dynamische Funktionskompilierung (`new Function` / `eval`) für eingebettete PDF-Schriften/Funktionen.
+const PDF_DOCUMENT_OPTIONS = { isEvalSupported: false } as const;
+
 type Tool = "none" | "text" | "sign";
 
 type TextItem = {
@@ -698,6 +701,7 @@ export default function PdfEditor({
               // Nach einem Teil-Erfolg die gespeicherte Fassung neu laden.
               key={reloadKey}
               file={reloadKey ? `${src}${src.includes("?") ? "&" : "?"}v=${reloadKey}` : src}
+              options={PDF_DOCUMENT_OPTIONS}
               onLoadSuccess={(pdf) => void handleDocumentLoad(pdf as unknown as Parameters<typeof handleDocumentLoad>[0])}
               onLoadError={() => setLoadError(true)}
               loading={<p className="p-6 text-center text-sm text-neutral-300">PDF wird geladen…</p>}

@@ -6,7 +6,7 @@
 // (IBAN gekürzt), genehmigte Beträge und der Antragsbescheid erst nach der Kartensperre. Die öffentliche API bleibt unverändert.
 import { and, eq, inArray } from "drizzle-orm";
 import { db } from "@/lib/db";
-import { attachments, boards, cards } from "@/lib/db/schema";
+import { applicationReplacements, attachments, boards, cards } from "@/lib/db/schema";
 import { activeRows } from "@/lib/trash-visibility";
 import { resolveApplicationCardId } from "@/lib/public-status";
 import { maskIban } from "@/lib/application-portal/model";
@@ -56,6 +56,19 @@ export async function portalPublicView(statusToken: string) {
   // Ausgeblendete Felder bleiben auch über den Status-Link verborgen (Anlage A: Produkt; Anlage B: Zahlungsempfänger).
   const annexAVisible = visible.has("annex_a");
   const publicItems = items.map((item) => ({ id: item.id, annex: item.annex, label: item.label, productName: item.annex === "A" && !annexAVisible ? null : item.productName, requestedCents: item.requestedCents, approvedCents: showApproved ? item.approvedCents : null, budgetTitle: titles.get(item.id)?.label ?? null }));
+  // Ersatz-Hinweis dynamisch aus application_replacements + live Sichtbarkeit des Felds „Antragsnummer“
+  // auf dem Zielboard ableiten (kein dauerhafter Klartext-Snapshot einer später ausgeblendeten Nummer).
+  let withdrawnReason = card.withdrawalReason;
+  if (card.withdrawnAt && card.withdrawalSource === "replacement") {
+    const [rep] = await db
+      .select({ number: cards.number, boardId: cards.boardId })
+      .from(applicationReplacements)
+      .innerJoin(cards, and(activeRows.cards, eq(cards.id, applicationReplacements.newCardId)))
+      .where(eq(applicationReplacements.oldCardId, card.id))
+      .limit(1);
+    const repNumber = rep?.number && (await getVisibleFieldKeys(rep.boardId)).has("number") ? rep.number : null;
+    withdrawnReason = repNumber ? `Ersetzt durch Antrag ${repNumber}` : "Ersetzt durch einen neuen Antrag";
+  }
   return {
     locked,
     showApproved,
@@ -72,7 +85,7 @@ export async function portalPublicView(statusToken: string) {
     totals: showApproved ? itemTotals(items) : itemTotals(items.map((item) => ({ ...item, approvedCents: null }))),
     versions: versions.map((row) => ({ version: row.version, submittedAt: row.submittedAt, current: row.supersededAt == null, pdf: pdfs.find((pdf) => pdf.id === row.pdfAttachmentId) ?? null })),
     decision: decision ? { ...decision, kind: card.applicationDecision } : null,
-    withdrawn: card.withdrawnAt ? { at: card.withdrawnAt, reason: card.withdrawalReason } : null,
+    withdrawn: card.withdrawnAt ? { at: card.withdrawnAt, reason: withdrawnReason } : null,
     canAmend,
     amendReason,
     canWithdraw: withdraw.allowed,

@@ -28,8 +28,11 @@ export async function getOverviewMinPrice(): Promise<number> {
   return 0;
 }
 
-export async function setOverviewMinPrice(cents: number): Promise<void> {
-  await db
+export async function setOverviewMinPrice(
+  cents: number,
+  writer: Pick<typeof db, "insert"> = db,
+): Promise<void> {
+  await writer
     .insert(inventoryOverviewConfig)
     .values({ id: 1, minPrice: cents })
     .onConflictDoUpdate({

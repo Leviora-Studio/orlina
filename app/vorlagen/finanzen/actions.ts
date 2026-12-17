@@ -14,6 +14,7 @@ import { and, asc, eq, inArray, max } from "drizzle-orm";
 import { db } from "@/lib/db";
 import { financeTemplates, financeTemplateItems } from "@/lib/db/schema";
 import { requireTemplateManager } from "@/lib/auth";
+import { isLiveTemplateManager } from "@/lib/authz";
 import { parseEuroToCents } from "@/lib/money";
 import { isDbId } from "@/lib/db-id";
 import { sanitizeMultiLine, sanitizeSingleLine, stripControlChars } from "@/lib/text";
@@ -25,15 +26,22 @@ export async function createFinanceTemplateAction(
   _prev: State,
   formData: FormData,
 ): Promise<State> {
-  await requireTemplateManager();
+  const user = await requireTemplateManager();
   const name = sanitizeSingleLine(formData.get("name"));
   if (!name) return { error: "Name erforderlich." };
   const description = sanitizeMultiLine(formData.get("description")).slice(0, 500);
-  const [t] = await db
-    .insert(financeTemplates)
-    .values({ name: name.slice(0, 120), description: description || null })
-    .returning();
-  redirect(`/vorlagen/finanzen/${t.id}`);
+  const res = await db.transaction(async (tx): Promise<{ id: number } | { error: string }> => {
+    if (!(await isLiveTemplateManager(tx, user.id, user.sessionVersion))) {
+      return { error: "Fehlende Berechtigung." };
+    }
+    const [t] = await tx
+      .insert(financeTemplates)
+      .values({ name: name.slice(0, 120), description: description || null })
+      .returning({ id: financeTemplates.id });
+    return { id: t.id };
+  });
+  if ("error" in res) return res;
+  redirect(`/vorlagen/finanzen/${res.id}`);
 }
 
 export async function renameFinanceTemplateAction(
@@ -41,17 +49,26 @@ export async function renameFinanceTemplateAction(
   _prev: State,
   formData: FormData,
 ): Promise<State> {
-  await requireTemplateManager();
+  const user = await requireTemplateManager();
   if (!isDbId(id)) return { error: "Vorlage nicht gefunden." };
   const name = sanitizeSingleLine(formData.get("name"));
   if (!name) return { error: "Name erforderlich." };
   const description = sanitizeMultiLine(formData.get("description")).slice(0, 500);
-  await db
-    .update(financeTemplates)
-    .set({ name: name.slice(0, 120), description: description || null })
-    .where(eq(financeTemplates.id, id));
+  const res = await db.transaction(async (tx): Promise<State> => {
+    if (!(await isLiveTemplateManager(tx, user.id, user.sessionVersion))) {
+      return { error: "Fehlende Berechtigung." };
+    }
+    const updated = await tx
+      .update(financeTemplates)
+      .set({ name: name.slice(0, 120), description: description || null })
+      .where(trashAnd(activeRows.financeTemplates, eq(financeTemplates.id, id)))
+      .returning({ id: financeTemplates.id });
+    if (!updated.length) return { error: "Vorlage nicht gefunden." };
+    return { success: "Gespeichert." };
+  });
+  if (res.error) return res;
   revalidatePath(`/vorlagen/finanzen/${id}`);
-  return { success: "Gespeichert." };
+  return res;
 }
 
 export async function deleteFinanceTemplateAction(id: number, confirmation?: unknown,entityName?:unknown): Promise<{ error?: string } | void> {
@@ -63,23 +80,23 @@ export async function deleteFinanceTemplateAction(id: number, confirmation?: unk
 
 /** Finanz-Template inkl. Haushaltsplan-Positionen duplizieren (Name „… - copy"). */
 export async function duplicateFinanceTemplateAction(id: number): Promise<void> {
-  await requireTemplateManager();
+  const user = await requireTemplateManager();
   if (!isDbId(id)) return;
-  const [orig] = await db
-    .select()
-    .from(financeTemplates)
-    .where(trashAnd(activeRows.financeTemplates, eq(financeTemplates.id, id)))
-    .limit(1);
-  if (!orig) return;
+  const newId = await db.transaction(async (tx) => {
+    if (!(await isLiveTemplateManager(tx, user.id, user.sessionVersion))) return undefined;
+    const [orig] = await tx
+      .select()
+      .from(financeTemplates)
+      .where(trashAnd(activeRows.financeTemplates, eq(financeTemplates.id, id)))
+      .for("share");
+    if (!orig) return undefined;
 
-  const items = await db
-    .select()
-    .from(financeTemplateItems)
-    .where(trashAnd(activeRows.financeTemplateItems, eq(financeTemplateItems.templateId, id)))
-    .orderBy(asc(financeTemplateItems.position));
+    const items = await tx
+      .select()
+      .from(financeTemplateItems)
+      .where(trashAnd(activeRows.financeTemplateItems, eq(financeTemplateItems.templateId, id)))
+      .orderBy(asc(financeTemplateItems.position));
 
-  let newId: number | undefined;
-  await db.transaction(async (tx) => {
     const [t] = await tx
       .insert(financeTemplates)
       .values({
@@ -87,7 +104,6 @@ export async function duplicateFinanceTemplateAction(id: number): Promise<void> 
         description: orig.description,
       })
       .returning({ id: financeTemplates.id });
-    newId = t.id;
 
     // Erst die Haushaltstitel (parentId=null) anlegen und alte→neue ID merken,
     // dann die davon-Positionen mit umgehängter parentId. Duplizieren ist eine
@@ -122,6 +138,7 @@ export async function duplicateFinanceTemplateAction(id: number): Promise<void> 
         position: it.position,
       });
     }
+    return t.id;
   });
   revalidatePath("/vorlagen/finanzen");
   if (newId) redirect(`/vorlagen/finanzen/${newId}`);
@@ -132,38 +149,42 @@ export async function addFinanceTemplateItemAction(
   parentId: number | null,
   kind: "income" | "expense" = "expense",
 ): Promise<void> {
-  await requireTemplateManager();
+  const user = await requireTemplateManager();
   if (!isDbId(templateId) || (parentId != null && !isDbId(parentId))) return;
-  const [template] = await db.select({ id: financeTemplates.id }).from(financeTemplates).where(trashAnd(activeRows.financeTemplates, eq(financeTemplates.id, templateId)));
-  if (!template) return;
-  let effectiveKind: "income" | "expense" = kind === "income" ? "income" : "expense";
-  // Haushaltstitel muss zu DIESEM Template gehören (kein templateübergreifendes
-  // parentId über manipuliertes FormData) und selbst ein Titel sein (eine Ebene);
-  // davon-Positionen erben die Art und erhalten keine eigene Titelnummer.
-  if (parentId) {
-    const [p] = await db
-      .select({
-        t: financeTemplateItems.templateId,
-        kind: financeTemplateItems.kind,
-        parentId: financeTemplateItems.parentId,
-      })
+  const saved = await db.transaction(async (tx) => {
+    if (!(await isLiveTemplateManager(tx, user.id, user.sessionVersion))) return false;
+    const [template] = await tx.select({ id: financeTemplates.id }).from(financeTemplates).where(trashAnd(activeRows.financeTemplates, eq(financeTemplates.id, templateId))).for("update");
+    if (!template) return false;
+    let effectiveKind: "income" | "expense" = kind === "income" ? "income" : "expense";
+    // Haushaltstitel muss zu DIESEM Template gehören (kein templateübergreifendes
+    // parentId über manipuliertes FormData) und selbst ein Titel sein (eine Ebene);
+    // davon-Positionen erben die Art und erhalten keine eigene Titelnummer.
+    if (parentId) {
+      const [p] = await tx
+        .select({
+          t: financeTemplateItems.templateId,
+          kind: financeTemplateItems.kind,
+          parentId: financeTemplateItems.parentId,
+        })
+        .from(financeTemplateItems)
+        .where(trashAnd(activeRows.financeTemplateItems, eq(financeTemplateItems.id, parentId)))
+        .for("share");
+      if (!p || p.t !== templateId || p.parentId != null) return false;
+      effectiveKind = p.kind;
+    }
+    const [row] = await tx
+      .select({ m: max(financeTemplateItems.position) })
       .from(financeTemplateItems)
-      .where(trashAnd(activeRows.financeTemplateItems, eq(financeTemplateItems.id, parentId)))
-      .limit(1);
-    if (!p || p.t !== templateId || p.parentId != null) return;
-    effectiveKind = p.kind;
-  }
-  const [row] = await db
-    .select({ m: max(financeTemplateItems.position) })
-    .from(financeTemplateItems)
-    .where(trashAnd(activeRows.financeTemplateItems, eq(financeTemplateItems.templateId, templateId)));
-  await db.insert(financeTemplateItems).values({
-    templateId,
-    parentId: parentId ?? null,
-    kind: effectiveKind,
-    position: (row?.m ?? -1) + 1,
+      .where(trashAnd(activeRows.financeTemplateItems, eq(financeTemplateItems.templateId, templateId)));
+    await tx.insert(financeTemplateItems).values({
+      templateId,
+      parentId: parentId ?? null,
+      kind: effectiveKind,
+      position: (row?.m ?? -1) + 1,
+    });
+    return true;
   });
-  revalidatePath(`/vorlagen/finanzen/${templateId}`);
+  if (saved) revalidatePath(`/vorlagen/finanzen/${templateId}`);
 }
 
 async function templateOfItem(itemId: number): Promise<number | null> {
@@ -203,7 +224,7 @@ export async function editFinanceTemplateItemAction(
   _prev: State,
   formData: FormData,
 ): Promise<State> {
-  await requireTemplateManager();
+  const user = await requireTemplateManager();
   const tId = await templateOfItem(itemId);
   if (!tId) return { error: "Position nicht gefunden." };
   const title = stripControlChars(formData.get("title")).slice(0, 200);
@@ -212,6 +233,9 @@ export async function editFinanceTemplateItemAction(
   const invalidAmount = rawAmount !== "" && parsedAmount === null;
   try {
     await db.transaction(async (tx) => {
+      if (!(await isLiveTemplateManager(tx, user.id, user.sessionVersion))) {
+        throw new TemplateItemError("Fehlende Berechtigung.");
+      }
       const [item] = await tx
         .select({ id: financeTemplateItems.id, parentId: financeTemplateItems.parentId })
         .from(financeTemplateItems)
@@ -249,16 +273,24 @@ export async function editFinanceTemplateItemAction(
 export async function deleteFinanceTemplateItemAction(
   itemId: number,
 ): Promise<void> {
-  await requireTemplateManager();
+  const user = await requireTemplateManager();
+  if (!isDbId(itemId)) return;
   const tId = await templateOfItem(itemId);
-  await db.transaction(async (tx) => {
-    const [item] = await tx.select({ parentId: financeTemplateItems.parentId }).from(financeTemplateItems).where(eq(financeTemplateItems.id, itemId)).limit(1);
-    if (!item) return;
+  if (!tId) return;
+  const deleted = await db.transaction(async (tx) => {
+    if (!(await isLiveTemplateManager(tx, user.id, user.sessionVersion))) return false;
+    const [item] = await tx
+      .select({ parentId: financeTemplateItems.parentId })
+      .from(financeTemplateItems)
+      .where(trashAnd(activeRows.financeTemplateItems, eq(financeTemplateItems.id, itemId)))
+      .limit(1);
+    if (!item) return false;
     if (item.parentId != null) await tx.select({ id: financeTemplateItems.id }).from(financeTemplateItems).where(eq(financeTemplateItems.id, item.parentId)).for("update");
     await tx.delete(financeTemplateItems).where(eq(financeTemplateItems.id, itemId));
     if (item.parentId != null) await syncTemplateTitleAmount(tx, item.parentId);
+    return true;
   });
-  if (tId) revalidatePath(`/vorlagen/finanzen/${tId}`);
+  if (deleted) revalidatePath(`/vorlagen/finanzen/${tId}`);
 }
 
 /** Restbetrag zum Jahresende eines Vorlagen-Haushaltstitels festlegen (wie im Haushaltsplan). */
@@ -268,12 +300,16 @@ export async function saveTemplateYearEndReserveAction(
   _prev: State,
   formData: FormData,
 ): Promise<State> {
-  await requireTemplateManager();
+  const user = await requireTemplateManager();
+  if (!isDbId(templateId)) return { error: "Vorlage nicht gefunden." };
   const input = parseYearEndReserveInput(formData, previousItemId);
   if ("error" in input) return { error: input.error };
   const { itemId, amount, previous } = input;
   try {
     await db.transaction(async (tx) => {
+      if (!(await isLiveTemplateManager(tx, user.id, user.sessionVersion))) {
+        throw new TemplateItemError("Fehlende Berechtigung.");
+      }
       const ids = [...new Set([itemId, previous].filter((v): v is number => v != null))].sort((a, b) => a - b);
       const rows = await tx
         .select({ id: financeTemplateItems.id, templateId: financeTemplateItems.templateId, parentId: financeTemplateItems.parentId, kind: financeTemplateItems.kind, reserve: financeTemplateItems.yearEndReserve })
@@ -298,11 +334,15 @@ export async function saveTemplateYearEndReserveAction(
 
 /** Restbetrag zum Jahresende eines Vorlagen-Haushaltstitels entfernen. */
 export async function removeTemplateYearEndReserveAction(templateId: number, itemId: number): Promise<void> {
-  await requireTemplateManager();
+  const user = await requireTemplateManager();
   if (!isDbId(templateId) || !isDbId(itemId)) return;
-  await db
-    .update(financeTemplateItems)
-    .set({ yearEndReserve: null })
-    .where(and(eq(financeTemplateItems.id, itemId), eq(financeTemplateItems.templateId, templateId)));
-  revalidatePath(`/vorlagen/finanzen/${templateId}`);
+  const saved = await db.transaction(async (tx) => {
+    if (!(await isLiveTemplateManager(tx, user.id, user.sessionVersion))) return false;
+    await tx
+      .update(financeTemplateItems)
+      .set({ yearEndReserve: null })
+      .where(and(activeRows.financeTemplateItems, eq(financeTemplateItems.id, itemId), eq(financeTemplateItems.templateId, templateId)));
+    return true;
+  });
+  if (saved) revalidatePath(`/vorlagen/finanzen/${templateId}`);
 }

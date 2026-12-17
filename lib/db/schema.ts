@@ -3,7 +3,7 @@ import type { CashbookConfig, CashbookPayment, CashbookFile, CashbookRole, Cashb
 // Copyright (C) 2026 Leviora Studio
 
 import type { DefaultTopic } from "@/lib/meetings/presets";
-import type { MeetingWordConfiguration } from "@/lib/meetings/word-template-types";
+import type { MeetingWordConfiguration, WordTemplateInfo } from "@/lib/meetings/word-template-types";
 import type { EmailPayload } from "@/lib/email-validation";
 import { sql } from "drizzle-orm";
 import {
@@ -468,8 +468,11 @@ export const cards = pgTable(
     }),
     archiveLastError: text("archive_last_error"),
   },
-  // Ein zurückgezogener Antrag wird nie gesperrt (Migration 0140).
-  (t) => ({ lockedNotWithdrawn: check("cards_locked_not_withdrawn", sql`${t.lockedAt} is null or ${t.withdrawnAt} is null`) }),
+  // Ein zurückgezogener Antrag wird nie gesperrt (Migration 0140); Status gehört immer zum eigenen Board (Migration 0144).
+  (t) => ({
+    lockedNotWithdrawn: check("cards_locked_not_withdrawn", sql`${t.lockedAt} is null or ${t.withdrawnAt} is null`),
+    statusSameBoard: foreignKey({ columns: [t.boardId, t.statusId], foreignColumns: [boardStatuses.boardId, boardStatuses.id], name: "cards_status_same_board_fk" }).onDelete("restrict"),
+  }),
 );
 
 // ---------------------------------------------------------------------------
@@ -1626,6 +1629,7 @@ export const meetingAreas = pgTable("meeting_areas", {
   wordTemplateName: text("word_template_name"),
   wordTemplateRevision: integer("word_template_revision").notNull().default(0),
   wordConfiguration: jsonb("word_configuration").$type<MeetingWordConfiguration>(),
+  wordTemplateInfo: jsonb("word_template_info").$type<WordTemplateInfo>(),
   publicNumbering: text("public_numbering", { enum: ["arabic", "roman"] }).notNull().default("arabic"),
   nonPublicNumbering: text("non_public_numbering", { enum: ["arabic", "roman"] }).notNull().default("roman"),
   firstSection: text("first_section", { enum: ["public", "non_public"] }).notNull().default("public"),

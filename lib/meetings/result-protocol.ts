@@ -25,7 +25,7 @@ export async function uploadResultProtocol(user:User,meetingId:number,revision:n
     await tx.select().from(meetingAreas).where(eq(meetingAreas.id,meeting.areaId)).for("share");
     const [live]=await tx.select().from(meetings).where(and(activeRows.meetings,eq(meetings.id,meetingId))).for("update");
     const [actor]=await tx.select().from(users).where(eq(users.id,user.id)).for("share");
-    if(!actor?.isActive||actor.isSystem)throw new Error("Kein aktiver Schreibzugriff.");await requireMeeting(actor,meetingId,"write",tx);
+    if(!actor?.isActive||actor.isSystem||actor.sessionVersion!==user.sessionVersion)throw new Error("Kein aktiver Schreibzugriff.");await requireMeeting(actor,meetingId,"write",tx);
     if(!live||live.revision!==revision)throw new Error("Die Sitzung wurde geändert. Bitte neu laden.");
     await tx.insert(meetingResultProtocols).values({meetingId,filename:stored.filename,path:stored.relPath,sha256:createHash("sha256").update(bytes).digest("hex"),uploadedBy:user.id});
     await tx.update(meetings).set({revision:revision+1}).where(eq(meetings.id,meetingId));

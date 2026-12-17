@@ -2,12 +2,10 @@
 // Copyright (C) 2026 Leviora Studio
 
 import { activeRows } from "@/lib/trash-visibility";
-import { and as trashAnd } from "drizzle-orm";
-import { eq } from "drizzle-orm";
+import { and as trashAnd, eq, isNull } from "drizzle-orm";
 import { db } from "@/lib/db";
-import { cards } from "@/lib/db/schema";
+import { boards, cards } from "@/lib/db/schema";
 import { dbErrorWithoutParams } from "@/lib/db-errors";
-import { isPublicCardStreamToken } from "@/lib/public-status";
 import { isValidStatusToken } from "@/lib/public-status-url";
 import { cardChangeSSE } from "@/lib/sse";
 import { publicSseQuota, tooManySseAttempts } from "@/lib/sse-public";
@@ -20,25 +18,24 @@ export const runtime = "nodejs";
  * null (unbekannt, im Papierkorb bzw. Board im Papierkorb, Leih-Tracking-Karte).
  */
 async function streamCardId(token: string): Promise<number | null> {
-  let card: { id: number } | undefined;
+  if (!isValidStatusToken(token)) return null;
+  // Atomarer Einzel-Join (kein 2-Query-Race mit Leih-Boards beim Papierkorb):
+  // Bedient BEIDE öffentlichen Kartenseiten (Antrag und Feedback) und schließt
+  // Leih-Tracking-Karten (inventoryBoardId IS NOT NULL) direkt in derselben Abfrage aus.
   try {
-    [card] = await db
+    const [card] = await db
       .select({ id: cards.id })
       .from(cards)
-      .where(trashAnd(activeRows.cards, eq(cards.token, token)))
+      .innerJoin(boards, trashAnd(activeRows.boards, eq(boards.id, cards.boardId)))
+      .where(trashAnd(activeRows.cards, eq(cards.token, token), isNull(boards.inventoryBoardId)))
       .limit(1);
+    return card?.id ?? null;
   } catch (e) {
     // Wie in allen übrigen Token-Loadern: Drizzle-Fehlertexte enthalten die
     // Query-PARAMETER — hier den geheimen Status-Token, den Next beim
     // unbehandelten Fehler mitloggen würde. Param-frei weiterwerfen.
     throw dbErrorWithoutParams(e, "status-stream");
   }
-  if (!card) return null;
-  // Bedient BEIDE öffentlichen Kartenseiten (Antrag und Feedback) — Feedback
-  // darf hier also NICHT mitgesperrt werden. Leih-Tracking-Karten schon: Für
-  // sie gibt es keine öffentliche Kartenseite mehr, ein Änderungs-Ticker wäre
-  // nur ein Restsignal auf einen Vorgang mit eigenem Status-Weg.
-  return (await isPublicCardStreamToken(token)) ? card.id : null;
 }
 
 /** Live-Stream (SSE) für die öffentliche Statusseite — nur für genau dieses Token. */

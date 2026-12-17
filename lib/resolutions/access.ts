@@ -13,9 +13,11 @@ export class ResolutionError extends Error {}
 
 export type RegisterLevel = "read" | "write";
 
-async function grantLevels(user: User, registerIds?: number[]): Promise<Map<number, RegisterLevel>> {
-  const groupIds = await getUserGroupIds(user.id);
-  const rows = await db
+type Reader = Pick<typeof db, "select">;
+
+async function grantLevels(user: User, registerIds?: number[], reader: Reader = db): Promise<Map<number, RegisterLevel>> {
+  const groupIds = await getUserGroupIds(user.id, reader);
+  const rows = await reader
     .select({ registerId: resolutionRegisterAccess.registerId, level: resolutionRegisterAccess.accessLevel })
     .from(resolutionRegisterAccess)
     .where(and(
@@ -39,22 +41,22 @@ export async function accessibleRegisters(user: User): Promise<(ResolutionRegist
   });
 }
 
-export async function registerLevel(user: User, register: ResolutionRegister): Promise<RegisterLevel | null> {
+export async function registerLevel(user: User, register: ResolutionRegister, reader: Reader = db): Promise<RegisterLevel | null> {
   if (!user.isActive || register.deletedAt) return null;
   if (user.role === "admin") return "write";
-  return (await grantLevels(user, [register.id])).get(register.id) ?? null;
+  return (await grantLevels(user, [register.id], reader)).get(register.id) ?? null;
 }
 
-export async function getRegister(id: number): Promise<ResolutionRegister | null> {
+export async function getRegister(id: number, reader: Reader = db): Promise<ResolutionRegister | null> {
   if (!Number.isSafeInteger(id) || id < 1 || id > 2147483647) return null;
-  const [row] = await db.select().from(resolutionRegisters).where(and(eq(resolutionRegisters.id, id), isNull(resolutionRegisters.deletedAt)));
+  const [row] = await reader.select().from(resolutionRegisters).where(and(eq(resolutionRegisters.id, id), isNull(resolutionRegisters.deletedAt)));
   return row ?? null;
 }
 
 /** Wirft, wenn die Person das Unterregister nicht im verlangten Umfang nutzen darf. */
-export async function requireRegister(user: User, id: number, mode: RegisterLevel = "read"): Promise<{ register: ResolutionRegister; level: RegisterLevel }> {
-  const register = await getRegister(id);
-  const level = register ? await registerLevel(user, register) : null;
+export async function requireRegister(user: User, id: number, mode: RegisterLevel = "read", reader: Reader = db): Promise<{ register: ResolutionRegister; level: RegisterLevel }> {
+  const register = await getRegister(id, reader);
+  const level = register ? await registerLevel(user, register, reader) : null;
   if (!register || !level || (mode === "write" && level !== "write")) throw new ResolutionError("Kein Zugriff auf dieses Beschlussregister.");
   return { register, level };
 }

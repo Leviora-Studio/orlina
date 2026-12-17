@@ -49,7 +49,7 @@ export async function createAccountAction(
   if ("error" in source) return source;
   try {
     const res = await db.transaction(async (tx): Promise<State> => {
-      if (!(await isLiveAdmin(tx, user.id))) return { error: "Fehlende Berechtigung." };
+      if (!(await isLiveAdmin(tx, user.id, user.sessionVersion))) return { error: "Fehlende Berechtigung." };
       const exists = await tx
         .select({ id: accounts.id })
         .from(accounts)
@@ -89,18 +89,24 @@ export async function updateAccountIbanAction(
   _prev: State,
   formData: FormData,
 ): Promise<State> {
-  await requireAdmin();
+  const user = await requireAdmin();
+  if (!Number.isSafeInteger(accountId) || accountId < 1 || accountId > 2147483647) return { error: "Ungültiges Konto." };
   const iban = parseIban(formData.get("iban"));
   if ("error" in iban) return iban;
-  const rows = await db
-    .update(accounts)
-    .set({ iban: iban.iban })
-    .where(eq(accounts.id, accountId))
-    .returning({ id: accounts.id });
-  if (!rows.length) return { error: "Konto nicht gefunden." };
+  const res = await db.transaction(async (tx): Promise<State> => {
+    if (!(await isLiveAdmin(tx, user.id, user.sessionVersion))) return { error: "Fehlende Berechtigung." };
+    const rows = await tx
+      .update(accounts)
+      .set({ iban: iban.iban })
+      .where(trashAnd(activeRows.accounts, eq(accounts.id, accountId)))
+      .returning({ id: accounts.id });
+    if (!rows.length) return { error: "Konto nicht gefunden." };
+    return { success: "IBAN gespeichert." };
+  });
+  if (res.error) return res;
   revalidatePath("/admin/accounts");
   revalidatePath("/intern/kassenbuch", "layout");
-  return { success: "IBAN gespeichert." };
+  return res;
 }
 
 export async function renameAccountAction(
@@ -108,25 +114,37 @@ export async function renameAccountAction(
   _prev: State,
   formData: FormData,
 ): Promise<State> {
-  await requireAdmin();
+  const user = await requireAdmin();
+  if (!Number.isSafeInteger(accountId) || accountId < 1 || accountId > 2147483647) return { error: "Ungültiges Konto." };
   const parsed = nameSchema.safeParse({ name: formData.get("name") });
   if (!parsed.success) {
     return { error: parsed.error.issues[0]?.message ?? "Ungültig." };
   }
-  const clash = await db
-    .select({ id: accounts.id })
-    .from(accounts)
-    .where(eq(accounts.name, parsed.data.name))
-    .limit(1);
-  if (clash[0] && clash[0].id !== accountId) {
-    return { error: "Diese Bezeichnung ist bereits vergeben." };
-  }
-  await db
-    .update(accounts)
-    .set({ name: parsed.data.name })
-    .where(eq(accounts.id, accountId));
+  const res = await db.transaction(async (tx): Promise<State> => {
+    if (!(await isLiveAdmin(tx, user.id, user.sessionVersion))) return { error: "Fehlende Berechtigung." };
+    const [current] = await tx
+      .select({ id: accounts.id })
+      .from(accounts)
+      .where(trashAnd(activeRows.accounts, eq(accounts.id, accountId)))
+      .for("update");
+    if (!current) return { error: "Konto nicht gefunden." };
+    const clash = await tx
+      .select({ id: accounts.id })
+      .from(accounts)
+      .where(eq(accounts.name, parsed.data.name))
+      .limit(1);
+    if (clash[0] && clash[0].id !== accountId) {
+      return { error: "Diese Bezeichnung ist bereits vergeben." };
+    }
+    await tx
+      .update(accounts)
+      .set({ name: parsed.data.name })
+      .where(eq(accounts.id, accountId));
+    return { success: "Umbenannt." };
+  });
+  if (res.error) return res;
   revalidatePath("/admin/accounts");
-  return { success: "Umbenannt." };
+  return res;
 }
 
 export async function deleteAccountAction(accountId: number, confirmation?: unknown): Promise<State | void> {
@@ -151,7 +169,7 @@ export async function assignAccountFinanceBoardAction(accountId:number,_prev:Sta
   if("error" in source)return source;
   try {
     const res = await db.transaction(async (tx): Promise<State> => {
-      if (!(await isLiveAdmin(tx, user.id))) return { error: "Fehlende Berechtigung." };
+      if (!(await isLiveAdmin(tx, user.id, user.sessionVersion))) return { error: "Fehlende Berechtigung." };
       if (source.id != null) {
         const [fb] = await tx.select({ id: financeBoards.id, accountId: financeBoards.accountId, year: financeBoards.year })
           .from(financeBoards).where(trashAnd(activeRows.financeBoards, eq(financeBoards.id, source.id))).for("share");

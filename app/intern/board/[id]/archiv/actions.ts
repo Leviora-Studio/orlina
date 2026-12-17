@@ -11,7 +11,7 @@ import { and, asc, eq, isNotNull, isNull, sql } from "drizzle-orm";
 import { db } from "@/lib/db";
 import { boardStatuses, cardActivity, cards } from "@/lib/db/schema";
 import { requireUser } from "@/lib/auth";
-import { canEditBoard, getBoardById } from "@/lib/authz";
+import { canEditBoard, getBoardById, lockLiveBoardWriter } from "@/lib/authz";
 import { doneSinceForStatus } from "@/lib/done-archive";
 
 const isDbId = (value: unknown): value is number =>
@@ -25,22 +25,24 @@ export async function restoreCardAction(
   const user = await requireUser();
   if (!isDbId(boardId) || !isDbId(cardId)) return;
   const board = await getBoardById(boardId);
-  // Leihkarten folgen ausschließlich dem Inventar (syncLoanFromCard); kein Zurückholen hier.
-  if (!board || board.inventoryBoardId != null || !(await canEditBoard(user, board))) return;
+  // Nur normale Boards: Leihkarten folgen dem Inventar, Antragsboards nutzen keinen Done-Sweep.
+  if (!board || board.isApplicationBoard || board.inventoryBoardId != null || !(await canEditBoard(user, board))) return;
 
   await db.transaction(async (tx) => {
-    // Nur tatsächlich archivierte Karten; die Sperre verhindert parallele Doppel-Wiederherstellung.
+    const live = await lockLiveBoardWriter(tx, user.id, boardId, boardId, user.sessionVersion);
+    if (!live || live.board.isApplicationBoard || live.board.inventoryBoardId != null) return;
+    // Nur tatsächlich archivierte, ungesperrte Karten; die Sperre verhindert parallele Doppel-Wiederherstellung.
     const [card] = await tx
       .select({ id: cards.id, statusId: cards.statusId })
       .from(cards)
-      .where(trashAnd(activeRows.cards, and(eq(cards.id, cardId), eq(cards.boardId, boardId), isNotNull(cards.archivedAt))))
+      .where(trashAnd(activeRows.cards, and(eq(cards.id, cardId), eq(cards.boardId, live.board.id), isNotNull(cards.archivedAt), isNull(cards.lockedAt))))
       .for("update");
     if (!card) return;
 
     const [first] = await tx
       .select({ id: boardStatuses.id, name: boardStatuses.name })
       .from(boardStatuses)
-      .where(trashAnd(activeRows.boardStatuses, eq(boardStatuses.boardId, boardId)))
+      .where(trashAnd(activeRows.boardStatuses, eq(boardStatuses.boardId, live.board.id)))
       .orderBy(asc(boardStatuses.position))
       .limit(1);
     if (!first) return;
@@ -54,7 +56,7 @@ export async function restoreCardAction(
       .from(cards)
       .where(
         trashAnd(activeRows.cards, and(
-          eq(cards.boardId, boardId),
+          eq(cards.boardId, live.board.id),
           eq(cards.statusId, first.id),
           isNull(cards.archivedAt),
         )),
@@ -67,13 +69,13 @@ export async function restoreCardAction(
         archivedAt: null,
         statusId: first.id,
         position,
-        doneSince: doneSinceForStatus(effectiveDoneStatusId(board), first.id, null),
+        doneSince: doneSinceForStatus(effectiveDoneStatusId(live.board), first.id, null),
         updatedAt: new Date(),
       })
-      .where(and(eq(cards.id, card.id), isNotNull(cards.archivedAt)));
+      .where(and(eq(cards.id, card.id), isNotNull(cards.archivedAt), isNull(cards.lockedAt)));
     await tx.insert(cardActivity).values({
       cardId: card.id,
-      userId: user.id,
+      userId: live.user.id,
       type: "status",
       detail: card.statusId === first.id
         ? `Aus dem Archiv wiederhergestellt (${first.name})`

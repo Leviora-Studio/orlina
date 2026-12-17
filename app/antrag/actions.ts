@@ -11,7 +11,8 @@ import { db } from "@/lib/db";
 import { boards, cards } from "@/lib/db/schema";
 import { activeRows } from "@/lib/trash-visibility";
 import { checkFormTiming, FORM_GUARD_EXPIRED_MESSAGE, isHoneypotFilled, makeFormGuard } from "@/lib/antispam";
-import { allowFormRequest } from "@/lib/rate-limit";
+import { allowFormRequest, clientKey } from "@/lib/rate-limit";
+import { PUBLIC_UPLOAD_BUSY_MESSAGE, publicSingleUploadSlots } from "@/lib/public-upload-limits";
 import { publicBaseUrl } from "@/lib/public-api";
 import { resolveApplicationCardId } from "@/lib/public-status";
 import { getVisibleFieldKeys } from "@/lib/board-fields";
@@ -35,9 +36,12 @@ export async function createDraftAction(_previous: State, form: FormData): Promi
   if (timing === "invalid") return { error: FORM_GUARD_EXPIRED_MESSAGE, guard };
   const file = form.get("student_card");
   if (!(file instanceof File) || !file.size) return { error: "Bitte wähle deinen Studierendenausweis aus (PDF, PNG oder JPG).", guard };
+  const release = publicSingleUploadSlots.tryAcquire(await clientKey("application-draft-upload-slot"));
+  if (!release) return { error: PUBLIC_UPLOAD_BUSY_MESSAGE, guard };
   let token: string;
   try { token = await createDraft(file); }
   catch (error) { return { error: message(error, "Der Entwurf konnte nicht angelegt werden."), guard }; }
+  finally { release(); }
   redirect(`/antrag/entwurf/${token}?neu=1`);
 }
 
@@ -65,8 +69,11 @@ export async function replaceStudentCardAction(token: string, _previous: State, 
   if (!(await allowFormRequest("application-draft-upload"))) return { error: "Zu viele Anfragen. Bitte versuche es in einer Minute erneut." };
   const file = form.get("student_card");
   if (!(file instanceof File) || !file.size) return { error: "Bitte wähle eine Datei aus." };
+  const release = publicSingleUploadSlots.tryAcquire(await clientKey("application-draft-upload-slot"));
+  if (!release) return { error: PUBLIC_UPLOAD_BUSY_MESSAGE };
   try { await replaceDraftStudentCard(token, file); return { success: "Studierendenausweis ersetzt." }; }
   catch (error) { return { error: message(error, "Die Datei konnte nicht gespeichert werden.") }; }
+  finally { release(); }
 }
 
 /** Verbindliche Einreichung; danach Weiterleitung auf die Statusseite. */

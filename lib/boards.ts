@@ -123,7 +123,7 @@ export async function createBoardFromTemplate(
   name: string,
   description: string | null,
   templateId: number | null,
-  application?: { attachmentFields: string[]; fiscalYearId?: number | null; roles?: TemplateRoleAssignment },
+  application?: { attachmentFields: string[]; fiscalYearId?: number | null; roles?: TemplateRoleAssignment; sessionVersion?: number },
   /** Optional: in einer bestehenden Transaktion anlegen (als Savepoint). */
   executor: Pick<typeof db, "select" | "transaction"> = db,
 ): Promise<number> {
@@ -143,7 +143,7 @@ export async function createBoardFromTemplate(
 
   return executor.transaction(async (tx) => {
     // Admin-Rolle in der schreibenden Transaktion neu prüfen (FOR SHARE).
-    if (application && !(await isLiveAdmin(tx, ownerId))) {
+    if (application && !(await isLiveAdmin(tx, ownerId, application.sessionVersion))) {
       throw new BoardCreationError("Nur Administrationskonten dürfen Antragsboards erstellen.");
     }
     // Haushaltsjahr (Migration 0119): nur offene, nicht archivierte Jahre.

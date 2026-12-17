@@ -187,3 +187,29 @@ export async function requireFinanceWrite(id: number): Promise<{ user: User; fb:
   if (!fb || !(await canEditFinanceBoard(user, fb))) notFound();
   return { user, fb };
 }
+
+type FinanceTx = Parameters<Parameters<typeof db.transaction>[0]>[0];
+
+/**
+ * Re-reads person (FOR SHARE) and finance board (FOR UPDATE on manage, FOR SHARE on write)
+ * inside a writing transaction, verifying isActive, sessionVersion and live permissions.
+ */
+export async function lockLiveFinanceActor(
+  tx: FinanceTx,
+  user: User,
+  fbId: number,
+  mode: "write" | "manage",
+): Promise<{ user: User; fb: FinanceBoard } | null> {
+  if (!isDbId(fbId)) return null;
+  const [liveUser] = await tx.select().from(users).where(eq(users.id, user.id)).for("share");
+  const [fb] = await tx
+    .select()
+    .from(financeBoards)
+    .where(trashAnd(activeRows.financeBoards, eq(financeBoards.id, fbId)))
+    .for(mode === "manage" ? "update" : "share");
+  if (!liveUser?.isActive || liveUser.isSystem || liveUser.sessionVersion !== user.sessionVersion || !fb) return null;
+  const allowed = mode === "manage"
+    ? await canManageFinanceBoard(liveUser, fb, tx)
+    : await canEditFinanceBoard(liveUser, fb, tx);
+  return allowed ? { user: liveUser, fb } : null;
+}

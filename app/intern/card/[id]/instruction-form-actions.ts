@@ -122,7 +122,7 @@ export async function createInstructionPdfAction(
       if (!locked) throw new InstructionRejected("Die Karte ist nicht mehr verfügbar. Bitte neu laden.");
       // Während der Bearbeitung/Signatur kann die Karte übertragen oder gesperrt bzw. das
       // Schreibrecht entzogen worden sein: unter der Kartensperre live prüfen.
-      if (!(await lockLiveBoardWriter(tx, user.id, locked.boardId, board.id))) throw new InstructionRejected("Kein Schreibzugriff mehr auf diese Karte. Bitte neu laden.");
+      if (!(await lockLiveBoardWriter(tx, user.id, locked.boardId, board.id, user.sessionVersion))) throw new InstructionRejected("Kein Schreibzugriff mehr auf diese Karte. Bitte neu laden.");
       if (locked.lockedAt) throw new InstructionRejected("Diese Karte ist dauerhaft gesperrt.");
 
       const [currentTemplate] = await tx

@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Leviora Studio
 import { rateLimit } from "@/lib/rate-limit";
 import { createSlotLimiter } from "@/lib/concurrency";
+import { withPdfRenderContext } from "@/lib/pdf-render/chromium";
 
 /**
  * Rechenintensive interne PDF-, Word- und ZIP-Erzeugung (Reports, Protokollvorlagen,
@@ -30,8 +31,20 @@ export const ZIP_BUSY_MESSAGE = "Gerade werden zu viele ZIP-Dateien erstellt. Bi
  */
 export const reportPdfSlots = createSlotLimiter({ global: 2, perKey: 1 });
 export const REPORT_BUSY_MESSAGE = "Gerade werden zu viele Berichte erstellt. Bitte kurz warten und erneut versuchen.";
-export async function withReportSlot(userId: number, headers: Record<string, string>, build: () => Promise<Response>): Promise<Response> {
+export async function withReportSlot(
+  userId: number,
+  headers: Record<string, string>,
+  build: () => Promise<Response>,
+  signal?: AbortSignal,
+): Promise<Response> {
+  if (signal?.aborted) {
+    return Response.json({ error: "Die PDF-Erzeugung wurde abgebrochen." }, { status: 499, headers });
+  }
   const release = reportPdfSlots.tryAcquire(`user:${userId}`);
   if (!release) return Response.json({ error: REPORT_BUSY_MESSAGE }, { status: 503, headers: { ...headers, "Retry-After": "30" } });
-  try { return await build(); } finally { release(); }
+  try {
+    return await withPdfRenderContext({ signal }, build);
+  } finally {
+    release();
+  }
 }

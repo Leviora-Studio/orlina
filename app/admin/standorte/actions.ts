@@ -15,6 +15,8 @@ import { z } from "zod";
 import { db } from "@/lib/db";
 import { locations } from "@/lib/db/schema";
 import { requireAdmin } from "@/lib/auth";
+import { isLiveAdmin } from "@/lib/authz";
+import { isDbId } from "@/lib/db-id";
 import { isForeignKeyViolation, isUniqueViolation } from "@/lib/db-errors";
 import { sanitizeSingleLine } from "@/lib/text";
 
@@ -30,26 +32,31 @@ const nameSchema = z.object({
 });
 
 async function createModuleLocation(module:"locations"|"finance", formData:FormData):Promise<State> {
-  await requireAdmin();
+  const user = await requireAdmin();
   const parsed = nameSchema.safeParse({ name: formData.get("name") });
   if (!parsed.success) {
     return { error: parsed.error.issues[0]?.message ?? "Ungültig." };
   }
-  const exists = await db
-    .select({ id: locations.id })
-    .from(locations)
-    .where(trashAnd(activeRows.locations, and(eq(locations.name, parsed.data.name),eq(locations.module,module))))
-    .limit(1);
-  if (exists.length) return { error: "Standort-Name bereits vergeben." };
-
-  const [row] = await db.select({ m: max(locations.position) }).from(locations).where(activeRows.locations);
   try {
-    await db.insert(locations).values({
-      name: parsed.data.name,
-      module,
-      enabled: false,
-      position: (row?.m ?? -1) + 1,
+    const res = await db.transaction(async (tx): Promise<State> => {
+      if (!(await isLiveAdmin(tx, user.id, user.sessionVersion))) return { error: "Fehlende Berechtigung." };
+      const exists = await tx
+        .select({ id: locations.id })
+        .from(locations)
+        .where(trashAnd(activeRows.locations, and(eq(locations.name, parsed.data.name), eq(locations.module, module))))
+        .limit(1);
+      if (exists.length) return { error: "Standort-Name bereits vergeben." };
+
+      const [row] = await tx.select({ m: max(locations.position) }).from(locations).where(activeRows.locations);
+      await tx.insert(locations).values({
+        name: parsed.data.name,
+        module,
+        enabled: false,
+        position: (row?.m ?? -1) + 1,
+      });
+      return { success: `Standort „${parsed.data.name}" angelegt.` };
     });
+    if (res.error) return res;
   } catch (e) {
     // Zwei Admins legen gleichzeitig denselben Namen an: Die Prüfung oben sieht
     // den anderen Datensatz noch nicht, der UNIQUE-Index schlägt zu. Vorher war
@@ -73,26 +80,32 @@ export async function renameLocationAction(
   _prev: State,
   formData: FormData,
 ): Promise<State> {
-  await requireAdmin();
+  const user = await requireAdmin();
+  if (!isDbId(locationId)) return { error: "Ungültiger Standort." };
   const parsed = nameSchema.safeParse({ name: formData.get("name") });
   if (!parsed.success) {
     return { error: parsed.error.issues[0]?.message ?? "Ungültig." };
   }
-  const [currentLocation]=await db.select().from(locations).where(trashAnd(activeRows.locations, eq(locations.id,locationId)));
-  if(!currentLocation)return {error:"Standort nicht gefunden."};
-  const clash = await db
-    .select({ id: locations.id })
-    .from(locations)
-    .where(trashAnd(activeRows.locations, and(eq(locations.name, parsed.data.name),eq(locations.module,currentLocation.module))))
-    .limit(1);
-  if (clash[0] && clash[0].id !== locationId) {
-    return { error: "Standort-Name bereits vergeben." };
-  }
   try {
-    await db
-      .update(locations)
-      .set({ name: parsed.data.name })
-      .where(eq(locations.id, locationId));
+    const res = await db.transaction(async (tx): Promise<State> => {
+      if (!(await isLiveAdmin(tx, user.id, user.sessionVersion))) return { error: "Fehlende Berechtigung." };
+      const [currentLocation] = await tx.select().from(locations).where(trashAnd(activeRows.locations, eq(locations.id, locationId))).for("update");
+      if (!currentLocation) return { error: "Standort nicht gefunden." };
+      const clash = await tx
+        .select({ id: locations.id })
+        .from(locations)
+        .where(trashAnd(activeRows.locations, and(eq(locations.name, parsed.data.name), eq(locations.module, currentLocation.module))))
+        .limit(1);
+      if (clash[0] && clash[0].id !== locationId) {
+        return { error: "Standort-Name bereits vergeben." };
+      }
+      await tx
+        .update(locations)
+        .set({ name: parsed.data.name })
+        .where(eq(locations.id, locationId));
+      return { success: "Umbenannt." };
+    });
+    if (res.error) return res;
   } catch (e) {
     if (isUniqueViolation(e)) {
       return { error: "Standort-Name bereits vergeben." };
@@ -117,7 +130,8 @@ export async function setLocationTargetAction(
   _prev: State,
   formData: FormData,
 ): Promise<State> {
-  await requireAdmin();
+  const user = await requireAdmin();
+  if (!isDbId(locationId)) return { error: "Ungültiger Standort." };
   // „Kein Ziel gewählt" (leer) und „ungültiger Wert" (NaN/Nachkommastellen)
   // strikt trennen: `Number("abc")` ist NaN und damit falsy — ein kaputter
   // Wert hätte sonst STILL das Routing entfernt und den Standort deaktiviert.
@@ -125,14 +139,19 @@ export async function setLocationTargetAction(
   const statusStr = String(formData.get("statusId") ?? "").trim();
 
   if (!boardStr) {
-    await db
-      .update(locations)
-      .set({ targetBoardId: null, targetStatusId: null, enabled: false })
-      .where(eq(locations.id, locationId));
+    const res = await db.transaction(async (tx): Promise<State> => {
+      if (!(await isLiveAdmin(tx, user.id, user.sessionVersion))) return { error: "Fehlende Berechtigung." };
+      await tx
+        .update(locations)
+        .set({ targetBoardId: null, targetStatusId: null, enabled: false })
+        .where(and(activeRows.locations, eq(locations.id, locationId)));
+      return { success: "Ziel entfernt (Standort deaktiviert)." };
+    });
+    if (res.error) return res;
     revalidatePath("/admin/standorte");
-  revalidatePath("/admin/finanzantraege-formular");
-  revalidatePath("/");
-    return { success: "Ziel entfernt (Standort deaktiviert)." };
+    revalidatePath("/admin/finanzantraege-formular");
+    revalidatePath("/");
+    return res;
   }
   const boardId = Number(boardStr);
   if (!Number.isInteger(boardId) || boardId <= 0) {
@@ -152,20 +171,21 @@ export async function setLocationTargetAction(
   // die REST-API lehnt das Anlegen dort aus demselben Grund mit 409 ab.
   // Gesperrte Boards (abgeschlossenes Haushaltsjahr) nehmen keine Karten mehr an.
   // Alle Prüfungen laufen unter der Board-Sperre (parallel gelöscht/gesperrt).
-  const [sourceLocation] = await db.select().from(locations).where(trashAnd(activeRows.locations, eq(locations.id,locationId)));
-  if(!sourceLocation)return {error:"Standort nicht gefunden."};
   try {
-    const result=await db.transaction(async (tx) => {
-      const target=await lockRoutingTarget(tx, boardId, statusId, { applicationBoard: sourceLocation.module==="finance" });
-      if("error" in target)return target;
-      const zielBoard=target.board;
-      const missing=await missingBoardFields(boardId,requiredLocationFieldKeys(sourceLocation.module,zielBoard),tx);
-      if(missing.length)return {error:missingBoardFieldsMessage(missing)};
+    const result = await db.transaction(async (tx) => {
+      if (!(await isLiveAdmin(tx, user.id, user.sessionVersion))) return { error: "Fehlende Berechtigung." };
+      const [sourceLocation] = await tx.select().from(locations).where(trashAnd(activeRows.locations, eq(locations.id, locationId))).for("update");
+      if (!sourceLocation) return { error: "Standort nicht gefunden." };
+      const target = await lockRoutingTarget(tx, boardId, statusId, { applicationBoard: sourceLocation.module === "finance" });
+      if ("error" in target) return target;
+      const zielBoard = target.board;
+      const missing = await missingBoardFields(boardId, requiredLocationFieldKeys(sourceLocation.module, zielBoard), tx);
+      if (missing.length) return { error: missingBoardFieldsMessage(missing) };
       await tx.update(locations)
         .set({ targetBoardId: boardId, targetStatusId: statusId })
         .where(eq(locations.id, locationId)).returning({ id: locations.id });
     });
-    if(result?.error)return result;
+    if (result?.error) return result;
   } catch (e) {
     // Board/Spalte wurde zwischen Prüfung und UPDATE gelöscht (RESTRICT-FK).
     if (isForeignKeyViolation(e)) {
@@ -184,7 +204,8 @@ export async function setLocationTargetAction(
 export async function toggleLocationEnabledAction(
   locationId: number,
 ): Promise<State> {
-  await requireAdmin();
+  const user = await requireAdmin();
+  if (!isDbId(locationId)) return { error: "Ungültiger Standort." };
   const [loc] = await db
     .select()
     .from(locations)
@@ -201,6 +222,7 @@ export async function toggleLocationEnabledAction(
   // geprüft, und beim Aktivieren muss das Ziel in derselben Anweisung noch
   // gesetzt sein.
   const geaendert = await db.transaction(async (tx) => {
+    if (!(await isLiveAdmin(tx, user.id, user.sessionVersion))) return { error: "Fehlende Berechtigung." };
     if (!loc.enabled && loc.targetBoardId && loc.targetStatusId){
       // Ziel unter der Board-Sperre erneut prüfen (gelöscht, gesperrt, Spalte).
       const target=await lockRoutingTarget(tx, loc.targetBoardId, loc.targetStatusId, { applicationBoard: loc.module==="finance" });

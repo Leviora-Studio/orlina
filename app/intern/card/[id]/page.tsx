@@ -27,14 +27,14 @@ import {
   cardActivity,
   inventoryLoans,
   locations,
-  users, boardAccounts } from "@/lib/db/schema";
+  users } from "@/lib/db/schema";
 import { officeCanMove } from "@/lib/board-move-policy";
 import { requireUser } from "@/lib/auth";
 import { getOfficeMoveRules, canEditBoard, canAccessBoard, canManageBoard, getBoardById } from "@/lib/authz";
 import { getPriorities } from "@/lib/priorities";
 import { getAccountBudgetCatalogs } from "@/lib/budget-title-catalog";
 import { cardPlanYear } from "@/lib/finance-accounts";
-import { yearAccountIds } from "@/lib/fiscal-years";
+import { boardAllowedAccountIds } from "@/lib/fiscal-years";
 import { getAccounts } from "@/lib/accounts";
 import { getCardAssignees } from "@/lib/assignees";
 import { viewableAvatarIds } from "@/lib/avatar-visibility";
@@ -128,10 +128,9 @@ export default async function AntragDetailPage({
   if (board.attachmentFields == null || board.attachmentFields.includes("receipts")) visibleSet.add("receipts");
   const priorities = await getPriorities();
   // Nur Kennung und Name an Client-Komponenten: IBANs und Katalogzuordnungen der Konten bleiben serverseitig.
-  const accounts = (await getAccounts()).map(({ id, name }) => ({ id, name }));
-  // Einplanung: nur freigegebene Konten des Boards (plus bereits gespeicherte), Katalog des Haushaltsjahres.
-  const boardAccountIds = (await db.select({ accountId: boardAccounts.accountId }).from(boardAccounts).where(trashAnd(activeRows.boardAccounts, eq(boardAccounts.boardId, board.id)))).map((row) => row.accountId);
-  const allowedAccountIds = boardAccountIds.length ? boardAccountIds : (await yearAccountIds(board)) ?? [];
+  const allAccounts = (await getAccounts()).map(({ id, name }) => ({ id, name }));
+  // Einplanung: null = unbeschränkt, [] = Haushaltsjahr ohne zugewiesene Konten (keine neuen Konten erlaubt).
+  const allowedAccountIds = await boardAllowedAccountIds(board);
   const planYear = await cardPlanYear(card.id);
 
   const atts = await db
@@ -238,7 +237,28 @@ export default async function AntragDetailPage({
     });
   }
   const [budgetPlan] = board.isApplicationBoard ? await db.select().from(cardBudgetPlans).where(trashAnd(activeRows.cardBudgetPlans, eq(cardBudgetPlans.cardId, card.id))) : [];
-  const planAccounts = allowedAccountIds.length ? accounts.filter((a) => allowedAccountIds.includes(a.id) || budgetPlan?.allocations.some((row) => row.accountId === a.id)) : accounts;
+  const plannedAccountIds = new Set((budgetPlan?.allocations ?? []).map((row) => row.accountId));
+  // Lesende erhalten nur die in der Einplanung tatsächlich verwendeten Konten; Schreibende
+  // zusätzlich genau die über boardAllowedAccountIds zugelassenen Konten (nie global bei leerem Jahr).
+  const planAccounts = !canMove
+    ? allAccounts.filter((a) => plannedAccountIds.has(a.id))
+    : allowedAccountIds !== null
+      ? allAccounts.filter((a) => allowedAccountIds.includes(a.id) || plannedAccountIds.has(a.id))
+      : allAccounts;
+  const cardAccountIds = new Set<number>([
+    ...(card.accountId != null ? [card.accountId] : []),
+    ...budget.rows.map((row) => row.accountId),
+  ]);
+  const editorAccounts = !visibleSet.has("account")
+    ? []
+    : !canEdit
+      ? allAccounts.filter((a) => cardAccountIds.has(a.id))
+      : allowedAccountIds !== null
+        ? allAccounts.filter((a) => allowedAccountIds.includes(a.id) || cardAccountIds.has(a.id))
+        : allAccounts;
+  const visibleDefaultAccountId = canMove && board.defaultAccountId != null && planAccounts.some((a) => a.id === board.defaultAccountId)
+    ? board.defaultAccountId
+    : null;
 
   const comments = await db
     .select({
@@ -317,8 +337,8 @@ export default async function AntragDetailPage({
   const pendingLock = board.isApplicationBoard && !card.lockedAt && !!currentStatus?.isLockColumn;
   const boardArchived = await isFiscalYearArchived(board.fiscalYearId);
   const hasReceipts = board.attachmentFields == null || board.attachmentFields.includes("receipts");
-  // Portal-Anträge planen Haushaltstitel je Position; Kataloge nur bei Schreibzugriff.
-  const budgetCatalogs = board.isApplicationBoard && canMove ? await getAccountBudgetCatalogs(planYear, planAccounts.map((a) => a.id)) : {};
+  // Portal-Anträge planen Haushaltstitel je Position; Kataloge nur bei Schreibzugriff und erlaubten Plankonten.
+  const budgetCatalogs = board.isApplicationBoard && canMove && planAccounts.length ? await getAccountBudgetCatalogs(planYear, planAccounts.map((a) => a.id)) : {};
   const receiptLinks = review ? await receiptItemMap(card.id) : new Map<number, number[]>();
   const receiptItemOptions = review ? review.items.map((item, index) => ({ id: item.id, number: index + 1, annex: item.annex, label: item.label, productName: item.productName })) : [];
   const itemTitleLabels = review ? Object.fromEntries([...(await itemPlanTitles(card.id))].map(([itemId, title]) => [itemId, title.label])) : {};
@@ -362,7 +382,7 @@ export default async function AntragDetailPage({
     creator: visible.includes("creator") ? visibleCreator : null,
     assignees: visible.includes("assignee") ? visibleAssignees : [],
     priorities,
-    accounts,
+    accounts: editorAccounts,
     applicantLabel: feedback ? "Einreicher" : "Antragsteller",
   };
   return (
@@ -457,10 +477,20 @@ export default async function AntragDetailPage({
         payload={review.payload} annexAVisible={annexAVisible} items={review.items.map((item) => ({ id: item.id, annex: item.annex, label: item.label, productName: item.productName, productUrl: item.productUrl, offers: item.offers, offerReason: item.offerReason, requestedCents: item.requestedCents, approvedCents: item.approvedCents }))}
         totals={review.totals} version={{ number: review.version.number, submittedAt: review.version.submittedAt.toISOString(), pdfState: review.version.pdfState }}
         decision={review.decision} decisionHidden={!financeRequestVisible} currentDecision={card.applicationDecision}
-        withdrawn={card.withdrawnAt ? { at: card.withdrawnAt.toISOString(), reason: card.withdrawalReason, source: card.withdrawalSource, inColumn: card.statusId === board.withdrawnStatusId, statusId: board.withdrawnStatusId } : null}
+        withdrawn={card.withdrawnAt ? {
+          at: card.withdrawnAt.toISOString(),
+          reason: card.withdrawalSource === "replacement"
+            ? (review.replacedBy.find((entry) => !!entry?.number)?.number
+                ? `Ersetzt durch Antrag ${review.replacedBy.find((entry) => !!entry?.number)!.number}`
+                : "Ersetzt durch einen neuen Antrag")
+            : card.withdrawalReason,
+          source: card.withdrawalSource,
+          inColumn: card.statusId === board.withdrawnStatusId,
+          statusId: board.withdrawnStatusId,
+        } : null}
         amendment={amendmentUnseen && card.amendedAt ? { at: card.amendedAt.toISOString() } : null}
         replacedBy={review.replacedBy.filter((entry): entry is NonNullable<typeof entry> => !!entry)} replaces={review.replaces.filter((entry): entry is NonNullable<typeof entry> => !!entry)}
-        plan={{ revision: budgetPlan?.revision ?? 0, allocations: budgetPlan?.allocations ?? [], accounts: planAccounts, catalogs: budgetCatalogs, titleLabels: itemTitleLabels, davonLabels, defaultAccountId: board.defaultAccountId, planYear, canPlan: canMove }} />}
+        plan={{ revision: budgetPlan?.revision ?? 0, allocations: budgetPlan?.allocations ?? [], accounts: planAccounts, catalogs: budgetCatalogs, titleLabels: itemTitleLabels, davonLabels, defaultAccountId: visibleDefaultAccountId, planYear, canPlan: canMove }} />}
       <section className="card p-5">
         <h2 className="mb-3 text-lg font-semibold text-primary">{review ? "Interne Felder" : "Felder"}</h2>
         <fieldset disabled={!canEdit} className="min-w-0">
@@ -468,7 +498,7 @@ export default async function AntragDetailPage({
         </fieldset>
       </section>
 
-      {board.isApplicationBoard && !review && <BudgetPlanEditor cardId={card.id} initial={budgetPlan?.allocations ?? []} revision={budgetPlan?.revision ?? 0} accounts={planAccounts} budgetCatalogs={budgetCatalogs} davonLabels={davonLabels} defaultAccountId={board.defaultAccountId} planYear={planYear} locked={!!card.lockedAt} readOnly={!canMove} />}
+      {board.isApplicationBoard && !review && <BudgetPlanEditor cardId={card.id} initial={budgetPlan?.allocations ?? []} revision={budgetPlan?.revision ?? 0} accounts={planAccounts} budgetCatalogs={budgetCatalogs} davonLabels={davonLabels} defaultAccountId={visibleDefaultAccountId} planYear={planYear} locked={!!card.lockedAt} readOnly={!canMove} />}
 
       {/* Anhänge */}
       <section className="card space-y-4 p-5">

@@ -35,7 +35,7 @@ export async function createApplicationBoardAction(_previous:{error?:string},for
   columns.map((column,index)=>({id:index+1,name:column.name,isLockColumn:roles.lock.includes(index),isReceiptTrigger:roles.receipt.includes(index),allowsAmendment:roles.amendment.includes(index)})));
  if(issues.length)return {error:`Bitte alle Pflichtspalten zuordnen: ${issues.join(" ")}`};
  let boardId:number;
- try{boardId=await createBoardFromTemplate(user.id,name,description||null,templateId,{attachmentFields,fiscalYearId:Number(form.get("fiscalYearId"))||null,roles});}
+ try{boardId=await createBoardFromTemplate(user.id,name,description||null,templateId,{attachmentFields,fiscalYearId:Number(form.get("fiscalYearId"))||null,roles,sessionVersion:user.sessionVersion});}
  catch(error){return {error:error instanceof BoardCreationError?error.message:"Antragsboard konnte nicht erstellt werden."};}
  redirect(`/intern/board/${boardId}`);
 }

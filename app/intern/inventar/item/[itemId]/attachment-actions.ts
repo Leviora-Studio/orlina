@@ -72,7 +72,7 @@ export async function uploadInventoryAttachmentAction(
         .from(inventoryItems)
         .where(and(activeRows.inventoryItems, eq(inventoryItems.id, itemId)))
         .for("share");
-      if (!current || !(await lockLiveInventoryWriter(tx, user.id, current.boardId))) {
+      if (!current || !(await lockLiveInventoryWriter(tx, user.id, current.boardId, user.sessionVersion))) {
         throw new UploadRejectedError(NO_ACCESS.error);
       }
     });
@@ -122,7 +122,7 @@ export async function uploadLoanContractAction(
           .from(inventoryItems)
           .where(and(activeRows.inventoryItems, eq(inventoryItems.id, loan.itemId)))
           .for("share");
-        if (!currentItem || !(await lockLiveInventoryWriter(tx, user.id, currentItem.boardId))) {
+        if (!currentItem || !(await lockLiveInventoryWriter(tx, user.id, currentItem.boardId, user.sessionVersion))) {
           throw new UploadRejectedError(NO_ACCESS.error);
         }
         const [lockedLoan] = await tx
@@ -159,7 +159,7 @@ export async function deleteInventoryAttachmentConfirmedAction(attachmentId:numb
   const item=att?await editableItem(user,att.itemId):null;
   if(!att||!item)throw new Error(NO_ACCESS.error);
   if(att.kind==="student_card")return {error:"Der Studierendenausweis eines Leihvorgangs kann nicht einzeln gelöscht werden."};
-  const outcome=await deleteInventoryAttachment(att.id,user.id);
+  const outcome=await deleteInventoryAttachment(att.id,user.id,user.sessionVersion);
   if(outcome==="forbidden")throw new Error(NO_ACCESS.error);
   if(outcome==="changed")return {error:"Die Datei wurde inzwischen geändert. Bitte die Seite neu laden."};
   revalidatePath(`/intern/inventar/item/${item.id}`);

@@ -9,7 +9,7 @@ import { canAccessBoard, canManageBoard, getBoardById, lockLiveBoardWriter } fro
 import { canManageArea, canManageMeeting, requireArea, lockAreaSettings, requireTopic, MeetingError } from "./access";
 import {getVisibleFieldKeys} from "@/lib/board-fields";
 import {sanitizeMultiLine} from "@/lib/text";
-import {financeMotionFields,validFinanceMotion} from "./finance-motion";
+import {validFinanceMotion} from "./finance-motion";
 import { requireMeetingRevision, touchMeeting } from "./service";
 import { scheduleFinancialCard,finishFinancialMove } from "./finance-status";
 
@@ -23,7 +23,12 @@ export async function saveFinanceConfiguration(user:User,areaId:number,boardId:n
   const template=motionTemplate===undefined?undefined:sanitizeMultiLine(motionTemplate);
   const visible = board == null ? new Set<string>() : await getVisibleFieldKeys(board.id);
   if (board?.isApplicationBoard) visible.add("planned_budget");
-  if(template!==undefined&&!validFinanceMotion(template,boardId==null||template===previous.financeMotionTemplate&&boardId===previous.financeBoardId?new Set(financeMotionFields.map(f=>f.field)):visible))throw new MeetingError("Bitte höchstens 10.000 Zeichen und nur verfügbare Kartenfeld-Platzhalter verwenden.");
+  // Ohne verknüpftes Antragsboard sind nur immer-öffentliche Platzhalter (z. B. {{title}}) zulässig;
+  // eine bereits unverändert gespeicherte Vorlage darf bei unveränderter Board-Anbindung bleiben.
+  const unchangedBindingAndTemplate = template === previous.financeMotionTemplate && boardId === previous.financeBoardId;
+  if(template!==undefined && !unchangedBindingAndTemplate && !validFinanceMotion(template, visible)) {
+    throw new MeetingError("Bitte höchstens 10.000 Zeichen und nur verfügbare Kartenfeld-Platzhalter verwenden.");
+  }
   if(boardId!=null) {
     const statuses=await db.select({id:boardStatuses.id}).from(boardStatuses).where(trashAnd(activeRows.boardStatuses, eq(boardStatuses.boardId,boardId)));
     if(targetId==null||![...sourceIds,targetId].every(id=>statuses.some(s=>s.id===id)))throw new MeetingError("Bitte gültige Quellspalten und eine Zielspalte des Antragsboards wählen.");
@@ -79,7 +84,7 @@ export async function planFinanceCard(user:User,topicId:number,cardId:number,rev
     const [parent]=await tx.select().from(meetingTopics).where(trashAnd(activeRows.meetingTopics, eq(meetingTopics.id,topicId)));
     if(!parent?.isFinanceTopic||parent.parentId!=null||!["scheduled","treated"].includes(parent.state))throw new MeetingError("Der Finanzanträge-TOP wurde geändert. Bitte neu laden.");
     if(parent.confidential&&!canManageArea(live!,area!))throw new MeetingError("Kein Zugriff.");
-    const liveBoard=area?.financeBoardId==null?null:await lockLiveBoardWriter(tx,live!.id,area.financeBoardId);
+    const liveBoard=area?.financeBoardId==null?null:await lockLiveBoardWriter(tx,live!.id,area.financeBoardId,area.financeBoardId,user.sessionVersion);
     const board=liveBoard?.board;
     if(!board||board.inventoryBoardId!=null)throw new MeetingError("Zum Einplanen ist Schreibzugriff auf das Antragsboard erforderlich.");
     const [target]=area!.financeTargetStatusId==null?[]:await tx.select().from(boardStatuses).where(trashAnd(activeRows.boardStatuses, and(eq(boardStatuses.id,area!.financeTargetStatusId),eq(boardStatuses.boardId,board.id)))).for("share");
