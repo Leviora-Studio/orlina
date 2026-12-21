@@ -5,8 +5,7 @@
 Bitte melde vermutete Sicherheitslücken **nicht** über öffentliche Issues, Pull
 Requests oder Diskussionen, sondern vertraulich:
 
-- **E-Mail:** `security@example.org` *(Platzhalter; vor der Veröffentlichung durch
-  die echte Kontaktadresse ersetzen)*
+- **E-Mail:** `erik@leviora.studio`
 - oder über die private Schwachstellenmeldung des GitHub-Repositorys (Reiter
   „Security“ → „Report a vulnerability“), sofern sie aktiviert ist.
 
