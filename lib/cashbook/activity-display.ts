@@ -16,6 +16,7 @@ const labels: Record<string, string> = {
     officeDone: "Bearbeitung durch die Bürokraft", secondSignerId: "Zweite unterschreibende Person",
     flagResolvedAt: "Rücksprache geklärt am", flagResolvedBy: "Rücksprache geklärt durch",
     flaggedBy: "Notfallmarkierung durch", flaggedAt: "Notfallmarkierung am", role: "Rolle",
+    openingBalance: "Anfangsbestand", openingBalanceTitle: "Einnahmetitel des Anfangsbestands",
     business: "Geschäftsbedarf", receiptIds: "Ausgewählte Quittungen", cardId: "Verknüpfter Antrag", accessLevel: "Freigabe",
 };
 const states: Record<string, string> = {
@@ -58,7 +59,7 @@ export function formatCashbookActivityValue(key: string, value: unknown, people:
             ?? "Quittung (Dateiname nicht mehr verfügbar)").join("\n");
     }
     if (key === "officeDone" && typeof value === "boolean") return value ? "Erledigt" : "Noch zu erledigen";
-    if (key === "amount" && typeof value === "number") return formatCents(value);
+    if ((key === "amount" || key === "openingBalance") && typeof value === "number") return formatCents(value);
     if (["secondSignerId", "flaggedBy", "flagResolvedBy"].includes(key)) return people[String(value)] ?? `Person #${value}`;
     if (["flagResolvedAt", "flaggedAt"].includes(key) && typeof value === "string") return formatDateTime(value);
     if (["bookingDate", "date"].includes(key) && typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value))

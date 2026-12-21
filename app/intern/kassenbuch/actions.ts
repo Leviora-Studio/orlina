@@ -21,6 +21,8 @@ import { saveCashbookConfig, saveCashbookDraft, saveCashbookGrant, transitionCas
 import { replaceInstructionFiles, removeReplacedInstructions } from "@/lib/cashbook/instruction-files";
 import { generateCashbookPdf, signCashbookPdf, prepareSecondCashbookSignature, storeCashbookFile } from "@/lib/cashbook/files";
 import { addWorkingFile, addWorkingLink, removeWorkingFile } from "@/lib/cashbook/working-files";
+import { MAX_INCOME_DOCUMENTS, postCashbookIncome, saveCashbookOpeningBalance } from "@/lib/cashbook/income";
+import { parseEuroToCents } from "@/lib/money";
 import type { SavePdfInput, SavePdfResult } from "@/app/intern/card/[id]/pdf-actions";
 export type CashbookActionState = {
     error?: string;
@@ -140,4 +142,31 @@ export async function addWorkingLinkAction(entryId: number, _previous: CashbookA
 export async function removeWorkingFileAction(entryId: number, fileId: number, confirmation?: string): Promise<CashbookActionState> {
     const user = await requireUser();
     return run(() => removeWorkingFile(user, entryId, fileId, confirmation));
+}
+
+/** Einnahme direkt verbindlich buchen (Betrag, Einnahmetitel, „Erhalten von“, Zweck, Buchungstag, optionale Belege). */
+export async function postIncomeAction(bookId: number, _previous: CashbookActionState, form: FormData): Promise<CashbookActionState> {
+    const user = await requireUser();
+    const text = (key: string) => { const value = form.get(key); return typeof value === "string" ? value : ""; };
+    const amount = parseEuroToCents(text("amount"));
+    if (amount == null || amount < 1) return { error: "Bitte einen gültigen Betrag zwischen 0,01 € und 20.000.000,00 € eingeben." };
+    const uploads = form.getAll("files").filter((file): file is File => file instanceof File && file.size > 0);
+    if (uploads.length > MAX_INCOME_DOCUMENTS) return { error: `Bitte höchstens ${MAX_INCOME_DOCUMENTS} Belege hochladen.` };
+    for (const file of uploads) { const invalid = validateUpload(file, PDF_MIME); if (invalid) return { error: `${file.name}: ${invalid}` }; }
+    const documents: { name: string; bytes: Buffer }[] = [];
+    for (const file of uploads) documents.push({ name: file.name, bytes: Buffer.from(await file.arrayBuffer()) });
+    return run(() => postCashbookIncome(user, bookId, { amount, budgetTitle: text("budgetTitle"), holder: text("holder"), purpose: text("purpose") }, text("bookingDate"), text("confirmation"), documents));
+}
+/** Anfangsbestand (Übertrag aus dem Vorjahr) setzen oder entfernen; keine Buchung. */
+export async function openingBalanceAction(bookId: number, revision: number, amountText: string, title: string | null): Promise<CashbookActionState> {
+    const user = await requireUser();
+    const raw = typeof amountText === "string" ? amountText.trim() : "";
+    let amount: number | null = null;
+    if (raw) {
+        const negative = /^[-−]/.test(raw);
+        const cents = parseEuroToCents(raw.replace(/^[-−+]\s*/, ""));
+        if (cents == null) return { error: "Bitte einen gültigen Anfangsbestand eingeben, z. B. 6.000,00." };
+        amount = negative ? -cents : cents;
+    }
+    return run(() => saveCashbookOpeningBalance(user, bookId, revision, amount, title));
 }

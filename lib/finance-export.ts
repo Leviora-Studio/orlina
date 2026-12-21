@@ -16,6 +16,7 @@ export const VIEW_TITLES: Record<string, string> = {
   plan: "Haushaltsplan",
   live: "Live-Ausgaben",
   actual: "Tatsächliche Ausgaben",
+  income: "Einnahmen",
   antraege: "Anträge nach Haushaltstitel",
   antraege_nr: "Anträge nach Antragsnummer",
 };
@@ -256,8 +257,33 @@ function antraegeByNumberTable(data: FinanceData): Table {
 }
 
 /** Baut die Export-Tabelle für eine Finanz-View im offiziellen Layout. */
+// Einnahmen: je Einnahmetitel Ansatz, eingegangen (im Kassenbuch gebucht) und noch offen;
+// darunter der Kontostand aus Anfangsbestand, Einnahmen und Ausgaben.
+function incomeTable(data: FinanceData): Table {
+  const income = data.income;
+  const columns = [HT, { header: "Bezeichnung", width: 4 }, { header: "Geplant (€)", money: true }, { header: "Eingegangen (€)", money: true }, { header: "Noch offen (€)", money: true }];
+  if (!income) return { title: "Einnahmen", columns, rows: [], notes: ["Kein Kassenbuch verknüpft oder lesbar: Es liegen keine gebuchten Einnahmen vor."] };
+  const rows: Row[] = [];
+  for (const top of income.view.rows) {
+    rows.push({ cells: [top.haushaltstitel, top.title || "(ohne Bezeichnung)", eur(top.planned), eur(top.spent), top.planned == null ? null : eur(top.planned - top.spent)], style: "top" });
+    for (const k of top.children) rows.push({ cells: ["", IND + davonText(k.title, k.haushaltstitel), eur(k.planned), k.ownSpending ? eur(k.spent) : null, null], style: "sub" });
+  }
+  for (const row of income.view.unmatched) rows.push({ cells: [row.title, "Kein zugeordneter Einnahmetitel im Haushaltsplan", null, eur(row.spent), null] });
+  const planned = income.view.rows.reduce((sum, row) => sum + (row.planned ?? 0), 0);
+  const received = income.view.spentTotal + income.view.unmatched.reduce((sum, row) => sum + row.spent, 0);
+  rows.push({ cells: ["", "Einnahmen gesamt", eur(planned), eur(received), eur(planned - received)], style: "total" });
+  const notes = [
+    "Eingegangen = im Kassenbuch gebuchte Einnahmen. Für Einnahmen gibt es keine Einplanung und deshalb keine Prognose.",
+    income.openingBalance == null ? "Anfangsbestand: nicht festgelegt." : `Anfangsbestand (Übertrag aus dem Vorjahr, keine Buchung): ${formatCents(income.openingBalance)}${income.openingBalanceTitle ? `, zugerechnet zu Einnahmetitel ${income.openingBalanceTitle}` : ""}.`,
+    `Kontostand (Anfangsbestand + gebuchte Einnahmen − tatsächliche Ausgaben): ${formatCents(income.balance)}. Voraussichtlich nach allen offenen Einplanungen: ${formatCents(income.forecastBalance)}.`,
+  ];
+  return { title: "Einnahmen", columns, rows, notes };
+}
+
 export function buildFinanceTable(view: string, data: FinanceData): Table {
   switch (view) {
+    case "income":
+      return incomeTable(data);
     case "live":
       return expenseTable("Live-Ausgaben", data.live);
     case "actual":

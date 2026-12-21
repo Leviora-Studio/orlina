@@ -9,7 +9,8 @@ import { BudgetTitleSelect } from "@/components/BudgetTitleSelect";
 import type { BudgetTitleOption } from "@/lib/budget-title-catalog";
 import { Select } from "@/components/Select";
 import { centsToInput, parseEuroToCents } from "@/lib/money";
-import { paymentFields, type CashbookPayment, type CashbookRole } from "@/lib/cashbook-types";
+import { entryFields, type CashbookEntryKind, type CashbookPayment, type CashbookRole } from "@/lib/cashbook-types";
+import { INCOME_TITLE_EMPTY } from "./IncomeEditor";
 import { annexBPayeeAction, draftCashbookAction, generateCashbookAction } from "@/app/intern/kassenbuch/actions";
 import { ACTION_ROW } from "@/components/ui/action-row";
 export type Candidate = {
@@ -23,14 +24,16 @@ export type Candidate = {
     /** Antragsportal: aktuelle Fassung hat Überweisungsdaten aus Anlage B. */
     hasAnnexB?: boolean;
 };
-export function PaymentFields({ value, onChange, disabled = false, budgetTitles = [], preservedTitle }: {
+export function PaymentFields({ value, onChange, disabled = false, budgetTitles = [], preservedTitle, kind = "expense" }: {
+    /** Einnahmen zeigen nur Betrag, Einnahmetitel, „Erhalten von“ und Zweck. */
+    kind?: CashbookEntryKind;
     value: CashbookPayment;
     onChange: (value: CashbookPayment) => void;
     disabled?: boolean;
     budgetTitles?: BudgetTitleOption[];
     preservedTitle?: string;
 }) { const [amount, setAmount] = useState(centsToInput(value.amount)); useEffect(() => { if (value.amount >= 0 && parseEuroToCents(amount) !== value.amount)
-    setAmount(centsToInput(value.amount)); }, [value.amount, amount]); return <fieldset disabled={disabled} className="grid min-w-0 gap-4 sm:grid-cols-2">{paymentFields.map(field => <label key={field.key} className="min-w-0 text-sm">{field.label}{field.key === "budgetTitle" ? <div className="mt-1"><BudgetTitleSelect value={value.budgetTitle} options={budgetTitles} preservedValue={preservedTitle} disabled={disabled} onChange={budgetTitle=>onChange({...value,budgetTitle})}/></div> : field.key === "amount" ? <input className="input mt-1" inputMode="decimal" value={amount} onChange={e => { setAmount(e.target.value); onChange({ ...value, amount: parseEuroToCents(e.target.value) ?? -1 }); }}/> : <input className={`input mt-1 ${field.key === "iban" ? "font-mono" : ""}`} maxLength={field.key === "purpose" ? 1000 : 200} value={value[field.key]} onChange={e => onChange({ ...value, [field.key]: e.target.value })}/>}</label>)}</fieldset>; }
+    setAmount(centsToInput(value.amount)); }, [value.amount, amount]); return <fieldset disabled={disabled} className="grid min-w-0 gap-4 sm:grid-cols-2">{entryFields(kind).map(field => <label key={field.key} className="min-w-0 text-sm">{field.label}{field.key === "budgetTitle" ? <div className="mt-1"><BudgetTitleSelect {...(kind === "income" ? { ariaLabel: "Einnahmetitel", placeholder: "Einnahmetitel auswählen", emptyMessage: INCOME_TITLE_EMPTY } : {})} value={value.budgetTitle} options={budgetTitles} preservedValue={preservedTitle} disabled={disabled} onChange={budgetTitle=>onChange({...value,budgetTitle})}/></div> : field.key === "amount" ? <input className="input mt-1" inputMode="decimal" value={amount} onChange={e => { setAmount(e.target.value); onChange({ ...value, amount: parseEuroToCents(e.target.value) ?? -1 }); }}/> : <input className={`input mt-1 ${field.key === "iban" ? "font-mono" : ""}`} maxLength={field.key === "purpose" ? 1000 : 200} value={value[field.key]} onChange={e => onChange({ ...value, [field.key]: e.target.value })}/>}</label>)}</fieldset>; }
 export function PaymentEditor({ bookId, entryId, revision, initial, role: initialRole, candidates, previewNumber, hasForm = false, budgetTitles = [], title }: {
     /** Optional card heading (entry view). */
     title?: string;

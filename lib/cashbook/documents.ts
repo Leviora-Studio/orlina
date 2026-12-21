@@ -79,14 +79,21 @@ export async function syncCashbookDocuments(entryId:number) {
         if(protocol){const path=`cashbooks/${book.id}/protocols/${snapshot.id}/${protocol.id}/${protocol.sha256}.pdf`;let bytes:Buffer;try{bytes=await readFile(absPath(path));}catch{bytes=await readFile(absPath(protocol.path));}if(digest(bytes)!==protocol.sha256)throw new Error("Die Prüfsumme des Ergebnisprotokolls stimmt nicht überein.");await publishCopy(path,bytes,protocol.sha256);files.push({id:`protocol-${protocol.id}`,kind:"protocol",filename:`${snapshot.date??"Termin-offen"}_${snapshot.title}_Ergebnisprotokoll.pdf`,path,mime:"application/pdf",sha256:protocol.sha256,sourceMeetingId:snapshot.id,sourceProtocolId:protocol.id});}
       }
       if(entry.state==="posted"&&entry.bookingDate){
-        const key=`voucher-${digest(JSON.stringify({layout:VOUCHER_LAYOUT,id:entry.id,data:entry.data,date:entry.bookingDate,meeting:snapshot,documents:[...entry.files,...files].filter(f=>!f.obsolete).map(f=>({id:f.id,sha256:f.sha256}))}))}`;
+        const income=entry.kind==="income";
+        const key=`voucher-${digest(JSON.stringify({layout:VOUCHER_LAYOUT,...(income?{kind:"income"}:{}),id:entry.id,data:entry.data,date:entry.bookingDate,meeting:snapshot,documents:[...entry.files,...files].filter(f=>!f.obsolete).map(f=>({id:f.id,sha256:f.sha256}))}))}`;
         const existing=state.files.find(f=>f.id===key);
         if(existing)files.push({...existing,obsolete:false});
         else {
           const [creator]=await db.select().from(users).where(eq(users.id,entry.creatorId)),[second]=entry.secondSignerId==null?[]:await db.select().from(users).where(eq(users.id,entry.secondSignerId));
           const [original]=entry.correctsId==null?[]:await db.select().from(cashbookEntries).where(eq(cashbookEntries.id,entry.correctsId));
           const doc=await ReportPdf.create(`Buchungsbeleg ${entry.bookingNumber}`);
-          await doc.facts(`Buchungsbeleg ${entry.bookingNumber}`,book.name,[
+          // Einnahmen: direkt gebucht, ohne Anweisung, Bankverbindung und Unterschriften.
+          if(income)await doc.facts(`Buchungsbeleg ${entry.bookingNumber}`,`${book.name} / Einnahme`,[
+            ["Art","Einnahme"],["Buchungstag",entry.bookingDate.split("-").reverse().join(".")],["Betrag",`+ ${formatCents(entry.data.amount)}`],["Einnahmetitel",entry.data.budgetTitle],["Erhalten von",entry.data.holder],["Verwendungszweck",entry.data.purpose||"-"],
+            ["Buchungsstand",original?`Korrektur zu ${original.bookingNumber}. ${entry.correctionReason}`:"Originalbuchung"],["Gebucht von",creator?.name||creator?.username||"-"],["Gebucht am",formatDateTime(entry.createdAt)],["Verfahren","Direkt gebuchte Einnahme ohne Anweisung und Unterschriften"],
+            ["Unterlagen",[...entry.files,...files].filter(f=>!f.obsolete&&f.kind!=="voucher").map(f=>f.filename).join("; ")||"Keine Unterlagen"],
+          ],0);
+          else await doc.facts(`Buchungsbeleg ${entry.bookingNumber}`,book.name,[
             ["Buchungstag",entry.bookingDate.split("-").reverse().join(".")],["Betrag",formatCents(entry.data.amount)],["Haushaltstitel",entry.data.budgetTitle],["Antrag / Geschäftsbedarf",entry.data.number],["Kontoinhaber",entry.data.holder],["IBAN",entry.data.iban.replace(/(.{4})(?=.)/g,"$1 ")],["Bank",entry.data.bank],["Verwendungszweck",entry.data.purpose||"-"],
             ["Sitzung",snapshot?`${snapshot.area} / ${snapshot.title}${snapshot.date?` / ${snapshot.date.split("-").reverse().join(".")}`:""}`:"Keine Sitzung verknüpft"],
             ["Buchungsstand",original?`Korrektur zu ${original.bookingNumber}. ${entry.correctionReason}`:"Originalbuchung"],["Angelegt von",creator?.name||creator?.username||"-"],["Angelegt am",formatDateTime(entry.createdAt)],["Anweisung erteilt",entry.authorizedAt?formatDateTime(entry.authorizedAt):"-"],["Erste Unterschrift",entry.firstSignedAt?`${creator?.name||creator?.username} / ${formatDateTime(entry.firstSignedAt)}`:entry.correctsId?"Direkte Korrekturbuchung":"Nicht hinterlegt (Altbestand / Demodaten)"],["Zweite Unterschrift",entry.secondSignedAt?`${second?.name||second?.username||"-"} / ${formatDateTime(entry.secondSignedAt)}`:entry.correctsId?"Direkte Korrekturbuchung":"Nicht hinterlegt (Altbestand / Demodaten)"],

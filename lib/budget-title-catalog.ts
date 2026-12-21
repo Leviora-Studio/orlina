@@ -12,11 +12,11 @@ export type BudgetTitleOption = { value: string; label: string; davon?: BudgetDa
 export type AccountBudgetCatalogs = Record<string, BudgetTitleOption[]>;
 type Reader = Pick<typeof db, "select">;
 
-/** Only expense codes/names (and davon sub-entries when a title has multiple), never plan amounts or finance access grants. */
-export async function getFinanceBudgetTitles(financeBoardId: number | null, reader: Reader = db, lock = false): Promise<BudgetTitleOption[]> {
+/** Codes/names of one side of the plan (expenses by default; incomes for cashbook income bookings). Only codes/names (and davon sub-entries when a title has multiple), never plan amounts or finance access grants. */
+export async function getFinanceBudgetTitles(financeBoardId: number | null, reader: Reader = db, lock = false, kind: "expense" | "income" = "expense"): Promise<BudgetTitleOption[]> {
   if (financeBoardId == null) return [];
   const query = reader.select({ id: financePlanItems.id, parentId: financePlanItems.parentId, code: financePlanItems.haushaltstitel, title: financePlanItems.title }).from(financePlanItems)
-    .where(trashAnd(activeRows.financePlanItems, and(eq(financePlanItems.financeBoardId, financeBoardId), eq(financePlanItems.kind, "expense")))).orderBy(asc(financePlanItems.position), asc(financePlanItems.id));
+    .where(trashAnd(activeRows.financePlanItems, and(eq(financePlanItems.financeBoardId, financeBoardId), eq(financePlanItems.kind, kind)))).orderBy(asc(financePlanItems.position), asc(financePlanItems.id));
   const rows = await (lock ? query.for("share") : query);
   const topCodeById = new Map<number, string>();
   const titles = new Map<string, Set<string>>();
@@ -88,12 +88,12 @@ export async function validatePlannedBudgetTitles(reader: Reader, rows: { accoun
 }
 type CatalogBook = { accountId: number | null; year: number; financeBoardId: number | null };
 /** Selectable titles of a cashbook (see cashbookCatalogFinanceBoardId). */
-export async function getCashbookBudgetTitles(book: CatalogBook): Promise<BudgetTitleOption[]> {
-  return getFinanceBudgetTitles(await cashbookCatalogFinanceBoardId(book));
+export async function getCashbookBudgetTitles(book: CatalogBook, kind: "expense" | "income" = "expense"): Promise<BudgetTitleOption[]> {
+  return getFinanceBudgetTitles(await cashbookCatalogFinanceBoardId(book), db, false, kind);
 }
-export async function validateCashbookBudgetTitle(reader: Reader, book: CatalogBook, value: string, previous?: string) {
+export async function validateCashbookBudgetTitle(reader: Reader, book: CatalogBook, value: string, previous?: string, kind: "expense" | "income" = "expense") {
   if (value === previous) return;
   const financeBoardId = await cashbookCatalogFinanceBoardId(book, reader, true);
   if (financeBoardId == null) throw new Error(book.accountId != null ? `Für das Konto dieses Kassenbuchs gibt es keine Finanzübersicht für ${book.year}. Bitte zuerst eine anlegen.` : "Bitte in den Kassenbuch-Einstellungen ein Finanzboard für die Haushaltstitel zuordnen.");
-  if (!(await getFinanceBudgetTitles(financeBoardId, reader, true)).some(option => option.value === value)) throw new Error("Bitte einen Haushaltstitel aus dem aktuellen Haushaltsplan des Kassenbuchs wählen.");
+  if (!(await getFinanceBudgetTitles(financeBoardId, reader, true, kind)).some(option => option.value === value)) throw new Error(kind === "income" ? "Bitte einen Einnahmetitel aus dem aktuellen Haushaltsplan des Kassenbuchs wählen." : "Bitte einen Haushaltstitel aus dem aktuellen Haushaltsplan des Kassenbuchs wählen.");
 }

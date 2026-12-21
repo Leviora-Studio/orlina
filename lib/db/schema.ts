@@ -1,4 +1,4 @@
-import type { CashbookConfig, CashbookPayment, CashbookFile, CashbookRole, CashbookMeetingSnapshot } from "@/lib/cashbook-types";
+import type { CashbookConfig, CashbookPayment, CashbookFile, CashbookRole, CashbookMeetingSnapshot, CashbookEntryKind } from "@/lib/cashbook-types";
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Leviora Studio
 
@@ -1759,6 +1759,10 @@ export const cashbooks = pgTable("cashbooks", {
   accountId: integer("account_id").references((): AnyPgColumn => accounts.id, { onDelete: "restrict" }),
   closedAt: timestamp("closed_at", { withTimezone: true }),
   closedBy: integer("closed_by").references((): AnyPgColumn => users.id, { onDelete: "set null" }),
+  /** Anfangsbestand zum 01.01. in Cent (Übertrag aus dem Vorjahr); keine Buchung (Migration 0138). */
+  openingBalance: bigint("opening_balance", { mode: "number" }),
+  /** Optionaler Einnahmetitel des Haushaltsplans, dem der Anfangsbestand zugerechnet wird. */
+  openingBalanceTitle: text("opening_balance_title"),
  id: serial("id").primaryKey(), name:text("name").notNull(), ownerId:integer("owner_id").notNull().references(()=>users.id,{onDelete:"restrict"}),
  config:jsonb("config").$type<CashbookConfig>().notNull(), revision:integer("revision").notNull().default(0), nextNumber:integer("next_number").notNull().default(1), nextBookingNumber:integer("next_booking_number").notNull().default(1), createdAt:createdAt(),
 }, t => ({yearCheck:check("cashbooks_year_check",sql`${t.year} between 1900 and 9998`),financeBoardIdx:index("cashbooks_finance_board_idx").on(t.financeBoardId)}));
@@ -1766,6 +1770,8 @@ export const cashbookAccess = pgTable("cashbook_access", {
  id:serial("id").primaryKey(),cashbookId:integer("cashbook_id").notNull().references(()=>cashbooks.id,{onDelete:"restrict"}),userId:integer("user_id").references(()=>users.id,{onDelete:"restrict"}),groupId:integer("group_id").references(()=>groups.id,{onDelete:"restrict"}),accessLevel:text("access_level").notNull(),
 });
 export const cashbookEntries = pgTable("cashbook_entries", {
+ /** Ausgabe (Anweisung mit Unterschriften) oder direkt gebuchte Einnahme (Migration 0138). */
+ kind:text("kind").$type<CashbookEntryKind>().notNull().default("expense"),
  bookingNumber:text("booking_number"),
  flagResolvedAt:timestamp("flag_resolved_at",{withTimezone:true}),flagResolvedBy:integer("flag_resolved_by").references(()=>users.id,{onDelete:"restrict"}),
  flaggedAt:timestamp("flagged_at",{withTimezone:true}),flaggedBy:integer("flagged_by").references(()=>users.id,{onDelete:"restrict"}),flagReason:text("flag_reason"),

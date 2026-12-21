@@ -7,13 +7,14 @@ import { useState } from "react";
 import { Modal } from "@/components/Modal";
 import { formatCents } from "@/lib/money";
 
-export function DraftsButton({ drafts }: {
+export function DraftsButton({ drafts, className = "btn-secondary" }: {
+  className?: string;
   drafts: { id: number; number: string; amount: number; budgetTitle: string }[];
 }) {
   const [open, setOpen] = useState(false);
 
   return <>
-    <button type="button" className="btn-secondary" onClick={() => setOpen(true)}>
+    <button type="button" className={className} onClick={() => setOpen(true)}>
       Entwürfe <span className="ml-2 rounded-full bg-slate-100 px-2 py-0.5 text-xs font-semibold">{drafts.length}</span>
     </button>
     <Modal portal manageFocus open={open} onClose={() => setOpen(false)} title={`Entwürfe (${drafts.length})`}>

@@ -26,10 +26,13 @@ export type AccountFinanceProjection = {
   live: Map<string, number>;
   actual: Map<string, number>;
   cardRows: AntragRow[];
+  /** Gebuchte Einnahmen je Einnahmetitel und Anfangsbestand des Kassenbuchs dieses Jahres; null ohne lesbares Kassenbuch. */
+  income: IncomeProjection | null;
   /** Effektive Buchungen je Karte und Haushaltstitel über alle lesbaren Kassenbücher des Kontos. */
   paidByCard: Map<number, Map<string, number>>;
 };
 
+export type IncomeProjection = { received: Map<string, number>; openingBalance: number | null; openingBalanceTitle: string | null };
 type Row = { amount: number; budgetTitle: string; accountId?: number | null };
 const add = (map: Map<string, number>, key: string, value: number) => map.set(key, (map.get(key) ?? 0) + value);
 
@@ -51,8 +54,11 @@ export async function accountFinanceProjection(fb: FinanceBoard): Promise<Accoun
     : [];
   const live = new Map<string, number>(), actual = new Map<string, number>();
   const paidAll = new Map<number, Map<string, number>>(), paidYear = new Map<number, Map<string, number>>();
+  const received = new Map<string, number>();
   for (const entry of entries) {
     const inYear = entry.cashbookId === readableYearBook?.id;
+    // Einnahmen sind keine Ausgaben: nur die des Jahres-Kassenbuchs, getrennt je Einnahmetitel.
+    if (entry.kind === "income") { if (inYear) add(received, entry.data.budgetTitle, entry.data.amount); continue; }
     if (inYear) { add(actual, entry.data.budgetTitle, entry.data.amount); add(live, entry.data.budgetTitle, entry.data.amount); }
     if (entry.data.cardId == null) continue;
     for (const [target, include] of [[paidAll, true], [paidYear, inYear]] as const) {
@@ -118,5 +124,6 @@ export async function accountFinanceProjection(fb: FinanceBoard): Promise<Accoun
     cashbook: readableYearBook ? { id: readableYearBook.id, name: readableYearBook.name } : null,
     cashbookUnreadable: !!yearBook && !readableYearBook,
     live, actual, cardRows, paidByCard: paidAll,
+    income: readableYearBook ? { received, openingBalance: readableYearBook.openingBalance, openingBalanceTitle: readableYearBook.openingBalanceTitle } : null,
   };
 }

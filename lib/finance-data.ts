@@ -16,7 +16,7 @@ import {
 } from "@/lib/db/schema";
 import { resolveSourceBoards } from "@/lib/finance";
 import { cashbookFinanceProjection } from "@/lib/cashbook/finance";
-import { accountFinanceProjection } from "@/lib/finance-account-data";
+import { accountFinanceProjection, type IncomeProjection } from "@/lib/finance-account-data";
 import { budgetTitles } from "@/lib/card-budget";
 import { buildRows, effectivePlannedAmount, type ExpenseView } from "@/lib/finance-plan";
 export { buildRows, type ExpenseLeaf, type ExpenseRow, type ExpenseView } from "@/lib/finance-plan";
@@ -57,7 +57,47 @@ export type FinanceData = {
   cardRows: AntragRow[];
   live: ExpenseView;
   actual: ExpenseView;
+  /** Einnahmen aus dem verknüpften Kassenbuch; null ohne (lesbares) Kassenbuch. */
+  income: IncomeView | null;
 };
+
+/**
+ * Einnahmen einer Finanzübersicht: je Einnahmetitel der Ansatz und die im Kassenbuch
+ * gebuchten Einnahmen. Für Einnahmen gibt es keine Einplanung, deshalb auch keine
+ * Prognose: „eingegangen“ ist immer der gebuchte Stand. Der Anfangsbestand (Übertrag
+ * aus dem Vorjahr) ist keine Buchung; ist ihm ein Einnahmetitel zugeordnet, zählt er
+ * dort als eingegangen.
+ */
+export type IncomeView = {
+  /** rows[].spent = eingegangen (Buchungen, beim zugeordneten Titel einschließlich Anfangsbestand). */
+  view: ExpenseView;
+  /** Summe der gebuchten Einnahmen (ohne Anfangsbestand). */
+  bookedTotal: number;
+  openingBalance: number | null;
+  openingBalanceTitle: string | null;
+  /** Anfangsbestand + gebuchte Einnahmen − tatsächliche Ausgaben. */
+  balance: number;
+  /** Anfangsbestand + gebuchte Einnahmen − Live-Ausgaben (einschließlich offener Einplanungen). */
+  forecastBalance: number;
+};
+
+const mapTotal = (map: Map<string, number>) => [...map.values()].reduce((sum, value) => sum + value, 0);
+
+export function buildIncomeView(incomeTops: PlanItem[], childrenOf: (id: number) => PlanItem[], income: IncomeProjection | null | undefined, actual: Map<string, number>, live: Map<string, number>): IncomeView | null {
+  if (!income) return null;
+  const received = new Map(income.received);
+  const bookedTotal = mapTotal(received);
+  const opening = income.openingBalance ?? 0;
+  if (income.openingBalance != null && income.openingBalanceTitle) received.set(income.openingBalanceTitle, (received.get(income.openingBalanceTitle) ?? 0) + income.openingBalance);
+  return {
+    view: buildRows(incomeTops, childrenOf, received),
+    bookedTotal,
+    openingBalance: income.openingBalance,
+    openingBalanceTitle: income.openingBalanceTitle,
+    balance: opening + bookedTotal - mapTotal(actual),
+    forecastBalance: opening + bookedTotal - mapTotal(live),
+  };
+}
 
 /** Lädt alle Daten der vier Finanz-Views (für Anzeige und Export). */
 export async function loadFinanceData(fb: FinanceBoard): Promise<FinanceData> {
@@ -88,6 +128,7 @@ export async function loadFinanceData(fb: FinanceBoard): Promise<FinanceData> {
       cardRows: projection.cardRows,
       live: buildRows(expenseTops, childrenOf, projection.live),
       actual: buildRows(expenseTops, childrenOf, projection.actual),
+      income: buildIncomeView(incomeTops, childrenOf, projection.income, projection.actual, projection.live),
     };
   }
   // Betroffene Konten (n:m) inkl. Namen — Karten mit EINEM dieser Konten zählen.
@@ -192,5 +233,6 @@ export async function loadFinanceData(fb: FinanceBoard): Promise<FinanceData> {
     cardRows: ledgerProjection?.cardRows ?? cardRows,
     live: buildRows(expenseTops, childrenOf, ledgerProjection?.live ?? liveByTitle),
     actual: buildRows(expenseTops, childrenOf, ledgerProjection?.actual ?? actualByTitle),
+    income: ledgerProjection ? buildIncomeView(incomeTops, childrenOf, ledgerProjection.income, ledgerProjection.actual, ledgerProjection.live) : null,
   };
 }

@@ -7,6 +7,8 @@ export const CASHBOOK_SECOND_PLACE_DATE_FIELD = "OrlinaSecondSignerPlaceDate";
 // Formulare enthalten ihn und werden damit weiter fertig unterschrieben.
 export const LEGACY_CASHBOOK_SECOND_PLACE_DATE_FIELD = "GremioSecondSignerPlaceDate";
 export type CashbookRole = "speaker" | "finance";
+/** Ausgaben laufen über Anweisung und zwei Unterschriften; Einnahmen werden direkt gebucht. */
+export type CashbookEntryKind = "expense" | "income";
 export type CashbookConfig = {
     speakerId: number | null;
     financeId: number | null;
@@ -34,6 +36,10 @@ export type CashbookPayment = {
     date: string;
 };
 export const paymentFields = [{ key: "amount", label: "Betrag" }, { key: "budgetTitle", label: "Haushaltstitel" }, { key: "holder", label: "Kontoinhaber" }, { key: "iban", label: "IBAN" }, { key: "bank", label: "Bank" }, { key: "purpose", label: "Verwendungszweck (optional)" }] as const;
+/** Angaben einer Einnahme. IBAN, Bank, Antrag und Quittungsauswahl bleiben leer. */
+export const incomeFields = [{ key: "amount", label: "Betrag" }, { key: "budgetTitle", label: "Einnahmetitel" }, { key: "holder", label: "Erhalten von" }, { key: "purpose", label: "Verwendungszweck (optional)" }] as const;
+/** Felder einer Buchung in der Reihenfolge der Anzeige, abhängig von der Art. */
+export function entryFields(kind: CashbookEntryKind) { return kind === "income" ? incomeFields : paymentFields; }
 export type CashbookFile = {
     id: string;
     filename: string;
@@ -66,3 +72,15 @@ export function hasOpenCashbookFlag(entry: { flaggedAt: Date | string | null; fl
 }
 
 export type CashbookMeetingSnapshot = { id: number; title: string; area: string; date: string | null };
+
+/** Kontostand eines Kassenbuchs: Anfangsbestand + Einnahmen − Ausgaben der aktuell gültigen Buchungsstände. */
+export function cashbookBalance(openingBalance: number | null, entries: { id: number; correctsId: number | null; state: string; kind: CashbookEntryKind; data: { amount: number } }[]) {
+    const superseded = new Set(entries.flatMap(entry => entry.correctsId == null ? [] : [entry.correctsId]));
+    let income = 0, expense = 0;
+    for (const entry of entries) {
+        if (entry.state !== "posted" || superseded.has(entry.id)) continue;
+        if (entry.kind === "income") income += entry.data.amount; else expense += entry.data.amount;
+    }
+    const opening = openingBalance ?? 0;
+    return { opening, hasOpening: openingBalance != null, income, expense, balance: opening + income - expense };
+}

@@ -23,6 +23,18 @@ export function validatePayment(value: unknown): CashbookPayment {
     }
     return result.data;
 }
+const incomeSchema = z.object({ amount: z.number().int().min(1).max(MAX_AMOUNT_CENTS), budgetTitle: text(200), holder: text(200), purpose: text(1000, false).default("") }).strict();
+/** Einnahme: Betrag, Einnahmetitel, „Erhalten von“ und optionaler Verwendungszweck. Übrige Zahlungsfelder bleiben leer. */
+export function validateIncome(value: unknown): CashbookPayment {
+    const source = value && typeof value === "object" ? value as Record<string, unknown> : {};
+    const result = incomeSchema.safeParse({ amount: source.amount, budgetTitle: source.budgetTitle, holder: source.holder, purpose: source.purpose ?? "" });
+    if (!result.success) {
+        const names: Record<string, string> = { budgetTitle: "Einnahmetitel", holder: "Erhalten von", purpose: "Verwendungszweck" };
+        const messages = result.error.issues.map(issue => { const key = String(issue.path[0] ?? ""); return key === "amount" ? "Bitte einen gültigen Betrag zwischen 0,01 € und 20.000.000,00 € eingeben." : `Bitte ${names[key] ?? "alle Angaben"} vollständig ausfüllen und die zulässige Textlänge beachten.`; });
+        throw new Error([...new Set(messages)].join(" "));
+    }
+    return { cardId: null, business: false, number: "", receiptIds: [], iban: "", bank: "", place: "", date: "", ...result.data };
+}
 export function renderPurpose(template: string, data: CashbookPayment, receipts: string[]) { return template.replace(/\{\{\s*(\w+)\s*\}\}/g, (_, key: string) => key === "receipts" ? receipts.map(name => name.replace(/\.[^.]+$/, "")).join(", ") : key === "amount" ? formatCents(data.amount) : Object.hasOwn(data, key) ? String(data[key as keyof CashbookPayment] ?? "") : "").replace(/\s+/g, " ").trim()
     // Trennzeichen „/“ ohne Inhalt auf einer Seite (z. B. leerer Verwendungszweck) entfallen.
     .replace(/(?:\s*\/\s*){2,}/g, " / ").replace(/^\/\s*|\s*\/$/g, "").trim(); }

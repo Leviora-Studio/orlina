@@ -17,7 +17,11 @@ export async function cashbookFinanceProjection(fb:FinanceBoard,sourceIds:number
     // System-owned overviews (fiscal years) read all sources; others need the owner's cashbook access.
     const owner=ownerRow?asResourceViewer(ownerRow):undefined;
     if(!book||!owner||!ownerRow?.isSystem&&!["manage","read","write"].includes(await cashbookPermission(owner,book)??"")) throw new Error("Der Eigentümer der Finanzübersicht benötigt weiterhin Lesezugriff auf das verknüpfte Kassenbuch.");
-    const posted=effectiveCashbookEntries(await db.select().from(cashbookEntries).where(trashAnd(activeRows.cashbookEntries, eq(cashbookEntries.cashbookId,book.id)))).filter(entry=>entry.state==="posted");
+    const effective=effectiveCashbookEntries(await db.select().from(cashbookEntries).where(trashAnd(activeRows.cashbookEntries, eq(cashbookEntries.cashbookId,book.id)))).filter(entry=>entry.state==="posted");
+    // Einnahmen zählen nie als Ausgaben; sie werden getrennt je Einnahmetitel summiert.
+    const posted=effective.filter(entry=>entry.kind!=="income");
+    const received=new Map<string,number>();
+    for(const entry of effective)if(entry.kind==="income")received.set(entry.data.budgetTitle,(received.get(entry.data.budgetTitle)??0)+entry.data.amount);
     const actual=new Map<string,number>(),live=new Map<string,number>();
     const paidByCard=new Map<number,Map<string,number>>();
     for(const entry of posted){
@@ -66,5 +70,5 @@ export async function cashbookFinanceProjection(fb:FinanceBoard,sourceIds:number
         const number=readable?card!.number:sourceEntry?.data.number??String(id);
         cardRows.push({id,number,title:readable?card!.title:`Antrag ${number}`,applicant:readable?card!.applicant:"",budgetTitle:titles.join(", "),decisionRef:readable?card!.decisionRef:null,instructionDate:readable?card!.instructionDate:null,transferDate:readable?card!.transferDate:null,accountId:readable?card!.accountId:null,approvedAmount:breakdown.reduce((sum,row)=>sum+row.outstanding,0),actualAmount:breakdown.reduce((sum,row)=>sum+row.paid,0),breakdown,...(!readable&&sourceEntry?{href:`/intern/kassenbuch/vorgang/${sourceEntry.id}`}:{})});
     }
-    return {live,actual,cardRows};
+    return {live,actual,cardRows,income:{received,openingBalance:book.openingBalance,openingBalanceTitle:book.openingBalanceTitle}};
 }

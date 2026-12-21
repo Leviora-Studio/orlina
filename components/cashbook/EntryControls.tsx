@@ -16,7 +16,7 @@ import { AttachmentLink } from "@/components/pdf/AttachmentLink";
 import { useCashbookDraft } from "./DraftContext";
 import type { BudgetTitleOption } from "@/lib/budget-title-catalog";
 import { PaymentFields } from "./PaymentEditor";
-import { paymentFields, type CashbookPayment, type CashbookRole } from "@/lib/cashbook-types";
+import { entryFields, type CashbookEntryKind, type CashbookPayment, type CashbookRole } from "@/lib/cashbook-types";
 import { formatCents } from "@/lib/money";
 import { cashbookDateBounds, currentCashbookYear, defaultCashbookDate } from "@/lib/cashbook/calendar-year";
 import { todayInBerlin } from "@/lib/dates";
@@ -26,6 +26,8 @@ type Dialog = "submit" | "authorize" | "return" | "date" | "confirmDate" | "corr
 type TransitionName = "submit" | "authorize" | "return" | "office" | "bookingDate" | "resolveFlag";
 
 export type EntryControlsProps = {
+    /** Einnahmen haben keine Anweisung; ihre Korrektur umfasst nur die Einnahmefelder. */
+    kind?: CashbookEntryKind;
     budgetTitles?: BudgetTitleOption[];
     id: number;
     revision: number;
@@ -92,6 +94,7 @@ export function useEntryControls() { return useEntry(); }
  */
 export function EntryControls({ children, ...props }: EntryControlsProps & { children: ReactNode }) {
     const { id, revision, data, officeDone, writers, defaultSecond, bookingNumber, secondPreparation, canDraft, canSecond, firstSigned, secondSigned, hasCert, budgetTitles = [], creatorRole } = props;
+    const kind = props.kind ?? "expense", fields = entryFields(kind);
     const activeSignatureSlotId: CashbookRole | undefined = creatorRole
         ? (canDraft ? creatorRole : canSecond ? (creatorRole === "speaker" ? "finance" : "speaker") : undefined)
         : undefined;
@@ -128,9 +131,9 @@ export function EntryControls({ children, ...props }: EntryControlsProps & { chi
     finally {
         setPending(false);
     } }
-    const changed = paymentFields.filter(f => (corrected[f.key] ?? "") !== (data[f.key] ?? ""));
+    const changed = fields.filter(f => (corrected[f.key] ?? "") !== (data[f.key] ?? ""));
     const value: EntryContext = { ...props, bookingYear, dirty, pending, error, setDialog, openFlag: () => { setFlagConfirmation(""); setDialog("flag"); }, action, secondPlace, setSecondPlace, secondDate, setSecondDate, prepareSignature, uploadAction, uploadState, uploadPending };
-    const shown = (key: typeof paymentFields[number]["key"], payment: CashbookPayment) => key === "amount" ? formatCents(payment.amount) : String(payment[key] ?? "") || "—";
+    const shown = (key: keyof CashbookPayment, payment: CashbookPayment) => key === "amount" ? formatCents(payment.amount) : String(payment[key] ?? "") || "—";
     return <Context.Provider value={value}>
     <div data-live-refresh-managed data-live-refresh-dirty={signatureDirty} data-live-refresh-block={pending || !!signaturePreview || signatureDirty || correcting || dialog === "date" || dialog === "confirmDate"}>{children}</div>
     {signaturePreview && <PdfViewerModal open onClose={() => {setSignaturePreview(null);router.refresh();}} src={`/api/cashbook/${id}/file?file=${signaturePreview.fileId}`} filename="Anweisungsformular.pdf" mime="application/pdf" attachmentId={id} editable signOnly hasCert={hasCert} activeSignatureSlotId={activeSignatureSlotId} sourceVersion={String(signaturePreview.revision)} saveAction={input => signCashbookAction(id,signaturePreview.revision,input)}/>}
@@ -149,7 +152,7 @@ export function EntryControls({ children, ...props }: EntryControlsProps & { chi
         setError(result.error);
     else if (result.id)
         router.push(`/intern/kassenbuch/vorgang/${result.id}`); }}>Korrekturbuchung endgültig anlegen</button></ConfirmFooter></div>
-  : <div className="space-y-5"><div className="grid gap-6 lg:grid-cols-2"><div className="rounded-lg bg-neutral-50 p-4"><h3 className="mb-4 text-sm font-semibold text-primary">Unveränderliche Originalwerte</h3><dl className="space-y-3">{paymentFields.map(f => <div key={f.key}><dt className="text-xs font-medium text-muted">{f.label}</dt><dd className={clsx("break-all text-sm text-primary", f.key === "amount" && "font-semibold tabular-nums")}>{f.key === "amount" ? formatCents(data.amount) : data[f.key] || "—"}</dd></div>)}</dl></div><div><h3 className="mb-4 text-sm font-semibold text-primary">Neue Werte</h3><PaymentFields value={corrected} onChange={setCorrected} budgetTitles={budgetTitles} preservedTitle={data.budgetTitle}/></div></div><label className="block text-sm">Begründung (Pflichtfeld)<textarea rows={4} className="input mt-1" value={reason} onChange={e => setReason(e.target.value)} maxLength={4000}/></label><ConfirmFooter><button type="button" className="btn-secondary" onClick={() => setCorrecting(false)}>Abbrechen</button><button className="btn-primary" disabled={!reason.trim() || !changed.length} onClick={() => setReview(true)}>Korrekturbuchung prüfen</button></ConfirmFooter></div>}
+  : <div className="space-y-5"><div className="grid gap-6 lg:grid-cols-2"><div className="rounded-lg bg-neutral-50 p-4"><h3 className="mb-4 text-sm font-semibold text-primary">Unveränderliche Originalwerte</h3><dl className="space-y-3">{fields.map(f => <div key={f.key}><dt className="text-xs font-medium text-muted">{f.label}</dt><dd className={clsx("break-all text-sm text-primary", f.key === "amount" && "font-semibold tabular-nums")}>{f.key === "amount" ? formatCents(data.amount) : data[f.key] || "—"}</dd></div>)}</dl></div><div><h3 className="mb-4 text-sm font-semibold text-primary">Neue Werte</h3><PaymentFields kind={kind} value={corrected} onChange={setCorrected} budgetTitles={budgetTitles} preservedTitle={data.budgetTitle}/></div></div><label className="block text-sm">Begründung (Pflichtfeld)<textarea rows={4} className="input mt-1" value={reason} onChange={e => setReason(e.target.value)} maxLength={4000}/></label><ConfirmFooter><button type="button" className="btn-secondary" onClick={() => setCorrecting(false)}>Abbrechen</button><button className="btn-primary" disabled={!reason.trim() || !changed.length} onClick={() => setReview(true)}>Korrekturbuchung prüfen</button></ConfirmFooter></div>}
  </Modal>
  </Context.Provider>;
 }
@@ -182,7 +185,7 @@ export function EntryTaskBox({ className }: { className?: string }) {
             (officeDone ? secondary : primary).push({ key: "office", label: officeDone ? "Wieder als offen markieren" : "Als erledigt markieren", onClick: () => void action("office"), disabled: pending });
         }
         if (canWrite) secondary.push({ key: "correction", label: "Korrekturbuchung anlegen", onClick: () => setDialog("correction") });
-        if (!headline) { tone = "success"; icon = CircleCheck; eyebrow = "Stand"; headline = c.isCorrection ? "Korrektur gebucht" : officeDone ? "Abgeschlossen" : bookingDate ? "Gebucht" : "Angewiesen"; text = c.isCorrection ? "Diese Korrekturbuchung ist verbindlich gespeichert." : officeDone ? "Die Anweisung ist gebucht und von der Bürokraft erledigt." : bookingDate ? "Die Anweisung ist gebucht." : "Die Anweisung ist erteilt; der Buchungstag fehlt noch."; }
+        if (!headline) { tone = "success"; icon = CircleCheck; eyebrow = "Stand"; headline = c.isCorrection ? "Korrektur gebucht" : c.kind === "income" ? "Einnahme gebucht" : officeDone ? "Abgeschlossen" : bookingDate ? "Gebucht" : "Angewiesen"; text = c.isCorrection ? "Diese Korrekturbuchung ist verbindlich gespeichert." : c.kind === "income" ? "Diese Einnahme ist verbindlich gebucht." : officeDone ? "Die Anweisung ist gebucht und von der Bürokraft erledigt." : bookingDate ? "Die Anweisung ist gebucht." : "Die Anweisung ist erteilt; der Buchungstag fehlt noch."; }
     } else {
         tone = "neutral"; eyebrow = "Stand";
         headline = state === "submitted" ? "Liegt zur zweiten Unterschrift vor" : "Entwurf in Bearbeitung";

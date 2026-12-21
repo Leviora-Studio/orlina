@@ -23,6 +23,7 @@ import { buildFinanceTable } from "@/lib/finance-export";
 import { exportColumns } from "@/lib/export-selection";
 import { ExportButtons } from "@/components/finance/ExportButtons";
 import { AntraegeTable } from "@/components/finance/AntraegeTable";
+import { IncomeTree } from "@/components/finance/IncomeTree";
 
 export default async function FinanceBoardPage({
   params,
@@ -50,6 +51,7 @@ export default async function FinanceBoardPage({
     cardRows,
     live,
     actual,
+    income,
   } = financeData;
 
   // Hinweis in den Ausgaben-Tabs, wenn ein abweichender Konten-Override gilt.
@@ -242,6 +244,16 @@ export default async function FinanceBoardPage({
                   unmatched={actual.unmatched}
                   spentTotal={actual.spentTotal}
                 />
+              </>
+            ),
+          },
+          {
+            key: "income",
+            label: "Einnahmen",
+            content: (
+              <>
+                {tabToolbar("income")}
+                <IncomeTree income={income} />
               </>
             ),
           },
