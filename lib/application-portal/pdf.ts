@@ -23,7 +23,7 @@ export type ApplicationPdfData = {
   submittedAt: Date | null;
   locationName: string;
   applicant: { name: string; email: string };
-  event: { title: string; date: string; place: string; participants: number; description: string };
+  event: { title: string; date: string; place: string; participants: number | null; description: string };
   items: PdfItem[];
   payee: { holder: string; iban: string; bank: string; reason: string } | null;
   declaration: string[];
@@ -92,7 +92,7 @@ function footer(left: string, marginX = 18) {
 
 function overviewTable(items: PdfItem[], withApproved: boolean, withTitles = false) {
   const a = items.filter((item) => item.annex === "A"), b = items.filter((item) => item.annex === "B");
-  const head = `<tr><th>Nr.</th><th>Antragsgegenstand</th><th>Anlage</th>${withTitles ? "<th>Haushaltstitel</th>" : ""}<th class="amount">${withApproved ? "Beantragt" : "Betrag"}</th>${withApproved ? `<th class="amount">Genehmigt</th>` : ""}</tr>`;
+  const head = `<tr><th>Nr.</th><th>Kostenposition</th><th>Anlage</th>${withTitles ? "<th>Haushaltstitel</th>" : ""}<th class="amount">${withApproved ? "Beantragt" : "Betrag"}</th>${withApproved ? `<th class="amount">Genehmigt</th>` : ""}</tr>`;
   const approved = (item: PdfItem) => item.approvedCents == null ? "—" : formatCents(item.approvedCents);
   const title = (item: PdfItem) => `<td class="title-cell">${item.budgetTitle ? esc(item.budgetTitle) : "—"}</td>`;
   const rows = items.map((item, index) => `<tr><td class="idx">${index + 1}</td><td>${esc(item.label)}</td><td>Anlage ${item.annex}</td>${withTitles ? title(item) : ""}<td class="amount">${formatCents(item.requestedCents)}</td>${withApproved ? `<td class="amount">${approved(item)}</td>` : ""}</tr>`).join("");
@@ -101,7 +101,7 @@ function overviewTable(items: PdfItem[], withApproved: boolean, withTitles = fal
 }
 
 function annexTable(items: PdfItem[], withApproved: boolean) {
-  const head = `<tr><th>Nr.</th><th>Antragsgegenstand</th><th class="amount">${withApproved ? "Beantragt" : "Betrag"}</th>${withApproved ? `<th class="amount">Genehmigt</th>` : ""}</tr>`;
+  const head = `<tr><th>Nr.</th><th>Kostenposition</th><th class="amount">${withApproved ? "Beantragt" : "Betrag"}</th>${withApproved ? `<th class="amount">Genehmigt</th>` : ""}</tr>`;
   const rows = items.map((item, index) => `<tr><td class="idx">${index + 1}</td><td>${esc(item.label)}${item.productName ? `<div class="small muted">${esc(item.productName)}</div>` : ""}</td><td class="amount">${formatCents(item.requestedCents)}</td>${withApproved ? `<td class="amount">${item.approvedCents == null ? "—" : formatCents(item.approvedCents)}</td>` : ""}</tr>`).join("");
   return `<table class="data"><thead>${head}</thead><tbody>${rows}<tr class="total"><td></td><td>Summe</td><td class="amount">${formatCents(sum(items))}</td>${withApproved ? `<td class="amount">${formatCents(sum(items, "approvedCents"))}</td>` : ""}</tr></tbody></table>`;
 }
@@ -141,8 +141,8 @@ export function applicationHtml(data: ApplicationPdfData): string {
       <dl class="infoblock card paper"><dt>Antragsnummer</dt><dd class="mono">${esc(data.number ?? (data.preview ? "wird bei Einreichung vergeben" : "—"))}</dd><dt>Fassung</dt><dd>${data.version}</dd><dt>Eingegangen am</dt><dd>${data.submittedAt ? esc(dateTimeDe(data.submittedAt)) : "—"}</dd><dt>Standort</dt><dd>${esc(data.locationName)}</dd></dl></div>
     <div class="section-title"><h2>Antragsteller/in</h2></div>
     ${facts([["Name", esc(data.applicant.name)], ["E-Mail", esc(data.applicant.email)]])}
-    <div class="section-title"><h2>Veranstaltung</h2></div>
-    ${facts([["Titel", esc(data.event.title)], ["Datum", esc(dateDe(data.event.date))], ["Ort", esc(data.event.place)], ["Erwartete Teilnehmerzahl", esc(data.event.participants)]])}
+    <div class="section-title"><h2>Antragsgegenstand</h2></div>
+    ${facts([["Name", esc(data.event.title)], ...(data.event.date ? [["Datum der Veranstaltung", esc(dateDe(data.event.date))] as [string, string]] : []), ["Ort", esc(data.event.place)], ...(data.event.participants ? [["Erwartete Teilnehmerzahl", esc(data.event.participants)] as [string, string]] : [])])}
     <h3 class="subhead" style="margin-top:12pt;margin-bottom:0">Beschreibung</h3><div class="description">${esc(data.event.description)}</div>
     <div class="section-title"><h2>Gesamtübersicht</h2><span class="meta">${data.items.length} Position(en)</span></div>
     ${overviewTable(data.items, false)}

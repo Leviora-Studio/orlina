@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Leviora Studio
 
-// Quittungen je Antragsgegenstand (Migration 0135). Antragstellende wählen beim
+// Quittungen je Kostenposition (Migration 0135). Antragstellende wählen beim
 // Hochladen einer Quittung die betroffenen Positionen; das ist eine Vorsortierung,
 // die Board-Schreibende intern jederzeit ändern können – auch auf gesperrten Karten.
 import { and, eq, inArray } from "drizzle-orm";
@@ -25,9 +25,9 @@ export function receiptCandidates<T extends { annex: "A" | "B" }>(items: T[]): T
 /** Eingaben zu eindeutigen, gültigen IDs (höchstens 50 wie die Positionen). */
 export function parseItemIds(input: unknown): number[] {
   const values = Array.isArray(input) ? input : [];
-  if (values.length > 50) throw new ReceiptItemError("Zu viele Antragsgegenstände ausgewählt.");
+  if (values.length > 50) throw new ReceiptItemError("Zu viele Kostenpositionen ausgewählt.");
   const ids = values.map((value) => typeof value === "string" ? Number(value) : value);
-  if (ids.some((id) => !Number.isSafeInteger(id) || (id as number) < 1 || (id as number) > 2147483647)) throw new ReceiptItemError("Ungültiger Antragsgegenstand.");
+  if (ids.some((id) => !Number.isSafeInteger(id) || (id as number) < 1 || (id as number) > 2147483647)) throw new ReceiptItemError("Ungültige Kostenposition.");
   return [...new Set(ids as number[])];
 }
 
@@ -44,10 +44,10 @@ export async function currentItems(cardId: number, reader: Reader = db): Promise
  */
 export async function replaceReceiptItemsTx(tx: Tx, cardId: number, attachmentId: number, itemIds: number[], required: boolean) {
   const items = await currentItems(cardId, tx);
-  if (!items.length) { if (itemIds.length) throw new ReceiptItemError("Dieser Antrag hat keine Antragsgegenstände."); return [] as ApplicationItem[]; }
-  if (required && !itemIds.length) throw new ReceiptItemError("Bitte wähle aus, zu welchem Antragsgegenstand die Quittung gehört.");
+  if (!items.length) { if (itemIds.length) throw new ReceiptItemError("Dieser Antrag hat keine Kostenpositionen."); return [] as ApplicationItem[]; }
+  if (required && !itemIds.length) throw new ReceiptItemError("Bitte wähle aus, zu welcher Kostenposition die Quittung gehört.");
   const chosen = itemIds.map((id) => items.find((item) => item.id === id));
-  if (chosen.some((item) => !item)) throw new ReceiptItemError("Der Antragsgegenstand gehört nicht zur aktuellen Fassung dieses Antrags. Bitte die Seite neu laden.");
+  if (chosen.some((item) => !item)) throw new ReceiptItemError("Die Kostenposition gehört nicht zur aktuellen Fassung dieses Antrags. Bitte die Seite neu laden.");
   await tx.delete(attachmentItems).where(eq(attachmentItems.attachmentId, attachmentId));
   if (itemIds.length) await tx.insert(attachmentItems).values(itemIds.map((itemId) => ({ attachmentId, itemId, cardId })));
   return chosen as ApplicationItem[];

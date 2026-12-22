@@ -325,7 +325,7 @@ Es wird ohne jede Gewährleistung bereitgestellt; siehe die Lizenz für Details.
 Das Modul „Finanzanträge-Formular“ nimmt Anträge über einen geführten
 Assistenten an (`/antrag/neu`). Antragstellende laden zuerst den
 Studierendenausweis hoch, erhalten einen **Entwurfslink** (30 Tage ab letzter
-Änderung gültig) und füllen dann Angaben, Veranstaltung, Kostenaufstellung,
+Änderung gültig) und füllen dann Angaben, Antragsgegenstand, Kostenaufstellung,
 Anlage A (Kauf auf Rechnung mit Produktlink und Vergleichsangeboten ab der je
 Standort einstellbaren Grenze) und Anlage B (Kauf auf Quittung mit Bankdaten) aus.
 Orlina erzeugt daraus ein gebündeltes, **gesiegeltes** Antrags-PDF, das sich nach

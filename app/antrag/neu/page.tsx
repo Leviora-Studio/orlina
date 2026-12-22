@@ -14,7 +14,7 @@ export const metadata = { title: "Neuer Antrag — Orlina" };
 
 const OVERVIEW_STEPS = [
   { icon: Upload, title: "1. Ausweis hochladen", text: "Nachweis des Studierendenstatus (bleibt intern)." },
-  { icon: FileText, title: "2. Angaben & Kosten", text: "Veranstaltung, Positionen und ggf. Anlagen A/B." },
+  { icon: FileText, title: "2. Angaben & Kosten", text: "Antragsgegenstand, Positionen und ggf. Anlagen A/B." },
   { icon: CheckCircle2, title: "3. PDF prüfen & einreichen", text: "Fertiges PDF kontrollieren und verbindlich absenden." },
 ];
 

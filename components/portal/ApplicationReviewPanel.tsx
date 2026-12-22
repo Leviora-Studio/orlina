@@ -255,11 +255,11 @@ export function ApplicationReviewPanel(props: ReviewPanelProps) {
       </>, props.canEdit && <button type="button" className="btn-secondary btn-wrap" disabled={pending} onClick={() => run(() => markAmendmentSeenAction(props.cardId))}>Als gesehen markieren</button>)}</Callout>}
       <dl className="grid gap-x-6 gap-y-3 pt-1 text-sm sm:grid-cols-2">
         <div className="min-w-0"><dt className="text-xs font-medium text-muted">Antragsteller/in</dt><dd className="mt-0.5 break-words text-primary">{props.payload.applicant.name}{props.payload.applicant.email && <EmailDisplay email={props.payload.applicant.email} />}</dd></div>
-        <div className="min-w-0"><dt className="text-xs font-medium text-muted">Veranstaltung</dt><dd className="mt-0.5 break-words text-primary">{props.payload.event.title}</dd></div>
-        <div className="min-w-0"><dt className="text-xs font-medium text-muted">Datum und Ort</dt><dd className="mt-0.5 break-words text-primary">{day(props.payload.event.date)}<span className="block text-muted">{props.payload.event.place}</span></dd></div>
-        <div className="min-w-0"><dt className="text-xs font-medium text-muted">Standort · Teilnehmende</dt><dd className="mt-0.5 break-words text-primary">{props.payload.locationName || "—"}<span className="block text-muted">{props.payload.event.participants ?? "—"} erwartet</span></dd></div>
+        <div className="min-w-0"><dt className="text-xs font-medium text-muted">Antragsgegenstand</dt><dd className="mt-0.5 break-words text-primary">{props.payload.event.title}</dd></div>
+        <div className="min-w-0"><dt className="text-xs font-medium text-muted">{props.payload.event.date ? "Datum und Ort" : "Ort"}</dt><dd className="mt-0.5 break-words text-primary">{props.payload.event.date ? <>{day(props.payload.event.date)}<span className="block text-muted">{props.payload.event.place}</span></> : props.payload.event.place}</dd></div>
+        <div className="min-w-0"><dt className="text-xs font-medium text-muted">{props.payload.event.participants ? "Standort · Teilnehmende" : "Standort"}</dt><dd className="mt-0.5 break-words text-primary">{props.payload.locationName || "—"}{props.payload.event.participants ? <span className="block text-muted">{props.payload.event.participants} erwartet</span> : null}</dd></div>
       </dl>
-      <details className="group"><summary className={summaryClass}>{chevron}Beschreibung der Veranstaltung</summary>
+      <details className="group"><summary className={summaryClass}>{chevron}Beschreibung des Antragsgegenstands</summary>
         <p className="mt-2 whitespace-pre-wrap break-words pl-6 text-sm text-secondary">{props.payload.event.description}</p>
       </details>
     </header>
@@ -273,7 +273,7 @@ export function ApplicationReviewPanel(props: ReviewPanelProps) {
         {editable && <button type="button" className="btn-secondary btn-wrap" disabled={pending} onClick={fill}>Alle beantragten Beträge übernehmen</button>}
       </div>
       <div className="rounded-xl border border-subtle">
-        <div className={`${amountGrid} hidden border-b border-subtle bg-sunken px-4 py-2 text-xs font-medium text-muted sm:grid`}><span>Nr.</span><span>Antragsgegenstand · Konto und Haushaltstitel</span><span className="text-right">Beantragt</span><span className="text-right">Genehmigt</span></div>
+        <div className={`${amountGrid} hidden border-b border-subtle bg-sunken px-4 py-2 text-xs font-medium text-muted sm:grid`}><span>Nr.</span><span>Kostenposition · Konto und Haushaltstitel</span><span className="text-right">Beantragt</span><span className="text-right">Genehmigt</span></div>
         <ol className="divide-y divide-subtle">{items.map((item, index) => <li key={item.id} className={`${amountGrid} items-start gap-y-2 px-4 py-3`}>
           <span className="pt-1.5 text-sm tabular-nums text-muted">{index + 1}</span>
           <div className="min-w-0 pt-1.5">

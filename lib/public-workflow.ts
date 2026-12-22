@@ -44,7 +44,7 @@ async function lockedWorkflow(tx: Tx, cardId: number) {
   return { card, board, gates, inReceiptSource: !!status?.isReceiptTrigger };
 }
 
-/** `itemIds`: Antragsgegenstände einer Quittung (Pflicht bei Portal-Anträgen, nur für Quittungen). */
+/** `itemIds`: Kostenpositionen einer Quittung (Pflicht bei Portal-Anträgen, nur für Quittungen). */
 export async function insertPublicAttachment(cardId: number, purpose: UploadPurpose, saved: { filename: string; relPath: string; mime: string; size: number; sha256?: string }, itemIds: number[] = []) {
   // Prüfsumme vor der Transaktion (normalerweise bereits beim Speichern berechnet).
   const sha256 = saved.sha256 ?? await sha256OfStoredFile(saved.relPath);
@@ -56,7 +56,7 @@ export async function insertPublicAttachment(cardId: number, purpose: UploadPurp
     if (existing.length >= MAX_PUBLIC_OTHER_FILES) throw new PublicWorkflowError("Maximale Anzahl an Dateien erreicht.");
     const filename = purpose === "receipt" ? receiptFileName(card.number, nextReceiptIndex(card.number, existing.map((a) => a.filename)), saved.filename) : saved.filename;
     const [inserted] = await tx.insert(attachments).values({ cardId, kind: "other", uploadPurpose: purpose, filename, path: saved.relPath, mime: saved.mime, size: saved.size, uploadedBy: null }).returning();
-    // Antragsgegenstände (Vorsortierung): nur bei Quittungen, Pflicht sobald der Antrag Positionen hat.
+    // Kostenpositionen (Vorsortierung): nur bei Quittungen, Pflicht sobald der Antrag Positionen hat.
     let chosen: { position: number; label: string }[] = [];
     try { chosen = purpose === "receipt" ? await replaceReceiptItemsTx(tx, cardId, inserted.id, itemIds, true) : []; }
     catch (error) { throw error instanceof ReceiptItemError ? new PublicWorkflowError(error.message) : error; }

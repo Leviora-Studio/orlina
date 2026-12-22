@@ -11,7 +11,7 @@ import { canEditBoard } from "@/lib/authz";
 import { itemCaption, parseItemIds, replaceReceiptItemsTx, ReceiptItemError } from "@/lib/application-portal/receipt-items";
 
 /**
- * Antragsgegenstände einer Quittung intern ändern (Vorsortierung der Antragstellenden).
+ * Kostenpositionen einer Quittung intern ändern (Vorsortierung der Antragstellenden).
  * Board-Schreibrecht genügt, auch auf gesperrten Karten: Datei und Karteninhalt bleiben unverändert.
  */
 export async function setReceiptItemsAction(cardId: number, attachmentId: number, input: unknown): Promise<{ error?: string; ok?: true }> {
@@ -31,7 +31,7 @@ export async function setReceiptItemsAction(cardId: number, attachmentId: number
       const [file] = await tx.select().from(attachments).where(and(activeRows.attachments, eq(attachments.id, attachmentId), eq(attachments.cardId, cardId), eq(attachments.uploadPurpose, "receipt")));
       if (!file) throw new ReceiptItemError("Quittung nicht gefunden.");
       const chosen = await replaceReceiptItemsTx(tx, cardId, attachmentId, itemIds, false);
-      await tx.insert(cardActivity).values({ cardId, userId: user.id, type: "receipt_items", detail: `Quittung ${file.filename}: ${chosen.length ? chosen.map(itemCaption).join(", ") : "keinem Antragsgegenstand zugeordnet"}` });
+      await tx.insert(cardActivity).values({ cardId, userId: user.id, type: "receipt_items", detail: `Quittung ${file.filename}: ${chosen.length ? chosen.map(itemCaption).join(", ") : "keiner Kostenposition zugeordnet"}` });
     });
   } catch (error) {
     return { error: error instanceof ReceiptItemError ? error.message : "Die Zuordnung konnte nicht gespeichert werden." };

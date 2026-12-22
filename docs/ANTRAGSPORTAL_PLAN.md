@@ -59,8 +59,8 @@ mitzupflegen. Migrationen beginnen bei `0121`.
 | **Start** | Zwei Kacheln: **Neuen Antrag stellen** / **Antragsentwurf fortsetzen** (Entwurfslink einfügen) |
 | **1. Studierendenausweis** | Upload (PDF/PNG/JPG). Erst danach entsteht der Entwurf. Anschließend erscheinen der Entwurfslink, ein Kopier-Button, das PDF „Entwurfslink speichern“ und ein Hinweistext. |
 | **2. Angaben zu dir** | Name, E-Mail, Standort (Studiengang entfällt) |
-| **3. Veranstaltung** | Veranstaltungstitel, Datum, Ort, erwartete Teilnehmerzahl, Beschreibung (großes Freitextfeld) |
-| **4. Kostenaufstellung** | Tabelle *Antragsgegenstand / Kosten*, Zeilen hinzufügen und entfernen, Live-Summe |
+| **3. Antragsgegenstand** | Name, Ort, Beschreibung (großes Freitextfeld); Datum und erwartete Teilnehmerzahl optional, nur bei Veranstaltungen |
+| **4. Kostenaufstellung** | Tabelle *Kostenposition / Kosten*, Zeilen hinzufügen und entfernen, Live-Summe |
 | **5. Kauf auf Rechnung** | „Welche Gegenstände soll der StuRa auf Rechnung kaufen?“, Checkboxen |
 | **6. Anlage A** | Je ausgewählter Position: Gegenstand, Produktname (optional), Preis (abgeglichen mit Schritt 4), Produktlink (Pflicht). Ab der Standort-Grenze zwei Vergleichsangebote mit Link und Preis. Ist eines günstiger, ist eine Begründung Pflicht. |
 | **7. Kauf auf Quittung** | „Diese Gegenstände werden auf Quittung beantragt“. Buttons **Weiter** / **Auswahl für Rechnungskauf ändern** |
@@ -218,7 +218,7 @@ Unabhängig vom Portal und Grundlage für die späteren Phasen.
 
 **Validierung**
 - Client nur als Hinweis. Server beim Speichern auf Format, bei Vorschau und Einreichung **vollständig**:
-  - Pflichtfelder, Teilnehmerzahl ≥ 1, Datum
+  - Pflichtfelder; Teilnehmerzahl (≥ 1) und Datum nur, wenn angegeben
   - Beträge > 0 und unter der Obergrenze, höchstens 50 Positionen
   - Links nur `http(s)` mit Längenbegrenzung
   - Vergleichsangebote ab der Standort-Grenze: zwei Angebote, beide mit Link und Preis, Links voneinander und vom Produktlink verschieden, Begründung, wenn ein Angebot günstiger ist

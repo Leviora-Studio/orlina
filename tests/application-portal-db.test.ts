@@ -136,7 +136,8 @@ test("application portal: draft, sealed submission, immutability, amendment, rep
     // Änderungsfassung in einer Änderungsspalte.
     const amendmentToken = await createDraftFromCard(card.id, "amendment", draftFromVersion(version, items), versionPayload(version).locationId);
     let amendment = (await loadDraft(amendmentToken))!;
-    const changed = draftData({ items: [draftData().items[0], { ...draftData().items[1], amountCents: 3500 }], receiptConfirmed: true });
+    // Ohne Datum und Teilnehmerzahl (nur bei Veranstaltungen anzugeben).
+    const changed = draftData({ event: { ...draftData().event, date: "", participants: null }, items: [draftData().items[0], { ...draftData().items[1], amountCents: 3500 }], receiptConfirmed: true });
     // Eine neue Fassung bleibt beim Gremium: Standorte anderer Boards sind nicht wählbar.
     const otherBoardId = await createBoardFromTemplate(admin.id, `Fremdes Gremium ${suffix}`, null, template.id, { attachmentFields: ["finance_request", "annex_a", "annex_b", "student_card", "receipts"] });
     const otherInbox = (await db.select().from(s.boardStatuses).where(eq(s.boardStatuses.boardId, otherBoardId))).find((row) => row.name === "Eingegangen")!;
@@ -158,6 +159,7 @@ test("application portal: draft, sealed submission, immutability, amendment, rep
     const v2 = (await currentVersion(card.id))!;
     assert.equal(v2.version, 2);
     const [amendedCard] = await db.select().from(s.cards).where(eq(s.cards.id, card.id));
+    assert.equal(amendedCard.eventDate, null, "an empty event date is stored as NULL");
     assert.equal(amendedCard.requestedAmount, 7700);
     assert.ok(amendedCard.amendedAt);
     const [oldPdf] = await db.select().from(s.attachments).where(eq(s.attachments.id, pdf.id));

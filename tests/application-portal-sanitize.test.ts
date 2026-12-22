@@ -2,7 +2,8 @@
 // Copyright (C) 2026 Leviora Studio
 import test from "node:test";
 import assert from "node:assert/strict";
-import { emptyDraft, normalizeDraft, sanitizeDraftForSubmission } from "../lib/application-portal/model";
+import { emptyDraft, normalizeDraft, sanitizeDraftForSubmission, stepIssues } from "../lib/application-portal/model";
+import { applicationHtml, type ApplicationPdfData } from "../lib/application-portal/pdf";
 import { reportErrorMessage } from "../lib/reports/errors";
 
 test("portal submissions get the shared input sanitation for single-line and free text", () => {
@@ -41,4 +42,30 @@ test("draft normalization drops lone surrogates that PostgreSQL jsonb would reje
   assert.equal(data.event.description, "abc");
   assert.equal(data.applicant.name, `Max ${emoji}`, "valid pairs stay");
   assert.doesNotThrow(() => JSON.parse(JSON.stringify(data)));
+});
+
+test("event date and participant count are optional but validated when given", () => {
+  const context = { hasStudentCard: true, locationValid: true, thresholdCents: 3000 };
+  const issues = (event: { date?: string; participants?: number | null }) => {
+    const draft = emptyDraft();
+    draft.event = { ...draft.event, title: "Musikanlage", place: "Campus", description: "Anschaffung", ...event };
+    return stepIssues(draft, context).event;
+  };
+  assert.deepEqual(issues({}), []);
+  assert.deepEqual(issues({ date: "2027-03-12", participants: 40 }), []);
+  assert.equal(issues({ date: "2027-02-31" }).length, 1);
+  assert.equal(issues({ participants: 0 }).length, 1);
+});
+
+test("application PDF omits empty event date and participant count", () => {
+  const data = (date: string, participants: number | null): ApplicationPdfData => ({
+    preview: true, number: null, version: 1, submittedAt: null, locationName: "Campus", applicant: { name: "Erika", email: "e@example.org" },
+    event: { title: "Musikanlage", date, place: "Campus", participants, description: "Anschaffung" }, items: [], payee: null,
+    declaration: [], declarationVersion: 1, studentCard: null, sealFingerprint: null, verifyUrl: "https://example.org", supersedes: null,
+    branding: { organization: "", logoPng: null },
+  });
+  const empty = applicationHtml(data("", null)), full = applicationHtml(data("2027-03-12", 40));
+  assert.ok(empty.includes("<h2>Antragsgegenstand</h2>"));
+  assert.ok(!/Datum der Veranstaltung|Teilnehmerzahl/.test(empty));
+  assert.ok(full.includes("12.03.2027") && full.includes("Erwartete Teilnehmerzahl"));
 });

@@ -6,7 +6,7 @@ import { usePublicUploads } from "@/components/PublicUploadScope";
 import { addPublicFileAction } from "@/app/status/[token]/actions";
 import type { UploadPurpose } from "@/lib/public-workflow";
 
-/** Antragsgegenstand zur Auswahl beim Quittungsupload (Portal-Anträge). */
+/** Kostenposition zur Auswahl beim Quittungsupload (Portal-Anträge). */
 export type ReceiptItemOption = { id: number; number: number; label: string; productName: string | null; budgetTitle: string | null };
 
 export function PublicUploadForm({ token, purpose = "general", items = [] }: { token: string; purpose?: UploadPurpose; items?: ReceiptItemOption[] }) {
@@ -29,8 +29,8 @@ export function PublicUploadForm({ token, purpose = "general", items = [] }: { t
   if (!choose) return queue;
   return <div className="space-y-3">
     <fieldset className="space-y-2">
-      <legend className="text-sm font-medium text-primary">Zu welchem Antragsgegenstand gehört die Quittung?</legend>
-      <p className="text-xs text-muted">Wähle vor dem Hochladen den oder die Gegenstände, die auf der Quittung stehen. Die Auswahl gilt für die Dateien, die du danach hinzufügst; das Gremium kann sie bei Bedarf noch anpassen.</p>
+      <legend className="text-sm font-medium text-primary">Zu welcher Kostenposition gehört die Quittung?</legend>
+      <p className="text-xs text-muted">Wähle vor dem Hochladen die Kostenpositionen, die auf der Quittung stehen. Die Auswahl gilt für die Dateien, die du danach hinzufügst; das Gremium kann sie bei Bedarf noch anpassen.</p>
       <ul className="divide-y divide-subtle overflow-hidden rounded-lg border border-subtle bg-surface">
         {items.map((item) => {
           const active = selected.includes(item.id);
@@ -46,7 +46,7 @@ export function PublicUploadForm({ token, purpose = "general", items = [] }: { t
           </li>;
         })}
       </ul>
-      {selected.length === 0 && <p className="text-xs font-medium text-warning-800">Bitte zuerst mindestens einen Antragsgegenstand auswählen.</p>}
+      {selected.length === 0 && <p className="text-xs font-medium text-warning-800">Bitte zuerst mindestens eine Kostenposition auswählen.</p>}
     </fieldset>
     {queue}
   </div>;

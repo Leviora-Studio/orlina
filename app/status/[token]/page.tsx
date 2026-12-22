@@ -52,7 +52,7 @@ export default async function StatusPage({
   const portal = await portalPublicView(token);
   // Portal-Anträge zeigen ihre Antrags-PDFs im eigenen Bereich (mit Fassungen); hier nur übrige Dateien.
   const documents = portal ? antrag.documents.filter((d) => d.kind !== "finance_request") : antrag.documents;
-  // Quittungen werden einem oder mehreren Antragsgegenständen zugeordnet (Vorsortierung fürs Gremium).
+  // Quittungen werden einem oder mehreren Kostenpositionen zugeordnet (Vorsortierung fürs Gremium).
   const receiptItems = portal ? receiptCandidates(portal.items.map((item, index) => ({ ...item, number: index + 1 }))).map((item) => ({ id: item.id, number: item.number, label: item.label, productName: item.productName, budgetTitle: item.budgetTitle })) : [];
 
   return (
@@ -200,7 +200,7 @@ export default async function StatusPage({
               <ul className="mt-1 list-disc space-y-1 pl-5">
                 <li>
                   <strong>{RECEIPT_TITLE_NOTICE}</strong>
-                  {portal?.items.some((item) => item.budgetTitle) ? " Welcher Haushaltstitel zu welchem Gegenstand gehört, siehst du oben in der Tabelle deiner Angaben." : ""}
+                  {portal?.items.some((item) => item.budgetTitle) ? " Welcher Haushaltstitel zu welcher Kostenposition gehört, siehst du oben in der Tabelle deiner Angaben." : ""}
                 </li>
                 <li>
                   Jede Quittung muss <strong>vollständig sichtbar</strong> und{" "}
@@ -214,7 +214,7 @@ export default async function StatusPage({
                   zusammenfassen.
                 </li>
                 {receiptItems.length > 0 && <li>
-                  Wähle vor dem Hochladen aus, <strong>zu welchem Antragsgegenstand</strong> die Quittung gehört.
+                  Wähle vor dem Hochladen aus, <strong>zu welcher Kostenposition</strong> die Quittung gehört.
                 </li>}
                 <li>
                   Die Quittungen werden{" "}

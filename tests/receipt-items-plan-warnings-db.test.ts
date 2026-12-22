@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Leviora Studio
-// Quittungen je Antragsgegenstand (Migration 0135) und Hinweise auf Überplanung/Überbuchung
+// Quittungen je Kostenposition (Migration 0135) und Hinweise auf Überplanung/Überbuchung
 // vor dem Speichern einer Einplanung. Nur gegen eine isolierte, migrierte Testdatenbank
 // mit temporärem Upload-Verzeichnis.
 import { test, after } from "node:test";
@@ -129,7 +129,7 @@ test("receipt items and over-planning warnings", { timeout: 240_000 }, () => wit
     // Quittungen: Zuordnung Pflicht bei Portal-Anträgen, nur Positionen dieser Karte.
     await db.update(s.cards).set({ statusId: status("Quittung offen").id, publicStatusId: status("Quittung offen").id }).where(eq(s.cards.id, cardId));
     const saved = (name: string) => ({ filename: name, relPath: `cards/${cardId}/${randomUUID()}.pdf`, mime: "application/pdf", size: 10, sha256: "0".repeat(64) });
-    await assert.rejects(insertPublicAttachment(cardId, "receipt", saved("bon.pdf"), []), /zu welchem Antragsgegenstand/);
+    await assert.rejects(insertPublicAttachment(cardId, "receipt", saved("bon.pdf"), []), /zu welcher Kostenposition/);
     await assert.rejects(insertPublicAttachment(cardId, "receipt", saved("bon.pdf"), [otherItems[1].id]), /aktuellen Fassung/);
     const name = await insertPublicAttachment(cardId, "receipt", saved("bon.pdf"), [sausages.id, rolls.id]);
     assert.match(name, /Q1\.pdf \(zu Position 2: Würstchen, Position 3: Brötchen\)$/);

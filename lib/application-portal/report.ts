@@ -20,7 +20,7 @@ export async function portalCoverRows(card: Pick<Card, "id" | "number" | "title"
     ["Fassung", `${version.version} vom ${version.submittedAt.toLocaleDateString("de-DE", { timeZone: "Europe/Berlin" })}`],
     ["Titel", card.title],
     ["Antragsteller/in", payload.applicant.name],
-    ["Veranstaltung", `${payload.event.title}, ${day(payload.event.date)}, ${payload.event.place}, ${payload.event.participants ?? "—"} Personen erwartet`],
+    ["Antragsgegenstand", [payload.event.title, payload.event.date && day(payload.event.date), payload.event.place, payload.event.participants && `${payload.event.participants} Personen erwartet`].filter(Boolean).join(", ")],
     ["Anlage A (Rechnung)", `beantragt ${formatCents(totals.a.requested)}, genehmigt ${formatCents(totals.a.approved)}`],
     ["Anlage B (Quittung)", `beantragt ${formatCents(totals.b.requested)}, genehmigt ${formatCents(totals.b.approved)}`],
     ["Gesamt", `beantragt ${formatCents(totals.total.requested)}, genehmigt ${formatCents(totals.total.approved)}`],

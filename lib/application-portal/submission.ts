@@ -74,7 +74,7 @@ export async function previewDraftPdf(token: string): Promise<Uint8Array> {
   const data = state.data, hasReceipts = data.items.some((item) => !item.invoice);
   return renderApplicationPdf({
     preview: true, number: null, version: 1, submittedAt: null, locationName: state.location?.name ?? "",
-    applicant: data.applicant, event: { ...data.event, participants: data.event.participants ?? 0 },
+    applicant: data.applicant, event: data.event,
     items: pdfItems(data), payee: hasReceipts ? data.payee : null,
     declaration: declarationParagraphs(settings.declarationText, hasReceipts), declarationVersion: settings.declarationVersion,
     studentCard: state.draft.studentCardName && state.draft.studentCardSha256 ? { name: state.draft.studentCardName, sha256: state.draft.studentCardSha256 } : null,
@@ -142,7 +142,7 @@ async function createCardTx(tx: Tx, cardId: number, token: string, data: DraftDa
   const [position] = await tx.select({ value: max(cards.position) }).from(cards).where(and(activeRows.cards, eq(cards.boardId, routing.board.id), eq(cards.statusId, routing.statusId)));
   await tx.insert(cards).values({
     id: cardId, boardId: routing.board.id, statusId: routing.statusId, locationId: location.id, title: data.event.title.trim(), applicant: data.applicant.name.trim(),
-    submitterEmail: data.applicant.email.trim(), requestedAmount: totals(data).total, eventDate: data.event.date, token, position: (position?.value ?? -1) + 1,
+    submitterEmail: data.applicant.email.trim(), requestedAmount: totals(data).total, eventDate: data.event.date || null, token, position: (position?.value ?? -1) + 1,
   });
   await tx.insert(cardActivity).values({ cardId, userId: null, type: "created", detail });
   const number = await assignCardNumberTx(tx, routing.board.id, cardId);
@@ -259,7 +259,7 @@ async function submitAmendment(draft: ApplicationDraft, data: DraftData, locatio
       await carryOverItemPlanTx(tx, cardId, oldItems, newItems);
       await carryOverReceiptItemsTx(tx, cardId, oldItems, newItems);
       const inResubmit = board.resubmitStatusId === card.statusId;
-      await tx.update(cards).set({ locationId: location.id, title: data.event.title.trim(), applicant: data.applicant.name.trim(), submitterEmail: data.applicant.email.trim(), requestedAmount: totals(data).total, eventDate: data.event.date, amendedAt: now, amendmentSeenAt: null, updatedAt: now, ...(inResubmit ? { resubmittedAt: now } : {}) }).where(eq(cards.id, cardId));
+      await tx.update(cards).set({ locationId: location.id, title: data.event.title.trim(), applicant: data.applicant.name.trim(), submitterEmail: data.applicant.email.trim(), requestedAmount: totals(data).total, eventDate: data.event.date || null, amendedAt: now, amendmentSeenAt: null, updatedAt: now, ...(inResubmit ? { resubmittedAt: now } : {}) }).where(eq(cards.id, cardId));
       if (prepared.studentCard) {
         const before = existingCard ? { fileId: existingCard.id, filename: existingCard.filename, size: existingCard.size, mime: existingCard.mime, sha256: existingSha } : null;
         const trashEntryId = existingCard ? await stageAttachmentTrash(tx, cardId, existingCard.id, null, { audit: false }) : null;

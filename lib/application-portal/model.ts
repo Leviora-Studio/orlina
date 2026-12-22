@@ -49,7 +49,7 @@ export type StepKey = "student_card" | "person" | "event" | "costs" | "invoice" 
 export const STEPS: { key: StepKey; label: string }[] = [
   { key: "student_card", label: "Studierendenausweis" },
   { key: "person", label: "Angaben zu dir" },
-  { key: "event", label: "Veranstaltung" },
+  { key: "event", label: "Antragsgegenstand" },
   { key: "costs", label: "Kostenaufstellung" },
   { key: "invoice", label: "Kauf auf Rechnung" },
   { key: "annex_a", label: "Anlage A" },
@@ -163,16 +163,17 @@ export function stepIssues(data: DraftData, context: DraftContext): Record<StepK
   if (!applicant.name.trim()) issues.person.push("Bitte gib deinen Namen an.");
   if (!EMAIL.test(applicant.email)) issues.person.push("Bitte gib eine gültige E-Mail-Adresse an.");
   if (!context.locationValid) issues.person.push("Bitte wähle einen Standort.");
-  if (!event.title.trim()) issues.event.push("Bitte gib einen Veranstaltungstitel an.");
-  if (!validDate(event.date)) issues.event.push("Bitte gib das Datum der Veranstaltung an.");
+  if (!event.title.trim()) issues.event.push("Bitte gib einen Namen für den Antragsgegenstand an.");
+  // Datum und Teilnehmerzahl betreffen nur Veranstaltungen und dürfen leer bleiben.
+  if (event.date && !validDate(event.date)) issues.event.push("Bitte gib ein gültiges Datum an oder lass das Feld leer.");
   if (!event.place.trim()) issues.event.push("Bitte gib den Ort an.");
-  if (event.participants == null || event.participants < 1) issues.event.push("Bitte gib die erwartete Teilnehmerzahl an.");
+  if (event.participants != null && event.participants < 1) issues.event.push("Bitte gib eine Teilnehmerzahl ab 1 an oder lass das Feld leer.");
   if (!event.description.trim()) issues.event.push("Bitte beschreibe dein Vorhaben.");
-  if (!data.items.length) issues.costs.push("Bitte gib mindestens einen Antragsgegenstand an.");
+  if (!data.items.length) issues.costs.push("Bitte gib mindestens eine Kostenposition an.");
   if (data.items.length > MAX_ITEMS) issues.costs.push(`Höchstens ${MAX_ITEMS} Positionen sind möglich.`);
   data.items.forEach((item, index) => {
-    const name = item.label.trim() || `Position ${index + 1}`;
-    if (!item.label.trim()) issues.costs.push(`Position ${index + 1}: Bitte gib einen Antragsgegenstand an.`);
+    const name = item.label.trim() || `Kostenposition ${index + 1}`;
+    if (!item.label.trim()) issues.costs.push(`Kostenposition ${index + 1}: Bitte gib eine Bezeichnung an.`);
     if (item.amountCents == null || item.amountCents < 1) issues.costs.push(`${name}: Bitte gib einen Betrag über 0 € an.`);
     if (!item.invoice) return;
     if (!validUrl(item.productUrl)) issues.annex_a.push(`${name}: Bitte gib einen gültigen Produktlink (http/https) an.`);

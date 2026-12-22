@@ -36,7 +36,7 @@ export async function versionPdfData(versionId: number, sealFingerprint: string 
   const hasReceipts = items.some((item) => item.annex === "B");
   return {
     preview: false, number: card.number, version: version.version, submittedAt: version.submittedAt, locationName: payload.locationName,
-    applicant: payload.applicant, event: { ...payload.event, participants: payload.event.participants ?? 0 },
+    applicant: payload.applicant, event: payload.event,
     items: items.map((item) => ({ position: item.position, annex: item.annex, label: item.label, productName: item.productName, requestedCents: item.requestedCents, productUrl: item.productUrl, offers: item.offers, offerReason: item.offerReason })),
     payee: hasReceipts ? payload.payee : null,
     declaration: declarationParagraphs(version.declarationText, hasReceipts), declarationVersion: version.declarationVersion,

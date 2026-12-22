@@ -511,25 +511,25 @@ export function ApplicationWizard(props: WizardProps) {
       case "event":
         return (
           <div className="space-y-4">
-            <Field label="Veranstaltungstitel *" htmlFor="w-title">
+            <Field label="Name des Antragsgegenstands *" htmlFor="w-title">
               <input
                 id="w-title"
                 className="input"
                 maxLength={200}
-                placeholder="z. B. Grillabend am FB5"
+                placeholder="z. B. Grillabend am FB5 oder Anschaffung einer Musikanlage"
                 value={data.event.title}
                 onChange={(e) => update((d) => { d.event.title = e.target.value; return d; })}
               />
             </Field>
             <div className="grid gap-4 sm:grid-cols-2">
-              <Field label="Datum *">
+              <Field label="Datum (optional)" hint="Nur angeben, wenn es sich um eine Veranstaltung handelt.">
                 <DatePicker
                   ariaLabel="Datum der Veranstaltung"
                   value={data.event.date}
                   onChange={(value) => update((d) => { d.event.date = value; return d; })}
                 />
               </Field>
-              <Field label="Erwartete Teilnehmerzahl *" htmlFor="w-participants">
+              <Field label="Erwartete Teilnehmerzahl (optional)" htmlFor="w-participants" hint="Nur angeben, wenn es sich um eine Veranstaltung handelt.">
                 <input
                   id="w-participants"
                   type="number"
@@ -599,7 +599,7 @@ export function ApplicationWizard(props: WizardProps) {
             ) : (
               <div className="overflow-hidden rounded-xl border border-subtle bg-surface">
                 <div className="hidden grid-cols-[minmax(0,1fr)_9.5rem_2.25rem] gap-3 border-b border-subtle bg-sunken/50 px-4 py-2 text-xs font-medium text-muted sm:grid">
-                  <span>Antragsgegenstand</span>
+                  <span>Kostenposition</span>
                   <span className="text-right">Kosten</span>
                   <span className="sr-only">Entfernen</span>
                 </div>
@@ -608,11 +608,11 @@ export function ApplicationWizard(props: WizardProps) {
                     <div key={item.id} className="grid grid-cols-1 gap-2.5 p-3.5 sm:grid-cols-[minmax(0,1fr)_9.5rem_2.25rem] sm:items-center sm:gap-3 sm:px-4">
                       <div>
                         <label htmlFor={`w-label-${item.id}`} className="label sm:sr-only">
-                          Antragsgegenstand {index + 1}
+                          Kostenposition {index + 1}
                         </label>
                         <input
                           id={`w-label-${item.id}`}
-                          aria-label={`Antragsgegenstand ${index + 1}`}
+                          aria-label={`Kostenposition ${index + 1}`}
                           className="input"
                           maxLength={200}
                           placeholder="z. B. Snacks oder Getränke"
@@ -967,7 +967,7 @@ export function ApplicationWizard(props: WizardProps) {
 
               <div className="rounded-xl border border-subtle bg-sunken/30 p-4 text-sm">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-semibold uppercase tracking-wide text-muted">Veranstaltung</span>
+                  <span className="text-xs font-semibold uppercase tracking-wide text-muted">Antragsgegenstand</span>
                   <button type="button" className="inline-flex items-center gap-1 text-xs font-medium text-link hover:underline" onClick={() => go("event", { revealCurrent: false })}>
                     <Icon icon={Pencil} size={12} />Ändern
                   </button>
@@ -1021,7 +1021,7 @@ export function ApplicationWizard(props: WizardProps) {
                   <table className="w-full min-w-[26rem] text-sm">
                     <thead>
                       <tr className="border-b border-subtle text-left text-xs text-muted">
-                        <th className="px-4 py-2.5 font-medium">Antragsgegenstand</th>
+                        <th className="px-4 py-2.5 font-medium">Kostenposition</th>
                         <th className="px-4 py-2.5 font-medium">Art</th>
                         <th className="px-4 py-2.5 text-right font-medium">Betrag</th>
                       </tr>

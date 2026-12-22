@@ -14,7 +14,7 @@ import { setReceiptItemsAction } from "@/app/intern/card/[id]/receipt-item-actio
 type ItemOption = { id: number; number: number; annex: "A" | "B"; label: string; productName: string | null };
 type Receipt = { id: number; filename: string; mime: string; itemIds?: number[] };
 
-/** Antragsgegenstände einer Quittung: Vorsortierung der Antragstellenden, hier änderbar. */
+/** Kostenpositionen einer Quittung: Vorsortierung der Antragstellenden, hier änderbar. */
 function ReceiptItems({ cardId, receipt, options, canAssign }: { cardId: number; receipt: Receipt; options: ItemOption[]; canAssign: boolean }) {
   const router = useRouter();
   const saved = receipt.itemIds ?? [];
@@ -31,13 +31,13 @@ function ReceiptItems({ cardId, receipt, options, canAssign }: { cardId: number;
     router.refresh();
   });
   if (!editing) return <div className="mt-2 flex flex-wrap items-center gap-1.5 text-xs">
-    <span className="text-muted">Antragsgegenstand:</span>
+    <span className="text-muted">Kostenposition:</span>
     {assigned.length ? assigned.map((item) => <span key={item.id} className="rounded-md bg-sunken px-1.5 py-0.5 font-medium text-secondary">{item.number}. {item.label}</span>)
       : <span className="text-warning-800">nicht zugeordnet</span>}
     {canAssign && <button type="button" className="ml-1 font-medium text-link hover:underline" onClick={() => { setDraft(saved); setEditing(true); }}>Zuordnung ändern</button>}
   </div>;
   return <fieldset disabled={pending} className="mt-2 space-y-2 rounded-lg border border-subtle bg-sunken/40 p-3 text-sm" data-live-refresh-block="true">
-    <legend className="sr-only">Antragsgegenstände für {receipt.filename}</legend>
+    <legend className="sr-only">Kostenpositionen für {receipt.filename}</legend>
     <ul className="space-y-1.5">{options.map((item) => <li key={item.id}>
       <label className="flex cursor-pointer items-start gap-2.5">
         <input type="checkbox" className="mt-0.5 h-4 w-4 shrink-0 accent-brand-600" checked={draft.includes(item.id)} onChange={() => setDraft((list) => list.includes(item.id) ? list.filter((id) => id !== item.id) : [...list, item.id])} />
@@ -53,7 +53,7 @@ export function ReceiptSection({ cardId, canUpload, canEdit = false, canAssign =
   cardId: number;
   canUpload: boolean;
   canEdit?: boolean;
-  /** Board-Schreibrecht: Zuordnung zu Antragsgegenständen auch auf gesperrten Karten änderbar. */
+  /** Board-Schreibrecht: Zuordnung zu Kostenpositionen auch auf gesperrten Karten änderbar. */
   canAssign?: boolean;
   /** Positionen der aktuellen Fassung (nur Portal-Anträge). */
   itemOptions?: ItemOption[];
