@@ -974,6 +974,13 @@
       "when": 1797087600000,
       "tag": "0138_cashbook_income",
       "breakpoints": true
+    },
+    {
+      "idx": 139,
+      "version": "7",
+      "when": 1797174000000,
+      "tag": "0139_convert_legacy_boards",
+      "breakpoints": true
     }
   ]
 }

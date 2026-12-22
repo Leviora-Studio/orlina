@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Leviora Studio
 "use server";
 import {redirect} from "next/navigation";
+import {revalidatePath} from "next/cache";
 import {asc,eq} from "drizzle-orm";
 import {and as trashAnd} from "drizzle-orm";
 import {requireAdmin} from "@/lib/auth";
@@ -11,6 +12,7 @@ import {db} from "@/lib/db";
 import {boardTemplateStatuses} from "@/lib/db/schema";
 import {activeRows} from "@/lib/trash-visibility";
 import {applicationRoleIssues} from "@/lib/application-board-roles";
+import {BoardConversionError,convertLegacyBoard} from "@/lib/board-conversion";
 
 /** Spaltenrollen aus dem Erstell-Dialog (Indizes der Vorlagenspalten). */
 function parseRoles(form:FormData,count:number):TemplateRoleAssignment{
@@ -38,4 +40,13 @@ export async function createApplicationBoardAction(_previous:{error?:string},for
  try{boardId=await createBoardFromTemplate(user.id,name,description||null,templateId,{attachmentFields,fiscalYearId:Number(form.get("fiscalYearId"))||null,roles});}
  catch(error){return {error:error instanceof Error?error.message:"Antragsboard konnte nicht erstellt werden."};}
  redirect(`/intern/board/${boardId}`);
+}
+
+/** Altes Board (vor den Boardtypen) einmalig in ein Antragsboard umwandeln; danach fehlen meist noch Pflichtspalten. */
+export async function convertLegacyBoardAction(boardId:number,confirmation?:string):Promise<{error?:string}>{
+ const user=await requireAdmin();
+ try{await convertLegacyBoard(user,boardId,confirmation);}
+ catch(error){if(error instanceof BoardConversionError)return {error:error.message};throw error;}
+ revalidatePath("/admin/antragsboards");revalidatePath("/admin/boards");revalidatePath("/admin/jahre","layout");revalidatePath("/intern","layout");
+ return {};
 }

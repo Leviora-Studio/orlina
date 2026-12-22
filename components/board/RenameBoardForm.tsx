@@ -36,7 +36,7 @@ export function RenameBoardForm({
           rows={2}
         />
       </div>
-      <p className="text-sm text-slate-500">Boardtyp: {isApplicationBoard ? "Antragsboard" : "Normales Board"}. Der Typ wird beim Erstellen festgelegt.</p>
+      <p className="text-sm text-slate-500">Boardtyp: {isApplicationBoard ? "Antragsboard" : "Normales Board"}. Der Typ lässt sich hier nicht ändern.</p>
       <div className="flex items-center gap-3">
         <button type="submit" disabled={pending} className="btn-primary">
           {"Speichern"}

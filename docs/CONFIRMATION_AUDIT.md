@@ -53,6 +53,7 @@ Tracking-board deletion already checked trimmed, case-sensitive `LÖSCHEN` in
 | Generate the instance seal certificate | `ERZEUGEN` | `generateSealAction` (admin, `lib/seal.ts`) | Added (application portal) |
 | Upload a seal certificate | `ERSETZEN` | `uploadSealAction` (admin) | Added (application portal) |
 | Mark a seal certificate compromised | `KOMPROMITTIERT` | `compromiseSealAction` (admin) | Added (application portal) |
+| Convert a legacy board into an application board | `UMWANDELN` | `convertLegacyBoardAction` → `convertLegacyBoard` | Added (migration 0139) |
 
 Role and owner words are trimmed and case-sensitive, matching their UI. Module,
 allocation, cashbook-correction and emergency words require exact matches.

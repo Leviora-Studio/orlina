@@ -27,7 +27,7 @@ Die App heißt **Orlina** (Claim „Gremienmanagement“). Das vollständige Mar
 - PDF-Markierungen `OrlinaFreeText` (Freitextfelder des Editors) und `OrlinaSecondSignerPlaceDate` (zweites Ort-/Datumsfeld im Kassenbuch). Ältere, teils bereits signierte PDFs tragen frühere Namen (`LEGACY_APP_TEXT_KEY` in `lib/pdf-edit.ts`, `LEGACY_CASHBOOK_SECOND_PLACE_DATE_FIELD` in `lib/cashbook-types.ts`). Sie werden weiter erkannt, weil eine Umbenennung in vorhandenen Dokumenten Signaturen bräche; ein bearbeitetes altes Freitextfeld erhält die neue Markierung.
 - Session-Cookie `orlina_session` (`lib/auth/session.ts`). Ein Cookie mit früherem Namen (`LEGACY_SESSION_COOKIE`) wird nie gelesen, nur beim nächsten Schreiben (Anmeldung, Profilabgleich, Abmeldung) gelöscht. Diese Bereinigung kann 14 Tage (maximale Sitzungsdauer) nach dem Update einer bestehenden Installation entfallen.
 - Seitenleisten-Cookie `orlina_sidebar` und localStorage-Schlüssel `orlina:*` (Board-Ansicht, Tabellenspalten, Dichte, eingeklappte Tagesordnung).
-- PostgreSQL-Sitzungsvariablen `orlina.trash_*` und `orlina.year_*` (nur transaktionslokal; gesetzt in `lib/trash.ts`, `lib/card-trash.ts`, `lib/fiscal-years.ts`). Migrationen vor `0127` und die Upgrade-Tests, die einen Stand davor nachstellen, verwenden frühere Namen.
+- PostgreSQL-Sitzungsvariablen `orlina.trash_*`, `orlina.year_*` und `orlina.board_convert` (nur transaktionslokal; gesetzt in `lib/trash.ts`, `lib/card-trash.ts`, `lib/fiscal-years.ts`, `lib/board-conversion.ts`). Migrationen vor `0127` und die Upgrade-Tests, die einen Stand davor nachstellen, verwenden frühere Namen.
 - HKDF-Salt `orlina-key-derivation` (`lib/crypto.ts`): leitet aus `AUTH_SECRET` nur Schlüssel für kurzlebige HMACs ab (Zeitfalle 6 h, Rate-Limit, Entwurfslimit je Client und Tag, Idempotenz-Bindung 30 Tage, MCP-Downloadlinks 5 min). Gespeicherte Geheimnisse hängen an `ENCRYPTION_KEY`.
 - Token-Kürzel: persönliche API-Tokens `orl_…` (`API_TOKEN_PREFIX`, `lib/api-token.ts`), MCP-Zugangs-/Refresh-Tokens `omcp_a_…`/`omcp_r_…`. Refresh-Tokens werden über ihren Hash gefunden, unabhängig vom Kürzel.
 - OAuth-Scope `orlina` der MCP-Verbindungen (beworben in den Metadaten; andere Scopes werden abgewiesen, der Scope wird nicht gespeichert).
@@ -907,6 +907,7 @@ nicht als sichtbares Formularelement gerendert würden; gespeicherte Werte bleib
 - **`AGENTS.md`** — Arbeitsregeln und Einstieg für Coding-Agenten; verweist auf die kanonischen Fach-/API-Dokumente.
 - **`CLAUDE.md`** (diese Datei) — Fachkonzept, Datenmodell, bewusste Entscheidungen. Bei fachlichen Änderungen **mitpflegen**.
 - **`README.md`** — Betrieb: Setup, `.env`, Deployment, Backups. Aktuell.
+- **`docs/UPGRADE_VON_GREMIO.md`** — Upgrade einer bestehenden Gremio-Installation (Backup, Umstellung, alte Boards, Jahreswechsel).
 - **`docs/API.md`** — REST-API `/api/v1` (Tokens, Scopes, Endpunkte).
 - **`docs/PUBLIC_API.md`** — öffentliche API `/api/public/v1` (ohne Anmeldung, Idempotenz, Limits).
 - **`lib/db/schema.ts`** — die **maßgebliche** Schemaquelle (Drizzle). Die SQL-Blöcke hier sind konzeptionelle Beschreibung; im Zweifel gilt das Schema.
@@ -1189,7 +1190,8 @@ Migration `0093_application_board_budget_plans.sql` ergänzt `boards.is_applicat
 (Standard aus) und `card_budget_plans` mit einer geordneten Liste aus Centbetrag und
 Haushaltstitel sowie einer eigenen Revision. Seit Migration 0101 erstellt ausschließlich
 die Administration Antragsboards direkt unter Admin → Antragsboards; der Boardtyp
-ist anschließend unveränderlich. Auf jeder Karte dieses Boards öffnet
+ist anschließend unveränderlich (einzige Ausnahme: einmalige Umwandlung alter
+Boards, siehe „Haushaltsjahre, Abschluss und Archiv“). Auf jeder Karte dieses Boards öffnet
 „Haushaltstitel einplanen“ einen Editor mit Betrag und Haushaltstitel pro Zeile,
 „Weiteren Titel hinzufügen“, bestätigtem Entfernen und ausdrücklichem gemeinsamen
 Speichern. Wie bei bisherigen Haushaltspositionen sind bis zu 100 Zeilen möglich.
@@ -1683,7 +1685,8 @@ aktive Konto erstellen; sie haben ausschließlich den allgemeinen Dateibereich.
 Neue Antragsboards erstellt nur die Administration unter `/admin/antragsboards`.
 Dabei werden Finanzantrag, Anlage A, Anlage B, Studierendenausweis und Quittungen
 einmalig ausgewählt, zunächst alle vorausgewählt. `attachment_fields` und Boardtyp
-sind danach per DB-Trigger unveränderlich. Konfiguration und Datei-Writer schützen
+sind danach per DB-Trigger unveränderlich; nur Bestandsboards lassen sich einmalig in
+ein Antragsboard umwandeln (Migration 0139). Konfiguration und Datei-Writer schützen
 nicht eingerichtete Typen auch bei direkten API-/MCP-Schreibversuchen. In den
 Kartenfeldern ist ausschließlich „Dateien (PDF)“ als Anhang umschaltbar; besondere
 Anhangsbereiche bleiben unverändert. Quittungen folgen ihrem eigenen Bereich und
@@ -1819,6 +1822,8 @@ Admin → **Jahre-Übersicht** (`/admin/jahre`, `lib/fiscal-years.ts`): Ein Haus
 
 Kassenbuch und Finanzübersicht eines Jahreskontos lassen sich nicht einzeln löschen. Sie verschwinden nur mit „Konto aus dem Jahr entfernen“ (Eingabe ENTFERNEN, nur Admins), und das nur, solange nichts daran hängt: keine Kassenbuchvorgänge (auch keine Entwürfe), kein Anweisungsformular, kein Haushaltsplan, nichts gesperrt, keine zugeordnete bisherige Finanzübersicht, keine Kontofreigabe an Antragsboards des Jahres und keine Einplanungen darauf. Dann werden Zuordnung, Kassenbuch (einschließlich seiner Einrichtungshistorie, über die auf diese Aktion begrenzte Ausnahme `orlina.year_remove`, Migration 0120) und Finanzübersicht in einer Transaktion endgültig gelöscht; danach kann das Konto neu hinzugefügt werden. Sonst bleibt das Konto dauerhaft im Jahr. Alle Jahresaktionen sind sessiongebundene Admin-Aktionen; keine REST-/MCP-Erweiterung.
 
+**Alte Boards umwandeln (Migration 0139):** Boards aus der Zeit vor den Boardtypen (`attachment_fields IS NULL`) sind normale Boards und können keinem Haushaltsjahr angehören. Admins wandeln sie unter Admin → Antragsboards → „Alte Boards umwandeln“ einmalig und unwiderruflich in ein Antragsboard um (Eingabe UMWANDELN, `convertLegacyBoard` in `lib/board-conversion.ts`). Geändert werden nur `is_application_board` und die vier festen Kartenfelder (wie Migration 0123); Karten, Spalten, Dateien, Beträge, Freigaben, Eigentümer und der Bestandsmodus der Anhänge (`attachment_fields` bleibt NULL, `legacy_finance_fields` bleibt true) bleiben unverändert. Pflichtspalten werden nicht geraten, sondern danach in den Einstellungen zugeordnet. Der DB-Trigger lässt den Typwechsel nur mit der transaktionslokalen Einstellung `orlina.board_convert` = Board-ID zu, nur von normal zu Antragsboard, nie für Leih-System-Boards, neue Boards oder Boards im Papierkorb. Bisherige Finanzübersichten rechnen weiter live aus ihren Quell-Boards und kennen keine Einplanung: Vor dem Archivieren müssen alle Quell-Boards umgewandelt und gesperrt sein, sonst ändern spätere Bearbeitungen die archivierten Summen (wird nicht automatisch geprüft). Keine REST-/MCP-Erweiterung.
+
 **Spalten am Antragsboard:** „Zahlungen abgeschlossen“, „Verfallen“ und neu „Abgelehnt“ (`boards.rejected_status_id`, paarweise verschieden). Verfallene und abgelehnte Anträge zählen nicht in Live-Ausgaben. Karten mit verbindlichen Kassenbuchbuchungen können weder nach „Verfallen“ noch nach „Abgelehnt“ verschoben werden: Board und Liste melden das direkt, Server Actions und REST/MCP lehnen ab (409), ein DB-Trigger sichert zusätzlich ab; die Kartendetails bieten diese Spalten dann nicht an.
 
 **Übertrag ins Folgejahr (nur Admins):** Offene Karten (nicht abgeschlossen, verfallen oder abgelehnt) werden einzeln auf ein offenes Antragsboard eines anderen Jahres verschoben. Die Karte behält ID, Nummer, Status-Link, Felder, Dateien, Einplanung, Kommentare und Verlauf (auch gesperrte Karten, über die transaktionslokale Ausnahme `orlina.year_transfer`); ihre Einplanung zählt danach im Zieljahr, bereits gezahlte Beträge aller Kassenbücher des Kontos werden angerechnet. Hinweis, wenn die Einplanung Konten nutzt, die das Zielboard nicht freigibt. Kassenbuchvorgänge ohne Buchungstag (auch Entwürfe und vorgelegte) werden mit ihrer vollständigen Korrekturkette und ihrem Verlauf unverändert (Buchungsnummer, Daten, Unterschriften, Dateien) in ein späteres offenes Kassenbuch desselben Kontos verschoben (`orlina.year_move`); Ketten mit bereits datierter Buchung bleiben im alten Jahr. Kollidierende Buchungsnummern verhindern das Verschieben. Fehlt der Haushaltstitel im Haushaltsplan des Zieljahres, warnt die Auswahl und der aktuelle Stand bleibt in Kassenbuch und Vorgang rot markiert, bis eine Korrekturbuchung auf einen vorhandenen Titel erfolgt.
@@ -1827,7 +1832,7 @@ Kassenbuch und Finanzübersicht eines Jahreskontos lassen sich nicht einzeln lö
 
 **Archivieren (Eingabe ARCHIVIEREN, nur Admins):** erst wenn alle Antragsboards, Kassenbücher und Finanzübersichten des Jahres gesperrt sind. Das Jahr ist danach unveränderlich (Trigger). Archivierte Inhalte verschwinden aus allen normalen Listen und stehen im Reiter **Archiv** (`/archiv` → Jahr → Ordner Antragsboards, Kassenbücher, Finanzübersichten). Das Archiv gehört dem System (kein Eigentümer). Lesend sehen es ausschließlich Admins und Inhaber einer Archiv-Freigabe (`archive_access`, Person oder Gruppe, nur lesend, verwaltet unter Admin → Archiv-Freigaben); bisherige Board-, Kassenbuch- und Finanzfreigaben gelten für archivierte Inhalte nicht mehr. Aus dem Archiv kann nichts gelöscht werden; Admin-Listen zeigen gesperrte Inhalte ohne Lösch- oder Eigentümeraktionen.
 
-Prüfung: `tests/fiscal-years-db.test.ts` (Ablauf, Reihenfolge, Sperren auf DB-Ebene, Übertrag, Archivrechte), `tests/fiscal-year-account-removal-db.test.ts` (Konten und Antragsboards nur im leeren Zustand entfernen), `tests/fiscal-year-system-owner-db.test.ts` (System-Eigentum, Jahr löschen).
+Prüfung: `tests/fiscal-years-db.test.ts` (Ablauf, Reihenfolge, Sperren auf DB-Ebene, Übertrag, Archivrechte), `tests/fiscal-year-account-removal-db.test.ts` (Konten und Antragsboards nur im leeren Zustand entfernen), `tests/fiscal-year-system-owner-db.test.ts` (System-Eigentum, Jahr löschen), `tests/board-conversion-db.test.ts` (Umwandlung alter Boards).
 
 ## 30-day recycle bin (migration 0106)
 

@@ -238,6 +238,9 @@ lokalen Quellstand bauen will, ergänzt einen `build:`-Abschnitt in einer
 
 - Beim Start laufen automatisch **nur die Migrationen** (Instrumentation-Hook) —
   **kein** Auto-Seed. Startbestand bei Bedarf einmalig mit `npm run db:seed`.
+- **Bestehende Gremio-Installation?** Vor dem ersten Start
+  [`docs/UPGRADE_VON_GREMIO.md`](docs/UPGRADE_VON_GREMIO.md) lesen (Backup,
+  Datenbankname, alte Boards, Jahreswechsel).
 - Daten liegen in `./pgdata` (PostgreSQL) und `./uploads` (Dateien) — **beides
   sichern**. Optionale Nextcloud-Archive werden separat gesichert.
 - nginx-Beispiel: [`deploy/nginx.conf.example`](deploy/nginx.conf.example) — weist
