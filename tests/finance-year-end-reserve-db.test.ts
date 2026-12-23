@@ -81,7 +81,7 @@ test("year-end reserves: permissions, title rules, moving, closed boards, calcul
       { financeBoardId: fb.id, kind: "income" as const, haushaltstitel: "0100", title: "Beiträge", plannedAmount: 5000, position: 2 },
       { financeBoardId: otherFb.id, kind: "expense" as const, haushaltstitel: "1200", title: "Fremd", plannedAmount: 100, position: 0 },
     ]).returning();
-    const [davon] = await db.insert(financePlanItems).values([
+    const [davon, erstiwoche] = await db.insert(financePlanItems).values([
       { financeBoardId: fb.id, parentId: kultur.id, kind: "expense" as const, title: "Konzerte", plannedAmount: 1000, position: 3 },
       { financeBoardId: fb.id, parentId: kultur.id, kind: "expense" as const, haushaltstitel: "1220", title: "Erstiwoche", plannedAmount: 500, position: 4 },
     ]).returning();
@@ -128,10 +128,12 @@ test("year-end reserves: permissions, title rules, moving, closed boards, calcul
     assert.equal(row.planned, 1500);
     assert.equal(row.reserve, 250);
     assert.equal(data.live.rows.find(r => r.haushaltstitel === "1300")!.reserve, 100);
-    // Catalogs for application/cashbook title selects expose codes and names only.
-    const catalog = await getFinanceBudgetTitles(fb.id);
-    assert.ok(catalog.length > 0);
-    for (const option of catalog) { assert.deepEqual(Object.keys(option).sort(), ["label", "value"]); assert.doesNotMatch(option.label, /€|2,50/, "no amounts in title catalogs"); }
+    // Catalogs for application/cashbook title selects expose codes and names only, plus the davon entries of a title with several of them.
+    assert.deepEqual(await getFinanceBudgetTitles(fb.id), [
+      { value: "1200", label: "1200 — Kultur", davon: [{ id: davon.id, label: "davon Konzerte" }, { id: erstiwoche.id, label: "davon Erstiwoche" }] },
+      { value: "1300", label: "1300 — Bildung" },
+      { value: "1220", label: "1220 — Erstiwoche" },
+    ], "no amounts or reserves in title catalogs");
 
     // Moving a reserve to another title clears the previous one atomically.
     await db.update(financePlanItems).set({ yearEndReserve: null }).where(eq(financePlanItems.id, bildung.id));
