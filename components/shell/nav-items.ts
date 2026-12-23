@@ -12,6 +12,7 @@ export type NavKey =
   | "home"
   | "tasks"
   | "boards"
+  | "roadmaps"
   | "meetings"
   | "resolutions"
   | "finance"
@@ -46,6 +47,7 @@ export function navGroups({ role, hasFinance, hasCashbook, hasArchive = false }:
       label: "Arbeit",
       items: [
         { key: "boards", href: "/intern/boards", label: "Boards" },
+        { key: "roadmaps", href: "/intern/vorhaben", label: "Vorhaben" },
         { key: "meetings", href: "/intern/sitzungen", label: "Sitzungen" },
         { key: "resolutions", href: "/intern/beschlussregister", label: "Beschlussregister" },
       ],
@@ -87,6 +89,8 @@ export function isNavActive(key: NavKey, pathname: string): boolean {
       return pathname.startsWith("/intern/aufgaben");
     case "boards":
       return pathname.startsWith("/intern/board") || pathname.startsWith("/intern/card");
+    case "roadmaps":
+      return pathname.startsWith("/intern/vorhaben");
     case "meetings":
       return pathname.startsWith("/intern/sitzungen");
     case "resolutions":

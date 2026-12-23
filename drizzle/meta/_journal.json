@@ -981,6 +981,20 @@
       "when": 1797174000000,
       "tag": "0139_convert_legacy_boards",
       "breakpoints": true
+    },
+    {
+      "idx": 140,
+      "version": "7",
+      "when": 1797260400000,
+      "tag": "0140_roadmaps",
+      "breakpoints": true
+    },
+    {
+      "idx": 141,
+      "version": "7",
+      "when": 1797346800000,
+      "tag": "0141_roadmap_goal_progress",
+      "breakpoints": true
     }
   ]
 }

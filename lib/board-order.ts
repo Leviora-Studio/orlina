@@ -10,6 +10,7 @@ import {
   userMeetingAreaOrder,
   userResolutionRegisterOrder,
   userCashbookOrder,
+  userRoadmapOrder,
 } from "@/lib/db/schema";
 
 function applyOrder<T extends { id: number; name: string }>(
@@ -65,22 +66,23 @@ export async function sortByUserInventoryBoardOrder<
 }
 
 // ---------------------------------------------------------------------------
-// Persönliche Reihenfolge für Sitzungsbereiche, Beschluss-Unterregister und
-// Kassenbücher (Migration 0132). Anders als bei Boards bleibt für noch nicht
+// Persönliche Reihenfolge für Sitzungsbereiche, Beschluss-Unterregister,
+// Kassenbücher (Migration 0132) und Vorhaben (Migration 0140). Anders als bei Boards bleibt für noch nicht
 // einsortierte Einträge die fachliche Standardreihenfolge erhalten (z. B. die
 // vom Admin festgelegte Unterregister-Reihenfolge), nicht die alphabetische.
 // ---------------------------------------------------------------------------
 
-export type PersonalOrderKind = "meeting_area" | "resolution_register" | "cashbook";
+export type PersonalOrderKind = "meeting_area" | "resolution_register" | "cashbook" | "roadmap";
 
 const personalOrderTables = {
   meeting_area: { table: userMeetingAreaOrder, column: userMeetingAreaOrder.areaId, user: userMeetingAreaOrder.userId },
   resolution_register: { table: userResolutionRegisterOrder, column: userResolutionRegisterOrder.registerId, user: userResolutionRegisterOrder.userId },
   cashbook: { table: userCashbookOrder, column: userCashbookOrder.cashbookId, user: userCashbookOrder.userId },
+  roadmap: { table: userRoadmapOrder, column: userRoadmapOrder.roadmapId, user: userRoadmapOrder.userId },
 } as const;
 
 /** Advisory-Lock-Namensraum je Art (serialisiert parallele Speichervorgänge einer Person). */
-const PERSONAL_ORDER_LOCK = { meeting_area: 813201, resolution_register: 813202, cashbook: 813203 } as const;
+const PERSONAL_ORDER_LOCK = { meeting_area: 813201, resolution_register: 813202, cashbook: 813203, roadmap: 813204 } as const;
 
 /** Höchstzahl übernommener IDs je Speichervorgang (Schutz vor übergroßen Requests). */
 export const MAX_PERSONAL_ORDER_IDS = 1000;
@@ -150,6 +152,9 @@ export async function savePersonalOrder(
       } else if (kind === "resolution_register") {
         await tx.insert(userResolutionRegisterOrder).values({ userId, registerId: id, position: i })
           .onConflictDoUpdate({ target: [userResolutionRegisterOrder.userId, userResolutionRegisterOrder.registerId], set: { position: i } });
+      } else if (kind === "roadmap") {
+        await tx.insert(userRoadmapOrder).values({ userId, roadmapId: id, position: i })
+          .onConflictDoUpdate({ target: [userRoadmapOrder.userId, userRoadmapOrder.roadmapId], set: { position: i } });
       } else {
         await tx.insert(userCashbookOrder).values({ userId, cashbookId: id, position: i })
           .onConflictDoUpdate({ target: [userCashbookOrder.userId, userCashbookOrder.cashbookId], set: { position: i } });

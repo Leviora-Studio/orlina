@@ -35,6 +35,8 @@ import { sortByPersonalOrder } from "@/lib/board-order";
 import { MeetingAreaGrid } from "@/components/meetings/AreaGrid";
 import { RegisterGrid, loadRegisterTiles } from "@/components/resolutions/RegisterGrid";
 import { CashbookGrid, loadCashbookTiles } from "@/components/cashbook/CashbookGrid";
+import { RoadmapGrid } from "@/components/roadmaps/RoadmapGrid";
+import { loadMyGoals, loadRoadmapTiles } from "@/lib/roadmaps/query";
 import type { TaskPrefs } from "./aufgaben/actions";
 
 export default async function InternHome() {
@@ -53,7 +55,7 @@ export default async function InternHome() {
   const home = normalizeHomePref(prefs.home);
 
   // --- Meine Aufgaben ---
-  const taskData = await loadTaskOverviewData(user);
+  const [taskData, myGoals] = await Promise.all([loadTaskOverviewData(user), loadMyGoals(user)]);
   const tasksNode = (
     <TaskOverview
       cards={taskData.cards}
@@ -61,6 +63,7 @@ export default async function InternHome() {
       statusesByBoard={taskData.statusesByBoard}
       priorities={taskData.priorities}
       prefs={prefs}
+      goals={myGoals}
     />
   );
 
@@ -181,22 +184,33 @@ export default async function InternHome() {
     </div>
   );
 
-  // --- Sitzungsbereiche, Beschlussregister, Kassenbücher ---
+  // --- Vorhaben, Sitzungsbereiche, Beschlussregister, Kassenbücher ---
   // Nur mit mindestens einem zugänglichen Eintrag verfügbar (sonst weder Abschnitt noch Auswahl).
-  const sectionHeader = (title: string, links: { href: string; label: string }[]) => (
+  const sectionHeader = (title: string, links: { href: string; label: string }[], create?: { href: string; label: string }) => (
     <div className="flex flex-wrap items-end justify-between gap-2">
       <h2 className="text-xl font-bold text-primary">{title}</h2>
       <div className="flex items-center gap-2">
         {links.map((link) => <Link key={link.href} href={link.href} className="px-2 text-sm font-medium text-link hover:text-link-hover hover:underline">{link.label}</Link>)}
+        {create && <Link href={create.href} className="btn-primary btn-sm"><Icon icon={Plus} />{create.label}</Link>}
       </div>
     </div>
   );
-  const [meetingAreas, meetingRows, registerTiles, cashbookTiles] = await Promise.all([
+  const [meetingAreas, meetingRows, registerTiles, cashbookTiles, roadmapTiles] = await Promise.all([
     accessibleAreas(user).then((rows) => sortByPersonalOrder("meeting_area", user.id, rows)),
     accessibleMeetings(user),
     loadRegisterTiles(user),
     loadCashbookTiles(user),
+    loadRoadmapTiles(user),
   ]);
+  const today = todayInBerlin();
+  // Vergangene Vorhaben stehen nur auf der Übersichtsseite.
+  const currentRoadmaps = roadmapTiles.filter((tile) => tile.endsOn == null || tile.endsOn >= today);
+  const roadmapsNode = currentRoadmaps.length > 0 && (
+    <div className="space-y-3">
+      {sectionHeader("Deine Vorhaben", [{ href: "/intern/vorhaben", label: "Alle anzeigen" }], { href: "/intern/vorhaben/neu", label: "Neues Vorhaben" })}
+      <RoadmapGrid tiles={currentRoadmaps} />
+    </div>
+  );
   const meetingsNode = meetingAreas.length > 0 && (
     <div className="space-y-3">
       {sectionHeader("Deine Sitzungsbereiche", [{ href: "/intern/sitzungen", label: "Alle anzeigen" }])}
@@ -217,12 +231,12 @@ export default async function InternHome() {
   );
 
   // „Heute“: handlungsrelevante Zeilen aus bereits geladenen Aufgaben.
-  const today = todayInBerlin();
   const weekAhead = new Date(`${today}T12:00:00Z`);
   weekAhead.setUTCDate(weekAhead.getUTCDate() + 7);
   const weekLimit = weekAhead.toISOString().slice(0, 10);
-  const overdueCount = taskData.cards.filter((card) => card.deadline != null && card.deadline < today).length;
-  const dueSoonCount = taskData.cards.filter((card) => card.deadline != null && card.deadline >= today && card.deadline <= weekLimit).length;
+  const dueDates = [...taskData.cards.map((card) => card.deadline), ...myGoals.map((goal) => goal.due)].filter((date): date is string => date != null);
+  const overdueCount = dueDates.filter((date) => date < today).length;
+  const dueSoonCount = dueDates.filter((date) => date >= today && date <= weekLimit).length;
 
   return (
     <div className="mx-auto max-w-wide space-y-6">
@@ -319,6 +333,7 @@ export default async function InternHome() {
         sections={{
           tasks: tasksNode,
           boards: boardsNode,
+          ...(roadmapsNode ? { roadmaps: roadmapsNode } : {}),
           finances: financesNode,
           inventories: inventoriesNode,
           ...(meetingsNode ? { meetings: meetingsNode } : {}),

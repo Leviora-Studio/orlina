@@ -11,13 +11,14 @@ Zwei Bereiche:
 
 Die Boards sind **allgemeine Kanban-Boards** und auch **unabhängig vom öffentlichen Formular** nutzbar. Das öffentliche Formular ist nur *eine* Quelle: Eingaben werden je nach gewähltem **Standort** automatisch in ein vom Admin festgelegtes Board + Spalte eingespeist (siehe „Standorte & Formular-Routing").
 
-**Sechs Module** teilen sich Nutzer, Gruppen und das Freigabemodell:
+**Sieben Module** teilen sich Nutzer, Gruppen und das Freigabemodell:
 1. **Kanban/Anträge** — Boards, Karten, Anhänge (Kern)
 2. **Finanzen** (`/finanzen`) — Haushaltsplan + Ausgabenauswertung über Quell-Boards
 3. **Inventar & Ausleihe** (`/intern/inventar`) — Gegenstände, Leihvorgänge, Anlagenverzeichnis
 4. **Vorlagen** (`/vorlagen`) — Board- und Finanzvorlagen
 5. **Sitzungen** (`/intern/sitzungen`) — eigenständige Sitzungsplanung, Themenspeicher und Tagesordnung
 6. **Beschlussregister** (`/intern/beschlussregister`, öffentlich `/beschlussregister`) — Beschlüsse in vom Admin angelegten Unterregistern
+7. **Vorhaben** (`/intern/vorhaben`) — längerfristige Planung (z. B. einer Legislatur) mit Abschnitten, Zielen und Unterpunkten, siehe „Vorhaben“
 
 ### Name und Marke
 
@@ -26,7 +27,7 @@ Die App heißt **Orlina** (Claim „Gremienmanagement“). Das vollständige Mar
 **Technische Kennungen:**
 - PDF-Markierungen `OrlinaFreeText` (Freitextfelder des Editors) und `OrlinaSecondSignerPlaceDate` (zweites Ort-/Datumsfeld im Kassenbuch). Ältere, teils bereits signierte PDFs tragen frühere Namen (`LEGACY_APP_TEXT_KEY` in `lib/pdf-edit.ts`, `LEGACY_CASHBOOK_SECOND_PLACE_DATE_FIELD` in `lib/cashbook-types.ts`). Sie werden weiter erkannt, weil eine Umbenennung in vorhandenen Dokumenten Signaturen bräche; ein bearbeitetes altes Freitextfeld erhält die neue Markierung.
 - Session-Cookie `orlina_session` (`lib/auth/session.ts`). Ein Cookie mit früherem Namen (`LEGACY_SESSION_COOKIE`) wird nie gelesen, nur beim nächsten Schreiben (Anmeldung, Profilabgleich, Abmeldung) gelöscht. Diese Bereinigung kann 14 Tage (maximale Sitzungsdauer) nach dem Update einer bestehenden Installation entfallen.
-- Seitenleisten-Cookie `orlina_sidebar` und localStorage-Schlüssel `orlina:*` (Board-Ansicht, Tabellenspalten, Dichte, eingeklappte Tagesordnung).
+- Seitenleisten-Cookie `orlina_sidebar` und localStorage-Schlüssel `orlina:*` (Board-Ansicht, Tabellenspalten, Dichte, eingeklappte Tagesordnung, Ansicht je Vorhaben).
 - PostgreSQL-Sitzungsvariablen `orlina.trash_*`, `orlina.year_*` und `orlina.board_convert` (nur transaktionslokal; gesetzt in `lib/trash.ts`, `lib/card-trash.ts`, `lib/fiscal-years.ts`, `lib/board-conversion.ts`). Migrationen vor `0127` und die Upgrade-Tests, die einen Stand davor nachstellen, verwenden frühere Namen.
 - HKDF-Salt `orlina-key-derivation` (`lib/crypto.ts`): leitet aus `AUTH_SECRET` nur Schlüssel für kurzlebige HMACs ab (Zeitfalle 6 h, Rate-Limit, Entwurfslimit je Client und Tag, Idempotenz-Bindung 30 Tage, MCP-Downloadlinks 5 min). Gespeicherte Geheimnisse hängen an `ENCRYPTION_KEY`.
 - Token-Kürzel: persönliche API-Tokens `orl_…` (`API_TOKEN_PREFIX`, `lib/api-token.ts`), MCP-Zugangs-/Refresh-Tokens `omcp_a_…`/`omcp_r_…`. Refresh-Tokens werden über ihren Hash gefunden, unabhängig vom Kürzel.
@@ -394,6 +395,11 @@ Bei Einreichung: App erzeugt den Antrag auf `target_board_id` in Spalte `target_
 /intern/board/{id}/statistik → Auswertung des Boards (Kennzahlen, Verteilungen)
 /intern/board/{id}/einstellungen → Board verwalten: Stati + Freigaben + Kartenfelder + Nextcloud-Archiv (Eigentümer/Admin oder begrenzte Verwaltungsrechte für die freigegebenen Bereiche)
 /intern/card/{id}      → Detailansicht eines Antrags
+/intern/vorhaben         → Zugängliche Vorhaben (persönlich sortierbar), vergangene getrennt
+/intern/vorhaben/neu     → Vorhaben erstellen (jeder eingeloggte Nutzer)
+/intern/vorhaben/{id}    → Vorhaben: Liste, Zeitstrahl, Verlauf (Freigabe erforderlich)
+/intern/vorhaben/{id}/ziel/{zielId} → Ziel: Unterpunkte, Ergebnis, Verantwortliche, Kommentare, Verlauf
+/intern/vorhaben/{id}/einstellungen → Name, Zeitraum, Freigaben, Eigentum & Löschen (Eigentümer/Admin)
 /intern/beschlussregister → Freigegebene Unterregister + Einstieg ins Gesamtregister
 /intern/beschlussregister/gesamt → Gesamtregister: öffentliche Beschlüsse + nicht öffentliche der eigenen Unterregister; /gesamt/{id} öffentliche Fassung
 /intern/beschlussregister/{id} → Unterregister: alle Beschlüsse einschl. nicht öffentlicher; /neu (Schreibrecht)
@@ -435,7 +441,7 @@ Bei Einreichung: App erzeugt den Antrag auf `target_board_id` in Spalte `target_
 > Pfade = Next.js-App-Router-Routen (z.B. `app/status/[token]`, `app/intern`, `app/admin/...`). Interne APIs (z.B. Nutzer-Typeahead für Ersteller/Zugewiesen, Upload-Endpunkte) als Route Handlers unter `app/api/...` bzw. via Server Actions.
 
 ### Navigation (nach Login)
-Desktop: einklappbare Seitenleiste (`components/shell/Sidebar.tsx`) mit Logo, Schnellsuche (⌘K/Strg K, nur bereits geladene Navigationsziele, kein neuer Endpunkt), den gruppierten Bereichen (Startseite · Aufgaben · Arbeit: Boards, Sitzungen, Beschlussregister · Finanzen: Finanzen, Kassenbuch · Ressourcen: Inventar, Archiv, Datei prüfen · Verwaltung: Vorlagen, Admin Panel; Kassenbuch/Finanzen nur bei Zugriff, Archiv nur für Admins und Archiv-Freigaben) und unten Einklappen sowie Kontomenü (Mein Konto, Verbindungen, Abmelden). Eingeklappt bleibt eine 60 px schmale, schwebende Icon-Leiste (abgerundet, mit Abstand und Schatten wie eine Karte) mit Tooltips. Die Wahl liegt im reinen Darstellungs-Cookie `orlina_sidebar` (`expanded`/`collapsed`), damit der Server ohne Flackern die richtige Breite rendert; ohne Wahl ist die Leiste unter 1280 px eingeklappt und darüber ausgeklappt. Der interne Bereich unterbindet elastisches Überscrollen, damit die Leiste nie mitrutscht. Einstellungsseiten halten auf großen Bildschirmen ihren Seitenkopf oben fest; die Abschnittsnavigation steht direkt darunter. Kopf und Navigation stehen ab dem ersten Pixel still; die Navigationsspalte ist schon vor dem Laden der Seitenskripte reserviert. Alle öffentlichen Seiten verwenden denselben Rahmen (Logo, Bereiche und Überschrift an fester Stelle, Inhalte in voller Rahmenbreite). Mobil: Kopfleiste mit Suche und Konto sowie untere Tab-Leiste (Start · Aufgaben · Boards · Finanzen bei Zugriff · Mehr). Das Admin Panel nutzt eine gruppierte Bereichsnavigation statt einzelner Tabs; Kopf und Navigation bleiben dort wie bei Einstellungsseiten stehen.
+Desktop: einklappbare Seitenleiste (`components/shell/Sidebar.tsx`) mit Logo, Schnellsuche (⌘K/Strg K, nur bereits geladene Navigationsziele, kein neuer Endpunkt), den gruppierten Bereichen (Startseite · Aufgaben · Arbeit: Boards, Vorhaben, Sitzungen, Beschlussregister · Finanzen: Finanzen, Kassenbuch · Ressourcen: Inventar, Archiv, Datei prüfen · Verwaltung: Vorlagen, Admin Panel; Kassenbuch/Finanzen nur bei Zugriff, Archiv nur für Admins und Archiv-Freigaben) und unten Einklappen sowie Kontomenü (Mein Konto, Verbindungen, Abmelden). Eingeklappt bleibt eine 60 px schmale, schwebende Icon-Leiste (abgerundet, mit Abstand und Schatten wie eine Karte) mit Tooltips. Die Wahl liegt im reinen Darstellungs-Cookie `orlina_sidebar` (`expanded`/`collapsed`), damit der Server ohne Flackern die richtige Breite rendert; ohne Wahl ist die Leiste unter 1280 px eingeklappt und darüber ausgeklappt. Der interne Bereich unterbindet elastisches Überscrollen, damit die Leiste nie mitrutscht. Einstellungsseiten halten auf großen Bildschirmen ihren Seitenkopf oben fest; die Abschnittsnavigation steht direkt darunter. Kopf und Navigation stehen ab dem ersten Pixel still; die Navigationsspalte ist schon vor dem Laden der Seitenskripte reserviert. Alle öffentlichen Seiten verwenden denselben Rahmen (Logo, Bereiche und Überschrift an fester Stelle, Inhalte in voller Rahmenbreite). Mobil: Kopfleiste mit Suche und Konto sowie untere Tab-Leiste (Start · Aufgaben · Boards · Finanzen bei Zugriff · Mehr). Das Admin Panel nutzt eine gruppierte Bereichsnavigation statt einzelner Tabs; Kopf und Navigation bleiben dort wie bei Einstellungsseiten stehen.
 
 **Persönliche Reihenfolge weiterer Übersichten (Migration 0132):** Wie Boards, Finanzübersichten und Inventare lassen sich auch Sitzungsbereiche (`/intern/sitzungen`), Beschluss-Unterregister (`/intern/beschlussregister`) und Kassenbücher (`/intern/kassenbuch`) am Griff persönlich sortieren, per Zeiger und Tastatur (Leertaste, Pfeiltasten, Leertaste; `components/SortableCardGrid.tsx`). `user_meeting_area_order`, `user_resolution_register_order` und `user_cashbook_order` (Nutzer- und Ressourcen-FK mit Kaskade, `position ≥ 0`) speichern nur die Darstellung und vergeben keine Rechte. Die Server Actions in `app/intern/actions.ts` übernehmen ausschließlich Einträge, die die Person beim Speichern live sehen darf (`accessibleAreas`/`accessibleRegisters`/`accessibleCashbooks`); unbekannte, fremde, doppelte oder ungültige IDs werden ignoriert. Speichervorgänge einer Person werden per Advisory-Lock serialisiert und sind idempotent. Noch nicht einsortierte Einträge folgen der Standardreihenfolge: Bereiche nach Name, Unterregister nach der Admin-Reihenfolge, Kassenbücher nach Kalenderjahr absteigend und Name. Die Admin-Reihenfolge der Unterregister und das öffentliche Beschlussregister bleiben unberührt. Wie bei den bisherigen Reihenfolge-Tabellen gibt es keine Papierkorb-Sperren: Zeilen gelöschter Ressourcen werden nicht angezeigt und verschwinden mit der endgültigen Löschung. Keine REST-/MCP-Erweiterung.
 
@@ -447,7 +453,8 @@ Nach dem Login landet jeder Nutzer auf der **Startseite** (`/intern`): Dashboard
 - **Admin Panel** (`/admin`) — nur für Admins sichtbar
 - **Logout**
 
-Die Startseite zeigt standardmäßig **Meine Aufgaben**, **Boards**,
+Die Startseite zeigt standardmäßig **Meine Aufgaben**, **Boards**, **Vorhaben**
+(nur bei mindestens einem laufenden Vorhaben),
 **Finanzübersichten**, **Inventare**, **Sitzungsbereiche**, **Beschlussregister**
 und **Kassenbücher**. Die letzten drei sind nur verfügbar (Abschnitt und Auswahl),
 wenn die Person mindestens einen Sitzungsbereich, ein Unterregister bzw. ein
@@ -2314,3 +2321,23 @@ Fachlogik in `lib/resolutions/` (`access.ts`, `service.ts`, `query.ts`, `numberi
 **Domain.** Optional `RESOLUTIONS_BASE_URL` (eigene Origin, z. B. `https://beschlussregister.example.org`). `middleware.ts` leitet dann per GET: „/“ dieser Domain → `/beschlussregister`, Portalpfade (`/antrag`, `/status`, `/feedback`, `/inventar`, `/antragssiegel`) dort → `PUBLIC_BASE_URL`, `/beschlussregister` der Portal-Domain → Register-Domain. Links „Beschlüsse“/„Antrag stellen“ verwenden `resolutionsHref`/`portalHref`. Ohne Wert liegt alles unter einer Origin. Der lokale Docker-Stack verwendet `antrag.localhost:3010` und `beschlussregister.localhost:3010` (Next.js schreibt Weiterleitungen auf den eigenen `localhost`-Host um; deshalb getrennte Hostnamen). nginx-Beispiel: `deploy/nginx.conf.example`.
 
 Prüfung: `tests/resolution-register-db.test.ts` (isolierte Testdatenbank).
+
+## Vorhaben (Migrationen 0140–0141)
+
+Längerfristige Planung, z. B. einer Legislatur: ein **Vorhaben** enthält optionale **Abschnitte** (z. B. Semester) und **Ziele** mit abhakbaren **Unterpunkten**. Bewusst eigenständig: keine Verknüpfung mit Karten, Sitzungen oder Beschlüssen, keine Automatismen, keine REST-/MCP-/öffentliche-API-Funktionen. Fachlogik in `lib/roadmaps/` (`model.ts` reine Regeln, `access.ts`, `service.ts` Schreibwege, `query.ts`, `timeline.ts`, `pdf.ts`), Oberfläche in `components/roadmaps/`. Tabellen: `roadmaps`, `roadmap_owners`, `roadmap_access`, `roadmap_sections`, `roadmap_goals`, `roadmap_goal_assignees`, `roadmap_goal_steps`, `roadmap_goal_comments`, `roadmap_activity`, `user_roadmap_order`.
+
+**Rechte.** Jeder eingeloggte Nutzer kann Vorhaben erstellen und ist dann Eigentümer; ohne Freigabe sehen es nur Eigentümer und Admins. Freigaben an Personen/Gruppen mit read/write wie bei Boards (höchste gewinnt, gelöschte Gruppen und deaktivierte Konten zählen nicht). **Lesend**: ansehen, als PDF speichern, duplizieren. **Schreibend**: zusätzlich Abschnitte, Ziele, Unterpunkte und Kommentare. **Eigentümer/Admins**: zusätzlich Einstellungen, Freigaben, Löschen; weitere Eigentümer über `lib/board-ownership.ts` (`ERNENNEN`/`ENTZIEHEN`). Es gibt keine delegierte Verwaltung. Jeder Schreibweg sperrt zuerst das Vorhaben, liest die handelnde Person neu und prüft den Zugriff erneut; ohne Zugriff liefern Seiten und PDF 404.
+
+**Zeitplanung.** Zeiträume von Vorhaben und Abschnitten sowie der Termin eines Ziels sind optional. Beim Erstellen lassen sich Abschnitte je Semester (ab 01.04./01.10.), Quartal oder Kalenderjahr vorschlagen. Fällig ist ein Ziel an seinem Termin, sonst am Ende seines Abschnitts (`dueDate`); offene Ziele danach sind „Überfällig“. Status: Geplant, In Arbeit, Erreicht (setzt `done_on` auf heute, Europe/Berlin), Verworfen. Verworfene Ziele zählen nicht im Fortschritt; Unterpunkte ändern den Status nie automatisch. Wird ein Abschnitt gelöscht, bleiben seine Ziele unter „Ohne Abschnitt“ erhalten.
+
+**Fortschritt.** Jedes Ziel trägt einen von Hand eingetragenen Fortschritt in ganzen Prozent (`roadmap_goals.progress`, 0–100, Migration 0141; Schreibrecht, Zieldetailseite, Verlaufseintrag). Er ist unabhängig von Unterpunkten und ändert den Status nie. Erreichte Ziele zählen immer als 100 % (`goalPercent`) und lassen sich nicht anders eintragen; der gespeicherte Wert bleibt und gilt wieder, wenn der Status zurückgesetzt wird. Der Gesamtwert eines Vorhabens oder Abschnitts ist der abgerundete Durchschnitt aller nicht verworfenen Ziele (`progressOf`); im Balken steht Grün für erreichte Ziele und Blau für begonnene Arbeit. Sichtbar in Liste, Zeitstrahl, Übersichtskacheln, „Meine Aufgaben“ und PDF.
+
+**Ansichten.** Liste (Ziele per Zeiger und Tastatur zwischen Abschnitten sortierbar, Schnellerfassung), Zeitstrahl (nur Anzeige: Farbe = Status, Form = Raute für genauen Termin bzw. Balken für „irgendwann im Abschnitt“; die Legende erklärt beides getrennt) und Verlauf. Liste/Zeitstrahl merkt sich der Browser je Person und Vorhaben (`orlina:roadmap-view:*`). Filter: alle, eigene, offene, überfällige Ziele.
+
+**Verantwortliche** sind aktive Personen mit Zugriff auf das Vorhaben. Eigene offene Ziele erscheinen unter „Meine Aufgaben“ und zählen in „Heute“ auf der Startseite, solange Zugriff besteht. Kommentare löscht die schreibende Person selbst oder Eigentümer/Admins. Titel, Beschreibung und Ergebnis sind über `revision` gegen gleichzeitige Bearbeitung geschützt.
+
+**Duplizieren** kopiert Abschnitte, Ziele und Unterpunkte (wahlweise nur offene Ziele) in ein neues eigenes Vorhaben; alle Ziele beginnen bei „Geplant“ und 0 %. Mit neuem Beginn verschieben sich alle Termine, sonst entfallen sie. Verantwortliche, Ergebnisse, Kommentare, Verlauf und Freigaben werden nicht übernommen. **PDF** über das sessiongebundene `/api/roadmaps/[id]/pdf` (no-store, no-referrer; Kommentare sind nicht enthalten). Der Dialog „Als PDF speichern“ wählt Ziele, Zeitstrahl (A4 quer, wiederholter Monatskopf) oder beides (`inhalt=ziele|zeitstrahl|alles`, Standard `alles`); ohne jedes Datum entfällt der Zeitstrahl. Ansicht und PDF teilen Zeilen, Farben und Legende über `timeline.ts`.
+
+**Papierkorb.** `roadmap` (Eigentümer/Admin, `LÖSCHEN` + exakter Name) und `roadmap_goal` (Schreibrecht, `LÖSCHEN`), je 30 Tage, Wiederherstellung durch Admins im globalen Papierkorb; ein Ziel nur bei aktivem Vorhaben. DB-Trigger sperren Inhalte im Papierkorb. Grenzen: 60 Abschnitte, 500 Ziele je Vorhaben, 100 Unterpunkte je Ziel.
+
+Prüfung: `tests/roadmaps.test.ts`, `tests/roadmaps-db.test.ts` (isolierte Testdatenbank), `tests/browser/roadmaps-production.cjs`.

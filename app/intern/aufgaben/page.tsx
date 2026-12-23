@@ -6,6 +6,7 @@ import { db } from "@/lib/db";
 import { userTaskPrefs } from "@/lib/db/schema";
 import { requireUser } from "@/lib/auth";
 import { loadTaskOverviewData } from "@/lib/task-overview-data";
+import { loadMyGoals } from "@/lib/roadmaps/query";
 import { TaskOverview } from "@/components/TaskOverview";
 import type { TaskPrefs } from "./actions";
 
@@ -13,7 +14,7 @@ export const metadata = { title: "Meine Aufgaben — Orlina" };
 
 export default async function AufgabenPage() {
   const user = await requireUser();
-  const data = await loadTaskOverviewData(user);
+  const [data, goals] = await Promise.all([loadTaskOverviewData(user), loadMyGoals(user)]);
 
   const [prefRow] = await db
     .select({ config: userTaskPrefs.config })
@@ -30,6 +31,7 @@ export default async function AufgabenPage() {
         statusesByBoard={data.statusesByBoard}
         priorities={data.priorities}
         prefs={prefs}
+        goals={goals}
       />
     </div>
   );

@@ -12,6 +12,7 @@ import { savePersonalOrder } from "@/lib/board-order";
 import { accessibleAreas } from "@/lib/meetings/access";
 import { accessibleRegisters } from "@/lib/resolutions/access";
 import { accessibleCashbooks } from "@/lib/cashbook/access";
+import { accessibleRoadmaps } from "@/lib/roadmaps/access";
 
 /** Persönliche Board-Reihenfolge speichern (nur zugängliche Boards). */
 export async function reorderBoardsAction(orderedIds: number[]): Promise<void> {
@@ -54,4 +55,12 @@ export async function reorderCashbooksAction(orderedIds: number[]): Promise<void
   const visible = (await accessibleCashbooks(user)).map((book) => book.id);
   await savePersonalOrder("cashbook", user.id, orderedIds, visible);
   revalidatePath("/intern/kassenbuch");
+}
+
+/** Persönliche Reihenfolge der Vorhaben speichern (nur aktuell sichtbare). */
+export async function reorderRoadmapsAction(orderedIds: number[]): Promise<void> {
+  const user = await requireUser();
+  const visible = (await accessibleRoadmaps(user)).map((roadmap) => roadmap.id);
+  await savePersonalOrder("roadmap", user.id, orderedIds, visible);
+  revalidatePath("/intern/vorhaben");
 }

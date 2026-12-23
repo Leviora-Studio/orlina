@@ -568,3 +568,11 @@ reports without a requested year in an isolated `DATABASE_URL`.
 `cashbook-calendar-year-migration.test.ts` requires an empty isolated database
 through `TEST_CASHBOOK_YEAR_MIGRATION_URL` (`orlina_workflows_test_*`); it upgrades
 pre-0116 books and verifies unchanged accounting values and restored trash guards.
+
+
+`roadmaps-production.cjs` drives the Vorhaben module at 1400 and 390 px: creation,
+goal/section dialogs, quick add, pointer and keyboard sorting, status, filters,
+timeline, history, goal details, entered percentages, PDF content choice, sharing, read-only access, 404 without access,
+PDF download, tasks/home integration, duplication and typed goal deletion. It needs
+a current separate production build, an isolated migrated `orlina_workflows_test_*`
+database and synthetic SSO, with the same environment variables as the workflows above.

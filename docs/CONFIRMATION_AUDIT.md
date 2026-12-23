@@ -123,3 +123,8 @@ Inventory and meeting-area settings deletion additionally requires the exact cur
 
 Coverage: `card-trash-db.test.ts`, `extended-confirmations-db.test.ts`,
 `card-trash-migration.test.ts`, and `typed-deletions-production.cjs`.
+
+
+## Vorhaben
+
+Deleting a Vorhaben requires `LÖSCHEN` plus the exact current full name (owner/admin); deleting a single goal requires `LÖSCHEN` (write access). Both words are checked by the shared `moveToTrash` lifecycle under the row lock after live authorization, and both use the 30-day admin recycle bin. Removing a section (its goals are kept), a sub-item or a comment stays click-only. Ownership changes use the shared `ERNENNEN` / `ENTZIEHEN` writer. Coverage: `roadmaps-db.test.ts`, `roadmaps-production.cjs`.

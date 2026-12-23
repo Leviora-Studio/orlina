@@ -3,7 +3,7 @@
 
 "use client";
 
-import { CalendarDays, ChevronDown, Clock, Columns3, GripVertical, ListChecks, SlidersHorizontal } from "lucide-react";
+import { CalendarDays, ChevronDown, Clock, Columns3, GripVertical, ListChecks, Milestone, SlidersHorizontal } from "lucide-react";
 import { Icon } from "@/components/ui/Icon";
 import { EmptyState } from "@/components/ui/EmptyState";
 import Link from "next/link";
@@ -28,6 +28,8 @@ import { todayInBerlin } from "@/lib/dates";
 import { priorityBadgeClass } from "@/lib/constants";
 import { saveTaskPrefsAction, type TaskPrefs } from "@/app/intern/aufgaben/actions";
 import type { TaskCardRow } from "@/lib/task-overview-data";
+import type { MyGoal } from "@/lib/roadmaps/query";
+import { formatDay, GOAL_STATUS_LABELS, goalPercent } from "@/lib/roadmaps/model";
 
 export type { TaskCardRow };
 
@@ -67,8 +69,11 @@ export function TaskOverview({
   statusesByBoard,
   priorities,
   prefs: initialPrefs,
+  goals = [],
 }: {
   cards: TaskCardRow[];
+  /** Offene Ziele aus Vorhaben, für die die Person verantwortlich ist (nach Vorhaben sortiert). */
+  goals?: MyGoal[];
   boards: Board[];
   statusesByBoard: Record<number, Status[]>;
   priorities: Priority[];
@@ -212,13 +217,34 @@ export function TaskOverview({
     );
   }
 
+  const goalGroups = [...new Map(goals.map((goal) => [goal.roadmapId, goal.roadmapName]))].map(([id, name]) => ({ id, name, items: goals.filter((goal) => goal.roadmapId === id) }));
+
+  function renderGoal(goal: MyGoal) {
+    const overdue = goal.due != null && goal.due < today;
+    return (
+      <Link key={goal.id} href={`/intern/vorhaben/${goal.roadmapId}/ziel/${goal.id}`} className="group flex flex-col gap-1.5 px-4 py-3 transition-colors duration-fast hover:bg-surface-hover focus-visible:bg-selected focus-visible:outline-none sm:flex-row sm:items-center sm:gap-4">
+        <div className="min-w-0 flex-1">
+          <p className="truncate text-sm font-medium text-primary group-hover:text-brand-700">{goal.title}</p>
+          <p className="mt-0.5 truncate text-xs text-muted">
+            {[GOAL_STATUS_LABELS[goal.status], `${goalPercent(goal)} %`, goal.sectionName, goal.stepsTotal > 0 && `${goal.stepsDone} von ${goal.stepsTotal} Unterpunkten`].filter(Boolean).join(" · ")}
+          </p>
+        </div>
+        {goal.due && (
+          <span className={`inline-flex h-6 shrink-0 items-center gap-1 self-start rounded-md px-2 text-xs tabular-nums sm:self-auto ${overdue ? "bg-danger-50 font-medium text-danger-800 ring-1 ring-inset ring-danger-200" : "bg-neutral-100 text-secondary"}`} title={overdue ? "Überfällig" : goal.exact ? "Termin" : "Ende des Abschnitts"}>
+            <Icon icon={Clock} size={14} /> {goal.exact ? "" : "bis "}{formatDay(goal.due)}
+          </span>
+        )}
+      </Link>
+    );
+  }
+
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
           <h2 className="text-xl font-bold text-primary">Meine Aufgaben</h2>
           <p className="mt-0.5 text-small text-muted">
-            {filtered.length} von {cards.length} mir zugewiesenen Karten
+            {filtered.length} von {cards.length} mir zugewiesenen Karten{goals.length > 0 && ` · ${goals.length} ${goals.length === 1 ? "Ziel" : "Ziele"} aus Vorhaben`}
           </p>
         </div>
         <button
@@ -265,13 +291,13 @@ export function TaskOverview({
         </div>
       )}
 
-      {filtered.length === 0 ? (
+      {filtered.length === 0 && goals.length === 0 ? (
         <div className="card">
           <EmptyState
             icon={ListChecks}
             title={cards.length === 0 ? "Keine Aufgaben" : "Keine Treffer"}
             description={cards.length === 0
-              ? "Dir sind aktuell keine Karten zugewiesen."
+              ? "Dir sind aktuell keine Karten zugewiesen und du bist für kein offenes Ziel verantwortlich."
               : "Keine Karten passen zu deiner Auswahl (Einstellungen anpassen)."}
           />
         </div>
@@ -285,6 +311,16 @@ export function TaskOverview({
                 <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-surface px-1.5 text-2xs font-semibold tabular-nums text-secondary ring-1 ring-inset ring-subtle">{g.items.length}</span>
               </div>
               <div className="divide-y divide-subtle">{g.items.map(renderCard)}</div>
+            </section>
+          ))}
+          {goalGroups.map((group) => (
+            <section key={`goals-${group.id}`} className="card overflow-hidden" aria-label={`Vorhaben ${group.name}`}>
+              <div className="flex items-center gap-2.5 border-b border-subtle bg-sunken/55 px-4 py-2.5">
+                <Icon icon={Milestone} size={16} className="text-brand-600" />
+                <span className="truncate text-sm font-semibold text-primary">{group.name}</span>
+                <span className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-surface px-1.5 text-2xs font-semibold tabular-nums text-secondary ring-1 ring-inset ring-subtle">{group.items.length}</span>
+              </div>
+              <div className="divide-y divide-subtle">{group.items.map(renderGoal)}</div>
             </section>
           ))}
         </div>

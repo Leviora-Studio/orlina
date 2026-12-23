@@ -5,10 +5,10 @@ import { activeRows } from "@/lib/trash-visibility";
 import { and as trashAnd } from "drizzle-orm";
 import {and,eq,inArray,isNull} from "drizzle-orm";
 import {db} from "@/lib/db";
-import {boards,financeBoards,inventoryBoards,boardOwners,financeBoardOwners,inventoryBoardOwners,users,type User} from "@/lib/db/schema";
-export type OwnershipKind="board"|"finance"|"inventory";
-const resources={board:boards,finance:financeBoards,inventory:inventoryBoards};
-const memberships={board:boardOwners,finance:financeBoardOwners,inventory:inventoryBoardOwners};
+import {boards,financeBoards,inventoryBoards,boardOwners,financeBoardOwners,inventoryBoardOwners,roadmaps,roadmapOwners,users,type User} from "@/lib/db/schema";
+export type OwnershipKind="board"|"finance"|"inventory"|"roadmap";
+const resources={board:boards,finance:financeBoards,inventory:inventoryBoards,roadmap:roadmaps};
+const memberships={board:boardOwners,finance:financeBoardOwners,inventory:inventoryBoardOwners,roadmap:roadmapOwners};
 export class OwnershipError extends Error {}
 export async function isResourceOwner(kind:OwnershipKind,resource:{id:number;ownerId:number},userId:number):Promise<boolean>{
   if(resource.ownerId===userId)return true;

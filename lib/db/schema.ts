@@ -2093,3 +2093,115 @@ export const userCashbookOrder = pgTable(
     positionCheck: check("user_cashbook_order_position_check", sql`${t.position} >= 0`),
   }),
 );
+
+// ---------------------------------------------------------------------------
+// Vorhaben (Migration 0140): längerfristige Planung mit Abschnitten, Zielen,
+// Unterpunkten, Kommentaren und Verlauf. Eigenständig, keine REST-/MCP-Funktion.
+// ---------------------------------------------------------------------------
+
+export const roadmaps = pgTable("roadmaps", {
+  id: serial("id").primaryKey(),
+  name: text("name").notNull(),
+  description: text("description"),
+  startsOn: date("starts_on"),
+  endsOn: date("ends_on"),
+  ownerId: integer("owner_id").notNull().references(() => users.id, { onDelete: "restrict" }),
+  createdAt: createdAt(),
+  deletedAt: timestamp("deleted_at", { withTimezone: true }),
+}, (t) => ({ owner: index("roadmaps_owner_idx").on(t.ownerId) }));
+
+/** Zusätzliche gleichberechtigte Eigentümer; `boardId` wie bei den übrigen Eigentümertabellen (lib/board-ownership.ts). */
+export const roadmapOwners = pgTable("roadmap_owners", {
+  boardId: integer("roadmap_id").notNull().references(() => roadmaps.id, { onDelete: "cascade" }),
+  userId: integer("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+}, (t) => ({ pk: primaryKey({ columns: [t.boardId, t.userId] }) }));
+
+export const roadmapAccess = pgTable("roadmap_access", {
+  id: serial("id").primaryKey(),
+  roadmapId: integer("roadmap_id").notNull().references(() => roadmaps.id, { onDelete: "cascade" }),
+  userId: integer("user_id").references(() => users.id, { onDelete: "cascade" }),
+  groupId: integer("group_id").references(() => groups.id, { onDelete: "cascade" }),
+  accessLevel: text("access_level", { enum: ["read", "write"] }).notNull().default("read"),
+}, (t) => ({
+  uqUser: uniqueIndex("roadmap_access_user_uq").on(t.roadmapId, t.userId),
+  uqGroup: uniqueIndex("roadmap_access_group_uq").on(t.roadmapId, t.groupId),
+}));
+
+export const roadmapSections = pgTable("roadmap_sections", {
+  id: serial("id").primaryKey(),
+  roadmapId: integer("roadmap_id").notNull().references(() => roadmaps.id, { onDelete: "cascade" }),
+  name: text("name").notNull(),
+  startsOn: date("starts_on"),
+  endsOn: date("ends_on"),
+  position: integer("position").notNull().default(0),
+}, (t) => ({ order: index("roadmap_sections_roadmap_idx").on(t.roadmapId, t.position, t.id) }));
+
+export const roadmapGoals = pgTable("roadmap_goals", {
+  id: serial("id").primaryKey(),
+  roadmapId: integer("roadmap_id").notNull().references(() => roadmaps.id, { onDelete: "cascade" }),
+  sectionId: integer("section_id").references(() => roadmapSections.id, { onDelete: "set null" }),
+  title: text("title").notNull(),
+  description: text("description"),
+  status: text("status", { enum: ["planned", "active", "done", "dropped"] }).notNull().default("planned"),
+  /** Von Hand eingetragen (0–100); erreichte Ziele zählen unabhängig davon als 100 % (goalPercent). */
+  progress: integer("progress").notNull().default(0),
+  targetDate: date("target_date"),
+  /** Tag, an dem das Ziel auf „Erreicht“ gesetzt wurde (genau bei Status done gesetzt). */
+  doneOn: date("done_on"),
+  result: text("result"),
+  position: integer("position").notNull().default(0),
+  /** Nur Textänderungen (Titel, Beschreibung, Ergebnis) erhöhen die Revision. */
+  revision: integer("revision").notNull().default(0),
+  createdBy: integer("created_by").references(() => users.id, { onDelete: "set null" }),
+  createdAt: createdAt(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  deletedAt: timestamp("deleted_at", { withTimezone: true }),
+}, (t) => ({
+  order: index("roadmap_goals_roadmap_idx").on(t.roadmapId, t.position, t.id),
+  section: index("roadmap_goals_section_idx").on(t.sectionId),
+}));
+
+export const roadmapGoalAssignees = pgTable("roadmap_goal_assignees", {
+  goalId: integer("goal_id").notNull().references(() => roadmapGoals.id, { onDelete: "cascade" }),
+  userId: integer("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+}, (t) => ({ pk: primaryKey({ columns: [t.goalId, t.userId] }), user: index("roadmap_goal_assignees_user_idx").on(t.userId) }));
+
+export const roadmapGoalSteps = pgTable("roadmap_goal_steps", {
+  id: serial("id").primaryKey(),
+  goalId: integer("goal_id").notNull().references(() => roadmapGoals.id, { onDelete: "cascade" }),
+  title: text("title").notNull(),
+  done: boolean("done").notNull().default(false),
+  position: integer("position").notNull().default(0),
+}, (t) => ({ order: index("roadmap_goal_steps_goal_idx").on(t.goalId, t.position, t.id) }));
+
+export const roadmapGoalComments = pgTable("roadmap_goal_comments", {
+  id: serial("id").primaryKey(),
+  goalId: integer("goal_id").notNull().references(() => roadmapGoals.id, { onDelete: "cascade" }),
+  userId: integer("user_id").references(() => users.id, { onDelete: "set null" }),
+  body: text("body").notNull(),
+  createdAt: createdAt(),
+}, (t) => ({ order: index("roadmap_goal_comments_goal_idx").on(t.goalId, t.createdAt, t.id) }));
+
+export const roadmapActivity = pgTable("roadmap_activity", {
+  id: serial("id").primaryKey(),
+  roadmapId: integer("roadmap_id").notNull().references(() => roadmaps.id, { onDelete: "cascade" }),
+  goalId: integer("goal_id").references(() => roadmapGoals.id, { onDelete: "set null" }),
+  goalTitle: text("goal_title"),
+  userId: integer("user_id").references(() => users.id, { onDelete: "set null" }),
+  type: text("type").notNull(),
+  detail: text("detail").notNull(),
+  createdAt: createdAt(),
+}, (t) => ({
+  order: index("roadmap_activity_roadmap_idx").on(t.roadmapId, t.createdAt, t.id),
+  goal: index("roadmap_activity_goal_idx").on(t.goalId),
+}));
+
+export const userRoadmapOrder = pgTable("user_roadmap_order", {
+  userId: integer("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+  roadmapId: integer("roadmap_id").notNull().references(() => roadmaps.id, { onDelete: "cascade" }),
+  position: integer("position").notNull().default(0),
+}, (t) => ({ pk: primaryKey({ columns: [t.userId, t.roadmapId] }), roadmap: index("user_roadmap_order_roadmap_idx").on(t.roadmapId) }));
+
+export type Roadmap = typeof roadmaps.$inferSelect;
+export type RoadmapSection = typeof roadmapSections.$inferSelect;
+export type RoadmapGoal = typeof roadmapGoals.$inferSelect;

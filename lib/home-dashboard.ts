@@ -4,6 +4,7 @@
 export const HOME_SECTIONS = [
   { key: "tasks", label: "Meine Aufgaben" },
   { key: "boards", label: "Boards" },
+  { key: "roadmaps", label: "Vorhaben" },
   { key: "finances", label: "Finanzübersichten" },
   { key: "inventories", label: "Inventare" },
   { key: "meetings", label: "Sitzungsbereiche" },

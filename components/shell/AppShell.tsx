@@ -11,6 +11,7 @@ import { getAccessibleBoards } from "@/lib/authz";
 import { getAccessibleInventoryBoards } from "@/lib/inventory";
 import { accessibleAreas } from "@/lib/meetings/access";
 import { accessibleRegisters } from "@/lib/resolutions/access";
+import { accessibleRoadmaps } from "@/lib/roadmaps/access";
 import { sortByUserBoardOrder } from "@/lib/board-order";
 import { Avatar } from "@/components/Avatar";
 import { BottomNav } from "@/components/BottomNav";
@@ -31,13 +32,14 @@ function avatarUrl(user: User): string | null {
  * Loads only navigation data the user can already access.
  */
 export async function AppShell({ user, children }: { user: User; children: ReactNode }) {
-  const [cashbooks, financeBoards, boards, inventories, areas, registers] = await Promise.all([
+  const [cashbooks, financeBoards, boards, inventories, areas, registers, roadmaps] = await Promise.all([
     accessibleCashbooks(user),
     getAccessibleFinanceBoards(user),
     getAccessibleBoards(user).then((list) => sortByUserBoardOrder(user.id, list)),
     getAccessibleInventoryBoards(user),
     accessibleAreas(user),
     accessibleRegisters(user),
+    accessibleRoadmaps(user),
   ]);
   const context: NavContext = {
     role: user.role,
@@ -55,8 +57,10 @@ export async function AppShell({ user, children }: { user: User; children: React
     ),
     { id: "nav-account", label: "Mein Konto", hint: "Profil, Signatur, Tokens", href: "/intern/konto", group: "Bereiche" },
     { id: "action-board", label: "Neues Board erstellen", hint: "Aktion", href: "/intern/board/neu", group: "Aktionen" },
+    { id: "action-roadmap", label: "Neues Vorhaben erstellen", hint: "Aktion", href: "/intern/vorhaben/neu", group: "Aktionen" },
     { id: "action-inventory", label: "Neues Inventar erstellen", hint: "Aktion", href: "/intern/inventar/neu", group: "Aktionen" },
     ...boards.map((board) => ({ id: `board-${board.id}`, label: board.name, hint: board.inventoryBoardId != null ? "Leihvorgänge" : "Board", href: `/intern/board/${board.id}`, group: "Boards" })),
+    ...roadmaps.map((roadmap) => ({ id: `roadmap-${roadmap.id}`, label: roadmap.name, hint: "Vorhaben", href: `/intern/vorhaben/${roadmap.id}`, group: "Vorhaben" })),
     ...areas.map((area) => ({ id: `area-${area.id}`, label: area.name, hint: "Sitzungsbereich", href: `/intern/sitzungen/bereich/${area.id}`, group: "Sitzungen" })),
     ...registers.map((register) => ({ id: `resolutions-${register.id}`, label: register.name, hint: "Beschlussregister", href: `/intern/beschlussregister/${register.id}`, group: "Beschlussregister" })),
     ...financeBoards.map((board) => ({ id: `finance-${board.id}`, label: board.name, hint: "Finanzübersicht", href: `/finanzen/${board.id}`, group: "Finanzen" })),

@@ -377,6 +377,7 @@ Tailwind-Standard bleibt (`sm 640`, `md 768`, `lg 1024`, `xl 1280`, `2xl 1536`).
 | Startseite | – | `House` |
 | Aufgaben | – | `ListChecks` |
 | Boards | – | `SquareKanban` |
+| Vorhaben | – | `Milestone` |
 | Sitzungen | – | `CalendarDays` |
 | Finanzen | – | `ChartPie` |
 | Kassenbuch | – | `BookOpenText` |
@@ -438,7 +439,7 @@ Tailwind-Standard bleibt (`sm 640`, `md 768`, `lg 1024`, `xl 1280`, `2xl 1536`).
 
 - Sichtbar ab `md`, `sticky top-0 h-screen`, Executive Navy; eingeklappt als schwebende, abgerundete Icon-Leiste (§13.16). Es gibt auf dem Desktop **keine** Kopfleiste mehr; der Inhalt nutzt die volle Höhe.
 - Zwei Breiten: **ausgeklappt 224 px** (`14rem`) mit Beschriftungen und Gruppennamen, **eingeklappt 56 px** (`3.5rem`) als Icon-Leiste. Gruppen werden eingeklappt durch feine Trennlinien statt Namen getrennt. Breitenwechsel mit `duration-slow`.
-- Von oben nach unten: Orlina-Signet + Wortmarke (eingeklappt nur das Signet, §2.6) → **Schnellsuche** (Feld „Suchen…“ mit `⌘K`/`Strg K`, eingeklappt nur Lupe) → **Bereiche** in Gruppen (ohne Name: Startseite, Aufgaben · Arbeit: Boards, Sitzungen · Finanzen: Finanzen *(nur bei Zugriff)*, Kassenbuch *(nur bei Zugriff)* · Ressourcen: Inventar, Archiv *(Admins/Archiv-Freigaben)* · Verwaltung: Vorlagen *(Admin/Template-Verwalter)*, Admin Panel *(Admin)*) → unten **Einklappen** und **Kontomenü** (Avatar + Name; „Mein Konto“, „Verbindungen“, Trenner, „Abmelden“).
+- Von oben nach unten: Orlina-Signet + Wortmarke (eingeklappt nur das Signet, §2.6) → **Schnellsuche** (Feld „Suchen…“ mit `⌘K`/`Strg K`, eingeklappt nur Lupe) → **Bereiche** in Gruppen (ohne Name: Startseite, Aufgaben · Arbeit: Boards, Vorhaben, Sitzungen · Finanzen: Finanzen *(nur bei Zugriff)*, Kassenbuch *(nur bei Zugriff)* · Ressourcen: Inventar, Archiv *(Admins/Archiv-Freigaben)* · Verwaltung: Vorlagen *(Admin/Template-Verwalter)*, Admin Panel *(Admin)*) → unten **Einklappen** und **Kontomenü** (Avatar + Name; „Mein Konto“, „Verbindungen“, Trenner, „Abmelden“).
 - Einträge 36 px hoch und lückenlos klickbar (der Link umfasst den 1-px-Abstand ober- und unterhalb, der Hintergrund liegt auf einem inneren Element; sonst flackert der Cursor beim Überfahren zwischen Pfeil und Hand), Icon 18 px, Text 14/500 `text-neutral-700`, Hover `bg-neutral-100`. **Aktiv:** `bg-selected text-brand-700`, Icon `text-brand-600`, `aria-current="page"`. Der mittlere Bereich scrollt bei geringer Fensterhöhe; Kopf und Fuß bleiben stehen.
 - **Eingeklappt** bleiben alle Beschriftungen als `sr-only` im Barrierefreiheitsbaum (gleiche zugänglichen Namen). Bei Mauszeiger und Tastaturfokus erscheint rechts ein Tooltip (dunkle Pille, `fixed`, damit der Scrollbereich ihn nicht abschneidet); das Kontomenü öffnet dann rechts neben dem Avatar, ausgeklappt oberhalb.
 - **Zustand:** reines Darstellungs-Cookie `orlina_sidebar` (`expanded`/`collapsed`, ein Jahr). Der Server liest es in `AppShell`, damit die Breite ohne Flackern stimmt. Ohne gespeicherte Wahl (`auto`) ist die Leiste unter `xl` eingeklappt und ab `xl` ausgeklappt, rein per CSS (`.app-sidebar[data-sidebar]` in `app/globals.css`).

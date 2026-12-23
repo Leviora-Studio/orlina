@@ -14,16 +14,19 @@ import { cardFileFields, knownFileSha, logFileEvent, prehashStoredFiles, SYSTEM_
 import { describeCardFile } from "@/lib/file-audit-display";
 export { TrashError } from "@/lib/trash-error";
 import { requireMeeting, requireTopic } from "@/lib/meetings/access";
+import { drizzle } from "drizzle-orm/node-postgres";
+import { requireRoadmap, RoadmapError } from "@/lib/roadmaps/access";
 
 export const trashKinds = {
  attachment:{table:"attachments",label:"Datei"},card:{table:"cards",label:"Karte"},
  board:{table:"boards",label:"Board"},finance:{table:"finance_boards",label:"Finanzübersicht"},inventory:{table:"inventory_boards",label:"Inventar"},cashbook:{table:"cashbooks",label:"Kassenbuch"},
  group:{table:"groups",label:"Gruppe"},account:{table:"accounts",label:"Konto"},priority:{table:"priorities",label:"Priorität"},location:{table:"locations",label:"Standort"},feedback:{table:"feedback_areas",label:"Feedback-Bereich"},
  board_template:{table:"board_templates",label:"Boardvorlage"},finance_template:{table:"finance_templates",label:"Finanzvorlage"},meeting_template:{table:"meeting_area_templates",label:"Sitzungsbereichsvorlage"},meeting_area:{table:"meeting_areas",label:"Sitzungsbereich"},meeting:{table:"meetings",label:"Sitzung"},topic:{table:"meeting_topics",label:"Thema / TOP"},
+ roadmap:{table:"roadmaps",label:"Vorhaben"},roadmap_goal:{table:"roadmap_goals",label:"Ziel (Vorhaben)"},
  resolution_register:{table:"resolution_registers",label:"Beschlussregister"},resolution:{table:"resolutions",label:"Beschluss"},
 } as const;
 export type TrashKind = keyof typeof trashKinds;
-type ResourceRow = {id:number;register_id?:number;number?:string;legacy_sources?:boolean;account_id?:number|null;year?:number|null;board_id?:number;locked_at?:Date|null;owner_id?:number;name?:string;title?:string;label?:string;is_application_board?:boolean;inventory_board_id?:number|null;revision?:number;is_finance_topic?:boolean;is_finance_item?:boolean;confidential?:boolean;area_id?:number;parent_id?:number|null;meeting_id?:number|null;loan_board_id?:number|null;loan_active_status_id?:number|null;loan_returned_status_id?:number|null};
+type ResourceRow = {id:number;roadmap_id?:number;register_id?:number;number?:string;legacy_sources?:boolean;account_id?:number|null;year?:number|null;board_id?:number;locked_at?:Date|null;owner_id?:number;name?:string;title?:string;label?:string;is_application_board?:boolean;inventory_board_id?:number|null;revision?:number;is_finance_topic?:boolean;is_finance_item?:boolean;confidential?:boolean;area_id?:number;parent_id?:number|null;meeting_id?:number|null;loan_board_id?:number|null;loan_active_status_id?:number|null;loan_returned_status_id?:number|null};
 type TrashContext = {boards?:number[];tracking?:{inventoryId:number;activeStatusId:number|null;returnedStatusId:number|null;links:{id:number;card_id:number}[]};children?:{id:number;parent_id:number;confidential:boolean;snapshot:Record<string,unknown>}[];purgeScope?:Record<string,number[]>};
 type TrashRow = {id:number;kind:TrashKind;entity_id:number;deleted_at:Date;expires_at:Date;state:string;context:TrashContext;cleanup_paths:string[]};
 
@@ -50,6 +53,11 @@ async function authorize(client:PoolClient,user:User,kind:TrashKind,row:Resource
  else if(kind==="inventory"){if(!await owns(client,user,kind,row))throw new TrashError("Kein Verwaltungszugriff.");}
  else if(kind==="cashbook"){if(user.role!=="admin")throw new TrashError("Kassenbücher dürfen nur durch Administrationskonten gelöscht werden.");}
  else if(kind==="meeting_area"){if(user.role!=="admin"&&row.owner_id!==user.id)throw new TrashError("Nur Eigentümer und Admins dürfen diesen Sitzungsbereich löschen.");}
+ else if(kind==="roadmap"||kind==="roadmap_goal"){
+  // Vorhaben: Eigentümer/Admins; einzelne Ziele: Schreibrecht (live geprüft wie in lib/roadmaps/access.ts).
+  try{await requireRoadmap(user,kind==="roadmap"?row.id:row.roadmap_id!,kind==="roadmap"?"manage":"write",drizzle(client));}
+  catch(error){if(error instanceof RoadmapError)throw new TrashError(kind==="roadmap"?"Nur Eigentümer und Admins dürfen dieses Vorhaben löschen.":"Kein Schreibzugriff auf dieses Vorhaben.");throw error;}
+ }
  else if(kind==="resolution"){const level=await resolutionLevel(client,user,row.register_id!);if(level!=="write")throw new TrashError("Kein Schreibzugriff auf dieses Beschlussregister.");}
  else if(kind==="meeting")await requireMeeting(user,row.id,"manage");
  else if(kind==="topic")await requireTopic(user,row.id,true);
@@ -74,6 +82,7 @@ export async function moveToTrash(user:User,kind:TrashKind,id:number,confirmatio
   const tracking=options.trackingInventoryId==null?null:(await client.query<ResourceRow>("select * from inventory_boards where id=$1 and deleted_at is null for update",[options.trackingInventoryId])).rows[0];
   const cardBoard=kind==="card"?(await client.query("select board_id from cards where id=$1",[id])).rows[0]?.board_id:null;
   if(cardBoard!=null)await client.query("select id from boards where id=$1 for share",[cardBoard]);
+  if(kind==="roadmap_goal")await client.query("select id from roadmaps where id=(select roadmap_id from roadmap_goals where id=$1) for update",[id]);
   const lockedMeetingId=await lockMeetingParent(client,kind,id);
   const row=(await client.query<ResourceRow>(`select * from ${table} where id=$1 and deleted_at is null for update`,[id])).rows[0];if(!row)throw new TrashError("Der Eintrag ist nicht verfügbar oder liegt bereits im Papierkorb.");
   if(kind==="topic"&&(row.meeting_id??null)!==lockedMeetingId)throw new TrashError("Das Thema wurde zwischenzeitlich verschoben. Bitte neu laden.");
@@ -91,10 +100,11 @@ export async function moveToTrash(user:User,kind:TrashKind,id:number,confirmatio
   if(kind==="board"&&row.inventory_board_id==null&&(typeof options.boardName!=="string"||options.boardName!==row.name))throw new TrashError("Bitte den aktuellen vollständigen Namen des Boards exakt eingeben. Wurde es umbenannt, bitte neu laden.");
   if(kind==="inventory"&&(typeof options.inventoryName!=="string"||options.inventoryName!==row.name))throw new TrashError("Bitte den aktuellen vollständigen Namen des Inventars exakt eingeben. Wurde es umbenannt, bitte neu laden.");
   if(kind==="meeting_area"&&(typeof options.areaName!=="string"||options.areaName!==row.name))throw new TrashError("Bitte den aktuellen vollständigen Namen des Sitzungsbereichs exakt eingeben. Wurde er umbenannt, bitte neu laden.");
-  if((kind==="group"||kind.endsWith("_template")||kind==="resolution_register")&&(typeof options.entityName!=="string"||options.entityName!==row.name))throw new TrashError("Bitte den aktuellen vollständigen Namen exakt eingeben. Wurde der Eintrag umbenannt, bitte neu laden.");
+  if((kind==="group"||kind.endsWith("_template")||kind==="resolution_register"||kind==="roadmap")&&(typeof options.entityName!=="string"||options.entityName!==row.name))throw new TrashError("Bitte den aktuellen vollständigen Namen exakt eingeben. Wurde der Eintrag umbenannt, bitte neu laden.");
   if(options.revision!==undefined&&row.revision!==options.revision)throw new TrashError("Der Eintrag wurde zwischenzeitlich geändert. Bitte neu laden.");
   const context:TrashContext & {boardId?:number}={};
   if(kind==="resolution")await client.query("insert into resolution_activity(resolution_id,user_id,type,detail) values($1,$2,'trashed','Beschluss in den Papierkorb verschoben.')",[id,user.id]);
+  if(kind==="roadmap_goal")await client.query("insert into roadmap_activity(roadmap_id,goal_id,goal_title,user_id,type,detail) values($1,$2,$3,$4,'goal_trashed','Ziel in den Papierkorb verschoben.')",[row.roadmap_id,id,row.title,user.id]);
   if(kind==="card"){if(cardBoard!==row.board_id)throw new TrashError("Die Karte wurde zwischenzeitlich verschoben. Bitte neu laden.");context.boardId=row.board_id;await client.query("insert into card_activity(card_id,user_id,type,detail) values($1,$2,'card_trashed','Karte in den Board-Papierkorb verschoben.')",[id,user.id]);}
   if(kind==="board"){
    await routingBlocker(client,[id]);
@@ -150,6 +160,7 @@ export async function restoreTrashEntry(user:User,id:number,confirmation:unknown
   if(entry.kind==="meeting"||entry.kind==="topic"&&row.meeting_id!=null){const areaId=entry.kind==="meeting"?row.area_id:(await client.query("select area_id from meetings where id=$1",[row.meeting_id])).rows[0]?.area_id;if(areaId==null||!(await client.query("select 1 from meeting_areas where id=$1 and deleted_at is null",[areaId])).rowCount)throw new TrashError("Bitte zuerst den zugehörigen Sitzungsbereich wiederherstellen.");}
   if(entry.kind==="topic"&&row.meeting_id!=null){if(!(await client.query("select 1 from meetings where id=$1 and deleted_at is null",[row.meeting_id])).rowCount)throw new TrashError("Bitte zuerst die zugehörige Sitzung wiederherstellen.");}
   if(entry.kind==="resolution"&&!(await client.query("select 1 from resolution_registers where id=$1 and deleted_at is null",[row.register_id])).rowCount)throw new TrashError("Bitte zuerst das zugehörige Beschlussregister wiederherstellen.");
+  if(entry.kind==="roadmap_goal"&&!(await client.query("select 1 from roadmaps where id=$1 and deleted_at is null for share",[row.roadmap_id])).rowCount)throw new TrashError("Bitte zuerst das zugehörige Vorhaben wiederherstellen.");
   if(context.tracking){
    const tracking=context.tracking,inv=(await client.query<ResourceRow>("select * from inventory_boards where id=$1 and deleted_at is null for update",[tracking.inventoryId])).rows[0];
    if(!inv||inv.loan_board_id!=null)throw new TrashError("Das Inventar ist nicht verfügbar oder hat bereits ein anderes Aufgabentrackingboard. Bitte dieses zuerst entfernen.");
@@ -162,6 +173,7 @@ export async function restoreTrashEntry(user:User,id:number,confirmation:unknown
   if(context.children?.length)for(const child of context.children)await client.query("update meeting_topics set parent_id=$1,confidential=$4 where id=$2 and parent_id is null and deleted_at is null and to_jsonb(meeting_topics)=$3::jsonb",[entry.entity_id,child.id,JSON.stringify(child.snapshot),child.confidential]);
   if(entry.kind==="topic"&&row.meeting_id!=null)await client.query("update meetings set revision=revision+1 where id=$1",[row.meeting_id]);
   if(entry.kind==="resolution")await client.query("insert into resolution_activity(resolution_id,user_id,type,detail) values($1,$2,'restored','Beschluss aus dem Papierkorb wiederhergestellt.')",[entry.entity_id,user.id]);
+  if(entry.kind==="roadmap_goal")await client.query("insert into roadmap_activity(roadmap_id,goal_id,goal_title,user_id,type,detail) values($1,$2,$3,$4,'goal_restored','Ziel aus dem Papierkorb wiederhergestellt.')",[row.roadmap_id,entry.entity_id,row.title,user.id]);
   await client.query("update trash_entries set state='restored',finished_at=now(),finished_by=$2,last_error=null where id=$1",[id,user.id]);await client.query("COMMIT");
  }catch(error){await client.query("ROLLBACK");throw error;}finally{client.release();}
 }
@@ -192,6 +204,7 @@ async function purgeSnapshot(client:PoolClient,entry:TrashRow){
  if(entry.kind==="meeting")scope.meeting_topics=await ids("select id from meeting_topics where meeting_id=$1 order by id for update",[entry.entity_id]);
  if(entry.kind==="topic")scope.meeting_topics=[entry.entity_id];
  if(entry.kind==="resolution_register")scope.resolutions=await ids("select id from resolutions where register_id=$1 order by id for update",[entry.entity_id]);
+ if(entry.kind==="roadmap")scope.roadmap_goals=await ids("select id from roadmap_goals where roadmap_id=$1 order by id for update",[entry.entity_id]);
  if(scope.meetings?.length)paths.push(...(await client.query("select path from meeting_result_protocols where meeting_id=any($1)",[scope.meetings])).rows.map(row=>row.path));
  if(entry.kind==="meeting")paths.push(...(await client.query("select path from meeting_result_protocols where meeting_id=$1",[entry.entity_id])).rows.map(row=>row.path));
  if(scope.meeting_topics?.length)paths.push(...(await client.query("select path from meeting_documents where topic_id=any($1)",[scope.meeting_topics])).rows.map(row=>row.path));
@@ -276,7 +289,7 @@ export async function purgeTrashEntry(user:User|null,id:number,confirmation:unkn
     if(!result.rowCount)throw new TrashError("Die ursprünglichen Daten sind nicht mehr vorhanden.");
    }
    if(scope.cards?.length||scope.boards?.length)await client.query("update trash_entries set state='purged',finished_at=now(),label='',context='{}',cleanup_paths='[]',last_error=null,finished_by=$2 where kind='attachment' and ((context->>'cardId')=any($1) or (context->>'boardId')=any($3)) and state in ('trashed','purging')",[(scope.cards??[]).map(String),user?.id??null,(scope.boards??[]).map(String)]);
-   for(const [kind,table] of [["board","boards"],["card","cards"],["meeting","meetings"],["topic","meeting_topics"],["resolution","resolutions"]])if(scope[table]?.length)await client.query("update trash_entries set state='purged',finished_at=now(),label='',context='{}',last_error=null,finished_by=$4 where kind=$1 and entity_id=any($2) and id<>$3 and state='trashed'",[kind,scope[table],id,user?.id??null]);
+   for(const [kind,table] of [["board","boards"],["card","cards"],["meeting","meetings"],["topic","meeting_topics"],["resolution","resolutions"],["roadmap_goal","roadmap_goals"]])if(scope[table]?.length)await client.query("update trash_entries set state='purged',finished_at=now(),label='',context='{}',last_error=null,finished_by=$4 where kind=$1 and entity_id=any($2) and id<>$3 and state='trashed'",[kind,scope[table],id,user?.id??null]);
    await client.query("update trash_entries set state='purging',cleanup_paths=$1,last_error=null,finished_by=$3 where id=$2",[JSON.stringify(paths),id,user?.id??null]);
   }
   await client.query("COMMIT");

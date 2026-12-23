@@ -6,7 +6,7 @@ Studierendenvertretungen, Vereinen, Verbänden oder Ausschüssen. Ein
 Kanban-Boards** ein, auf denen das Gremium sie bearbeitet — mit Rollen & Gruppen,
 optionaler Nextcloud-Archivierung und einer schmalen REST-API.
 
-Fünf Module teilen sich Nutzer, Gruppen und dasselbe Freigabemodell:
+Sechs Module teilen sich Nutzer, Gruppen und dasselbe Freigabemodell:
 
 | Modul | Bereich | Kurz |
 |-------|---------|------|
@@ -14,12 +14,13 @@ Fünf Module teilen sich Nutzer, Gruppen und dasselbe Freigabemodell:
 | **Finanzen** | `/finanzen` | Haushaltsplan und Ausgabenauswertung über Quell-Boards |
 | **Inventar & Ausleihe** | `/intern/inventar`, `/inventar` | Gegenstände, Leihvorgänge, Anlagenverzeichnis |
 | **Vorlagen** | `/vorlagen` | Board- und Finanzvorlagen |
+| **Vorhaben** | `/intern/vorhaben` | Längerfristige Planung (z. B. einer Legislatur) mit Abschnitten, Zielen und Zeitstrahl |
 | **Beschlussregister** | `/intern/beschlussregister`, `/beschlussregister` | Beschlüsse in Unterregistern mit automatischer Beschlussnummer, optional öffentlich |
 
 Dazu kommt öffentliches **Feedback** (`/feedback`) als zweiter Eingangskanal
 neben dem Antragsformular.
 
-Die persönliche Startseite zeigt Aufgaben, Boards, Finanzübersichten und Inventare. Unter „Startseite anpassen“ lassen sich alle
+Die persönliche Startseite zeigt Aufgaben, Boards, laufende Vorhaben, Finanzübersichten und Inventare. Unter „Startseite anpassen“ lassen sich alle
 Abschnitte ein- und ausblenden sowie in eine eigene Reihenfolge bringen.
 
 Stack: **Next.js (App Router) + React + TypeScript**, **PostgreSQL** (`pg` +
@@ -93,6 +94,9 @@ Apps, interaktiv unter `/api/public/docs`).
   `Anweisung 1.pdf` werden für die nächste Nummer berücksichtigt.
 - **Meine Aufgaben** (`/intern/aufgaben`): board-übergreifende Liste der eigenen
   und zugewiesenen Karten, pro Board konfigurierbar.
+- **Vorhaben** (`/intern/vorhaben`): Ziele über einen längeren Zeitraum planen,
+  allein oder mit freigegebenen Personen und Gruppen; Fortschritt in Prozent je Ziel, Liste, Zeitstrahl,
+  Verantwortliche, Kommentare, Verlauf, PDF (Ziele und/oder Zeitstrahl) und Duplizieren für die nächste Amtszeit.
 - **Board-Statistik** (`/intern/board/{id}/statistik`) und **Board-Archiv** für
   erledigte Karten (der „Done"-Sweep räumt sie täglich weg, löscht aber nichts).
 - **Vorlagen** für Boards und Finanzpläne (Admin oder Template-Verwalter).
