@@ -13,6 +13,7 @@ import { cashbookEntries, cashbookWorkingFiles, type User } from "@/lib/db/schem
 import { MAX_UPLOAD_BYTES } from "@/lib/constants";
 import { deleteStoredFile, displayFileName, saveNamedBuffer } from "@/lib/attachments";
 import { deleteConfirmationError } from "@/lib/confirmation";
+import { parseExternalLink } from "@/lib/external-link";
 import { sanitizeSingleLine } from "@/lib/text";
 import { requireCashbookEntry } from "./access";
 import { activity } from "./service";
@@ -68,23 +69,6 @@ export async function addWorkingFile(user: User, entryId: number, file: File) {
   }
 }
 
-export const MAX_WORKING_LINK_LENGTH = 2000;
-
-/** Nur http(s)-Links ohne Zugangsdaten; gibt die normalisierte Adresse zurück. */
-export function parseWorkingLink(raw: unknown): string {
-  const value = typeof raw === "string" ? raw.trim() : "";
-  if (!value) throw new Error("Bitte einen Link angeben.");
-  if (value.length > MAX_WORKING_LINK_LENGTH) throw new Error(`Link zu lang (max. ${MAX_WORKING_LINK_LENGTH} Zeichen).`);
-  let url: URL;
-  try { url = new URL(value); } catch { throw new Error("Bitte einen vollständigen Link angeben, z. B. https://cloud.example.org/f/123."); }
-  if (url.protocol !== "https:" && url.protocol !== "http:") throw new Error("Nur Links mit http:// oder https:// sind erlaubt.");
-  if (url.username || url.password) throw new Error("Der Link darf keine Zugangsdaten enthalten.");
-  if (!url.hostname) throw new Error("Bitte einen vollständigen Link angeben.");
-  const href = url.href;
-  if (href.length > MAX_WORKING_LINK_LENGTH) throw new Error(`Link zu lang (max. ${MAX_WORKING_LINK_LENGTH} Zeichen).`);
-  return href;
-}
-
 /** Bezeichnung eines Links: eingegeben oder aus Dateiname bzw. Host abgeleitet. */
 function linkLabel(raw: unknown, href: string) {
   const given = sanitizeSingleLine(raw).slice(0, 255);
@@ -99,7 +83,7 @@ function linkLabel(raw: unknown, href: string) {
 export async function addWorkingLink(user: User, entryId: number, rawUrl: unknown, rawLabel: unknown) {
   const { entry, book, permission } = await requireCashbookEntry(user, entryId);
   if (!canAddWorkingFiles(permission, !!book.closedAt)) throw new Error("Du darfst hier keine Bearbeitungshilfen hinzufügen.");
-  const url = parseWorkingLink(rawUrl);
+  const url = parseExternalLink(rawUrl);
   const filename = linkLabel(rawLabel, url);
   await db.transaction(async (tx) => {
     const [locked] = await tx.select({ id: cashbookEntries.id }).from(cashbookEntries).where(eq(cashbookEntries.id, entry.id)).for("update");

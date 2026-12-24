@@ -16,8 +16,8 @@ export async function GET(_request:Request,{params}:{params:Promise<{id:string}>
   const user=await getCurrentUser();if(!user)return new Response("Unauthorized",{status:401,headers});
   const id=parseApiId((await params).id);if(!id)return new Response("Not found",{status:404,headers});
   try {
-    const [doc]=await db.select().from(meetingDocuments).where(trashAnd(activeRows.meetingDocuments, eq(meetingDocuments.id,id)));if(!doc)return new Response("Not found",{status:404,headers});
+    const [doc]=await db.select().from(meetingDocuments).where(trashAnd(activeRows.meetingDocuments, eq(meetingDocuments.id,id)));if(!doc||doc.path==null)return new Response("Not found",{status:404,headers});
     await requireTopic(user,doc.topicId);const bytes=await readFile(absPath(doc.path));await requireTopic(user,doc.topicId);
-    return new Response(new Uint8Array(bytes),{headers:{...headers,"Content-Type":doc.mime,"Content-Disposition":contentDisposition(doc.filename,"attachment"),"Content-Length":String(bytes.length)}});
+    return new Response(new Uint8Array(bytes),{headers:{...headers,"Content-Type":doc.mime!,"Content-Disposition":contentDisposition(doc.filename,"attachment"),"Content-Length":String(bytes.length)}});
   }catch{return new Response("Nicht verfügbar",{status:404,headers});}
 }

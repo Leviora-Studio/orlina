@@ -1731,8 +1731,9 @@ export const meetingTopicCards = pgTable("meeting_topic_cards", {
 export const meetingDocuments = pgTable("meeting_documents", {
   id: serial("id").primaryKey(),
   topicId: integer("topic_id").notNull().references(() => meetingTopics.id, { onDelete: "cascade" }),
-  filename: text("filename").notNull(), path: text("path").notNull(), mime: text("mime").notNull(),
-  size: integer("size").notNull(), uploadedBy: integer("uploaded_by").references(() => users.id, { onDelete: "set null" }),
+  // Datei (path/mime/size) oder Link (url); filename ist dann die Bezeichnung.
+  filename: text("filename").notNull(), path: text("path"), mime: text("mime"), size: integer("size"), url: text("url"),
+  uploadedBy: integer("uploaded_by").references(() => users.id, { onDelete: "set null" }),
   createdAt: createdAt(),
 });
 

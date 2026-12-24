@@ -95,7 +95,7 @@ test("independent meeting grants, confidential TOPs, safe references and explici
     await assert.rejects(service.copyCardDocument(writer,top,att.id,true),/Karte nicht verfügbar/);
     await db.update(s.boardAccess).set({accessLevel:"write"}).where(eq(s.boardAccess.userId,writer.id));
     await service.copyCardDocument(writer,top,att.id,true);
-    const [copy]=await db.select().from(s.meetingDocuments).where(eq(s.meetingDocuments.topicId,top));storedPaths.push(copy.path);
+    const [copy]=await db.select().from(s.meetingDocuments).where(eq(s.meetingDocuments.topicId,top));assert.ok(copy.path);storedPaths.push(copy.path);
     assert.notEqual(copy.path,original.relPath);assert.deepEqual(await readFile(absPath(copy.path)),bytes);
     assert.equal((await service.topicDocuments(reader,top)).length,1,"explicit copy available to meeting-only reader");
     await assert.rejects(service.topicDocuments(outsider,top));
@@ -132,7 +132,7 @@ test("independent meeting grants, confidential TOPs, safe references and explici
     assert.notEqual(imported,top,"later sessions receive a copy, preserving the previous agenda");
     assert.equal((await access.requireTopic(owner,top)).topic.meetingId,meetingId);
     const [importedDoc]=await db.select().from(s.meetingDocuments).where(eq(s.meetingDocuments.topicId,imported));
-    assert.notEqual(importedDoc.path,copy.path);assert.deepEqual(await readFile(absPath(importedDoc.path)),bytes);
+    assert.notEqual(importedDoc.path,copy.path);assert.deepEqual(await readFile(absPath(importedDoc.path!)),bytes);
     await assert.rejects(access.requireTopic(reader,imported),/Zugriff/);
     const closedSource=await service.createTopic(owner,meetingId,{...topicValues,title:"Closed-source follow-up"});
     await service.saveMeeting(owner,meetingId,{...values,state:"closed"},(await access.requireMeeting(owner,meetingId)).revision);

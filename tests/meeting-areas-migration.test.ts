@@ -31,7 +31,7 @@ test("meeting areas preserve separate legacy audiences, topics and document path
     const upgradedTopic=(await pool.query("select * from meeting_topics where id=$1",[topic.id])).rows[0];
     assert.deepEqual(Object.fromEntries(Object.keys(topic).map(key=>[key,upgradedTopic[key]])),topic);
     assert.equal(upgradedTopic.parent_id,null);
-    assert.deepEqual((await pool.query("select * from meeting_documents where id=$1",[doc.id])).rows[0],doc);
+    assert.deepEqual((await pool.query("select * from meeting_documents where id=$1",[doc.id])).rows[0],{...doc,url:null});
     const next=(await pool.query("insert into meeting_areas(name,owner_id) values('New',$1) returning id",[owner])).rows[0];assert.ok(next.id>Math.max(...upgraded.map(m=>m.area_id)));
   }finally{await pool.end();}
 });

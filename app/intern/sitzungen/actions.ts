@@ -101,6 +101,11 @@ export async function documentAction(topicId: number, _previous: MeetingActionSt
     refresh(); return { success: "Sitzungsunterlage freigegeben." };
   } catch (error) { return errorState(error); }
 }
+export async function addLinkAction(topicId: number, _previous: MeetingActionState, form: FormData): Promise<MeetingActionState> {
+  const user = await requireUser();
+  try { await service.addMeetingLink(user, topicId, form.get("url"), form.get("label")); refresh(); return { success: "Link hinzugefügt." }; }
+  catch (error) { return errorState(error); }
+}
 export async function removeDocumentAction(documentId: number, _previous: MeetingActionState, form: FormData): Promise<MeetingActionState> {
   const user = await requireUser();
   try { const invalid=deleteConfirmationError(form.get("confirmation"));if(invalid)return invalid;await service.removeMeetingDocument(user, documentId); refresh(); return { success: "Unterlage entfernt." }; }

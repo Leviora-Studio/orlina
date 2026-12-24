@@ -6,12 +6,13 @@ import { and as trashAnd } from "drizzle-orm";
 import {readFile} from "node:fs/promises";
 import {eq,sql} from "drizzle-orm";
 import {db} from "@/lib/db";
-import {meetingAreas,meetingDocuments,meetings,type User} from "@/lib/db/schema";
+import {meetingAreas,meetings,type User} from "@/lib/db/schema";
 import {absPath,deleteStoredFile,displayFileName,saveNamedBuffer} from "@/lib/attachments";
 import {MAX_UPLOAD_BYTES} from "@/lib/constants";
 import {env} from "@/lib/env";
 import {MeetingError,lockAreaSettings,requireArea,requireMeeting,visibleTopics} from "./access";
 import {agendaTopics} from "./agenda";
+import {exportDocuments} from "./documents";
 import {topicStates} from "./validation";
 import {buildWordFromTemplate,inspectWordTemplate,validateWordConfiguration,type WordExportTopic,type WordExportLine} from "./word-template";
 import type {MeetingWordConfiguration} from "./word-template-types";
@@ -80,8 +81,8 @@ export async function buildMeetingAgendaWord(user:User,id:number):Promise<Buffer
     if(topic.description)lines.push(topic.description);
     if(topic.motion?.trim())lines.push(`Beschlussvorschlag: ${topic.motion}`,{text:"Abstimmung: Dafür / Dagegen / Enthaltung",bold:true});
     if(topic.outcome)lines.push(`Ergebnis / Notiz: ${topic.outcome}`);
-    const docs=await db.select({filename:meetingDocuments.filename}).from(meetingDocuments).where(trashAnd(activeRows.meetingDocuments, eq(meetingDocuments.topicId,topic.id)));
-    if(docs.length)lines.push("Freigegebene Sitzungsunterlagen",...docs.map(doc=>doc.filename));
+    const docs=await exportDocuments(topic.id);
+    if(docs.length)lines.push("Freigegebene Sitzungsunterlagen",...docs);
     items.push({...topic,lines});
   }
   const date=meeting.startsAt,values={SITZUNGSTITEL:meeting.title,GREMIUM:meeting.committee,ORT:meeting.location,SITZUNGSLEITUNG:meeting.chair,DATUM:date?date.toLocaleDateString("de-DE",{timeZone:"Europe/Berlin"}):"",BEGINN:date?date.toLocaleTimeString("de-DE",{timeZone:"Europe/Berlin",hour:"2-digit",minute:"2-digit"}):"",ISO_DATUM:date?.toISOString()??""};

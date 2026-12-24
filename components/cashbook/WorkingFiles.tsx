@@ -9,13 +9,13 @@ import { Badge, CountPill } from "@/components/ui/Badge";
 import { Icon } from "@/components/ui/Icon";
 import { UPLOAD_ROW } from "@/components/ui/action-row";
 import { segmentClass, segmentedGroupClass } from "@/components/ui/Segmented";
+import { linkHost } from "@/lib/external-link";
 import { WORKING_FILE_ACCEPT } from "@/lib/cashbook/working-file-types";
 import { addWorkingFileAction, addWorkingLinkAction, removeWorkingFileAction, type CashbookActionState } from "@/app/intern/kassenbuch/actions";
 
 export type WorkingFile = { id: number; filename: string; size: number | null; url: string | null; uploadedAt: string; uploader: string | null; canRemove: boolean };
 
 const size = (bytes: number) => bytes < 1024 * 1024 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${(bytes / 1024 / 1024).toFixed(1).replace(".", ",")} MB`;
-const host = (url: string) => { try { return new URL(url).host; } catch { return null; } };
 const date = (iso: string) => new Date(iso).toLocaleString("de-DE", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit", timeZone: "Europe/Berlin" });
 
 /**
@@ -49,7 +49,7 @@ export function WorkingFiles({ entryId, files, canAdd }: { entryId: number; file
           {file.url
             ? <a href={file.url} target="_blank" rel="noopener noreferrer" className="inline-flex min-w-0 items-center gap-1.5 text-sm font-medium text-primary [overflow-wrap:anywhere] hover:text-link"><Icon icon={ExternalLink} size={14} className="shrink-0 text-muted" />{file.filename}<span className="sr-only"> (Link, öffnet in neuem Tab)</span></a>
             : <a href={`/api/cashbook/${entryId}/working-file/${file.id}`} className="inline-flex min-w-0 items-center gap-1.5 text-sm font-medium text-primary [overflow-wrap:anywhere] hover:text-link"><Icon icon={Download} size={14} className="shrink-0 text-muted" />{file.filename}</a>}
-          <p className="text-xs text-muted [overflow-wrap:anywhere]">{[file.url ? `Link · ${host(file.url) ?? ""}` : null, file.uploader, date(file.uploadedAt), file.size != null ? size(file.size) : null].filter(Boolean).join(" · ")}</p>
+          <p className="text-xs text-muted [overflow-wrap:anywhere]">{[file.url ? `Link · ${linkHost(file.url)}` : null, file.uploader, date(file.uploadedAt), file.size != null ? size(file.size) : null].filter(Boolean).join(" · ")}</p>
         </div>
         {file.canRemove && <DeleteConfirm action={removeWorkingFileAction.bind(null, entryId, file.id)} wordInModal recycleBin={false} compact buttonLabel="Löschen" buttonClassName="btn-secondary btn-sm" title="Bearbeitungshilfe löschen" message={file.url ? `Der Link „${file.filename}“ wird aus den Bearbeitungshilfen entfernt. Die verlinkte Datei selbst bleibt unverändert.` : `„${file.filename}“ wird sofort endgültig gelöscht. Die offiziellen Unterlagen des Vorgangs bleiben unverändert.`} />}
       </li>)}

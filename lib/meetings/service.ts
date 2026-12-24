@@ -14,6 +14,9 @@ import { isCardAttachmentVisible } from "@/lib/card-attachment-visibility";
 import { absPath, deleteStoredFile, saveNamedBuffer, saveNamedFile, validateUpload } from "@/lib/attachments";
 import { canConfigureAreaSettings, lockAreaSettings, canManageMeeting, meetingAccessLevel, MeetingError, requireArea, requireMeeting, requireTopic, visibleTopics } from "./access";
 import {scheduleFinancialCard,finishFinancialMove,type FinancialMove} from "./finance-status";
+import { parseExternalLink } from "@/lib/external-link";
+import { sanitizeSingleLine } from "@/lib/text";
+import { activeDocuments, copyDocuments, discardDocumentCopies, type DocumentCopy } from "./documents";
 import { defaultTopicsInput, type DefaultTopic } from "./presets";
 import { agendaTopics } from "./agenda";
 import { agendaSettingsInput, meetingInput, parseBerlinDate, topicInput, topicStates } from "./validation";
@@ -205,12 +208,11 @@ export async function transferTopic(user: User, id: number, targetMeetingId: num
   const sources=[{...topic,confidential:topic.confidential||!!inheritedPrivate}];
   for(const childId of childIds)sources.push((await requireTopic(user,childId)).topic);
   if(sources.some(row=>row.confidential)&&!canManageMeeting(user,target))throw new MeetingError("Vertrauliche TOPs darf nur die Ziel-Sitzungsverwaltung übernehmen.");
-  const prepared:{topic:typeof topic;files:Awaited<ReturnType<typeof saveNamedBuffer>>[];links:Awaited<ReturnType<typeof visibleTopicLinks>>}[]=[];
+  const prepared:{topic:typeof topic;files:DocumentCopy[];links:Awaited<ReturnType<typeof visibleTopicLinks>>}[]=[];
   try {
     for(const source of sources){
-      const item={topic:source,files:[] as Awaited<ReturnType<typeof saveNamedBuffer>>[],links:await visibleTopicLinks(user,source.id)};prepared.push(item);
-      const docs=await db.select().from(meetingDocuments).where(trashAnd(activeRows.meetingDocuments, eq(meetingDocuments.topicId,source.id)));
-      for(const doc of docs)item.files.push(await saveNamedBuffer("meeting-topics/copies",doc.filename,await readFile(absPath(doc.path)),doc.mime));
+      const item={topic:source,files:[] as DocumentCopy[],links:await visibleTopicLinks(user,source.id)};prepared.push(item);
+      await copyDocuments(source.id,"meeting-topics/copies",item.files);
     }
     for(const source of sources)await requireTopic(user,source.id);
     if(meeting)await requireMeeting(user,meeting.id,"write");
@@ -242,13 +244,13 @@ export async function transferTopic(user: User, id: number, targetMeetingId: num
         const {id:_id,createdAt:_createdAt,...content}=item.topic;
         const [created]=await tx.insert(meetingTopics).values({...content,meetingId:target.id,parentId:index===0?financeParent?.id??null:newRoot,state:"proposed",outcome:targetWriter?content.outcome:"",position:max.n+index,createdBy:item.topic.createdBy??user.id,originTopicId:item.topic.originTopicId??(meeting==null?item.topic.id:null),previousTopicId:index===0?predecessor:item.topic.id,transferred:false,hiddenAfterTransfer:false}).returning();
         if(index===0)newRoot=created.id;
-        for(const file of item.files)await tx.insert(meetingDocuments).values({topicId:created.id,filename:file.filename,path:file.relPath,mime:file.mime,size:file.size,uploadedBy:user.id});
+        for(const file of item.files)await tx.insert(meetingDocuments).values({...file,topicId:created.id,uploadedBy:user.id});
         for(const link of item.links)await tx.insert(meetingTopicCards).values({topicId:created.id,cardId:link.id});
         if(meeting)await tx.update(meetingTopics).set({transferred:true,hiddenAfterTransfer:item.topic.state==="scheduled"}).where(eq(meetingTopics.id,item.topic.id));
       }
       return newRoot;
     });
-  }catch(error){for(const item of prepared)for(const file of item.files)await deleteStoredFile(file.relPath);throw error;}
+  }catch(error){for(const item of prepared)await discardDocumentCopies(item.files);throw error;}
 }
 /** Keep a private master until one of its submitted occurrences is treated. */
 async function syncPersonalCompletion(tx:Tx,origin:number|null){
@@ -337,6 +339,15 @@ export async function addMeetingDocument(user: User, topicId: number, file: File
     });
   } catch (error) { await deleteStoredFile(saved.relPath); throw error; }
 }
+/** Link statt Datei, z. B. ein interner Nextcloud-Dateilink. Den Zugriff auf das Ziel regelt das Ziel selbst. */
+export async function addMeetingLink(user: User, topicId: number, rawUrl: unknown, rawLabel: unknown) {
+  await requireTopic(user, topicId, true);
+  let url: string;
+  try { url = parseExternalLink(rawUrl); } catch (error) { throw new MeetingError((error as Error).message); }
+  const filename = sanitizeSingleLine(rawLabel);
+  if (!filename || filename.length > 255) throw new MeetingError("Bitte eine Bezeichnung angeben (max. 255 Zeichen).");
+  await editTopic(user, topicId, async tx => { await tx.insert(meetingDocuments).values({ topicId, filename, url, uploadedBy: user.id }); });
+}
 export async function copyCardDocument(user: User, topicId: number, attachmentId: number, disclose: boolean) {
   await requireTopic(user, topicId, true);
   if (!disclose) throw new MeetingError("Bitte die eigenständige Freigabe der Dateikopie bestätigen.");
@@ -360,15 +371,15 @@ export async function copyCardDocument(user: User, topicId: number, attachmentId
 }
 export async function topicDocuments(user: User, topicId: number) {
   await requireTopic(user, topicId);
-  return db.select({ id: meetingDocuments.id, filename: meetingDocuments.filename, mime: meetingDocuments.mime, size: meetingDocuments.size }).from(meetingDocuments).where(trashAnd(activeRows.meetingDocuments, eq(meetingDocuments.topicId, topicId)));
+  return (await activeDocuments(topicId)).map(({ id, filename, mime, size, url }) => ({ id, filename, mime, size, url }));
 }
 export async function removeMeetingDocument(user: User, id: number) {
   const [doc] = await db.select().from(meetingDocuments).where(trashAnd(activeRows.meetingDocuments, eq(meetingDocuments.id, id)));
-  if (!doc) throw new MeetingError("Datei nicht verfügbar.");
+  if (!doc) throw new MeetingError("Unterlage nicht verfügbar.");
   await editTopic(user, doc.topicId, async tx => {
     await tx.delete(meetingDocuments).where(and(eq(meetingDocuments.id, id), eq(meetingDocuments.topicId, doc.topicId)));
   });
-  await deleteStoredFile(doc.path);
+  if (doc.path != null) await deleteStoredFile(doc.path);
 }
 export async function deleteTopic(user: User, id: number) {
   await moveToTrash(user,"topic",id,"LÖSCHEN");
@@ -396,24 +407,23 @@ export async function personalTopicForAction(user:User,id:number):Promise<number
   if(topic.state!=="withdrawn")throw new MeetingError("Nur zurückgezogene Sitzungsthemen können von hier erneut vorgeschlagen werden.");
   if(topic.originTopicId!=null){const original=await requireTopic(user,topic.originTopicId);if(original.meeting||original.topic.createdBy!==user.id)throw new MeetingError("Kein Zugriff.");return original.topic.id;}
   const inheritedPrivate=topic.parentId!=null&&(await requireTopic(user,topic.parentId)).topic.confidential;
-  const links=await visibleTopicLinks(user,id),files:Awaited<ReturnType<typeof saveNamedBuffer>>[]=[];
+  const links=await visibleTopicLinks(user,id),files:DocumentCopy[]=[];
   try{
-    const docs=await db.select().from(meetingDocuments).where(trashAnd(activeRows.meetingDocuments, eq(meetingDocuments.topicId,id)));
-    for(const doc of docs)files.push(await saveNamedBuffer("meeting-topics/personal",doc.filename,await readFile(absPath(doc.path)),doc.mime));
+    await copyDocuments(id,"meeting-topics/personal",files);
     await requireTopic(user,id);
     const result=await db.transaction(async tx=>{
       const [fresh]=await tx.select().from(meetingTopics).where(trashAnd(activeRows.meetingTopics, eq(meetingTopics.id,id))).for("update");
       if(!fresh||fresh.createdBy!==user.id||fresh.state!=="withdrawn")throw new MeetingError("Das Thema wurde geändert. Bitte neu laden.");
       if(fresh.originTopicId!=null)return {id:fresh.originTopicId,created:false};
       const [root]=await tx.insert(meetingTopics).values({title:topic.title,description:topic.description,motion:topic.motion,presenter:topic.presenter,kind:topic.kind,durationMinutes:topic.durationMinutes,confidential:topic.confidential||!!inheritedPrivate,createdBy:user.id,state:"proposed"}).returning({id:meetingTopics.id});
-      for(const file of files)await tx.insert(meetingDocuments).values({topicId:root.id,filename:file.filename,path:file.relPath,mime:file.mime,size:file.size,uploadedBy:user.id});
+      for(const file of files)await tx.insert(meetingDocuments).values({...file,topicId:root.id,uploadedBy:user.id});
       for(const link of links)await tx.insert(meetingTopicCards).values({topicId:root.id,cardId:link.id});
       await tx.update(meetingTopics).set({originTopicId:root.id,previousTopicId:root.id}).where(eq(meetingTopics.id,id));
       return {id:root.id,created:true};
     });
-    if(!result.created)for(const file of files)await deleteStoredFile(file.relPath);
+    if(!result.created)await discardDocumentCopies(files);
     return result.id;
-  }catch(error){for(const file of files)await deleteStoredFile(file.relPath);throw error;}
+  }catch(error){await discardDocumentCopies(files);throw error;}
 }
 /** Only the private author may close their withdrawn topic; the session record stays withdrawn. */
 export async function resolvePersonalTopic(user:User,id:number){

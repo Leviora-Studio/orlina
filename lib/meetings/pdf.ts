@@ -1,13 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Leviora Studio
-import { activeRows } from "@/lib/trash-visibility";
-import { and as trashAnd } from "drizzle-orm";
-import { PDFDocument, StandardFonts, rgb, PDFString } from "pdf-lib";
+import { PDFDocument, StandardFonts, rgb, PDFHexString } from "pdf-lib";
 import { env } from "@/lib/env";
-import { eq } from "drizzle-orm";
-import { db } from "@/lib/db";
-import { meetingDocuments, type User } from "@/lib/db/schema";
+import type { User } from "@/lib/db/schema";
 import { requireMeeting, visibleTopics } from "./access";
+import { exportDocuments } from "./documents";
 import { agendaTopics, agendaSections, agendaSectionLabels } from "./agenda";
 import { topicKinds,topicStates } from "./validation";
 import { formatDateTime } from "@/lib/dates";
@@ -53,7 +50,7 @@ async function chromiumMeetingAgendaPdf(user: User, id: number): Promise<Uint8Ar
       elapsed += topic.durationMinutes;
       const meta = [time ? `${time} Uhr` : "", `${topic.durationMinutes} Minuten`, topicKinds[topic.kind], topic.presenter ? `Verantwortlich: ${topic.presenter}` : ""].filter(Boolean).join(" · ");
       const tone = stateTone(topic.state);
-      const docs = await db.select({filename:meetingDocuments.filename}).from(meetingDocuments).where(trashAnd(activeRows.meetingDocuments, eq(meetingDocuments.topicId,topic.id)));
+      const docs = await exportDocuments(topic.id);
       let finance = "";
       if (topic.isFinanceItem && topic.financeDetails) {
         const details = topic.financeDetails;
@@ -68,7 +65,7 @@ async function chromiumMeetingAgendaPdf(user: User, id: number): Promise<Uint8Ar
         ${topic.description ? `<p class="text">${escLines(topic.description)}</p>` : ""}
         ${topic.motion?.trim() ? `<div class="box"><div class="label">Beschlussvorschlag</div><p>${escLines(topic.motion)}</p><p class="vote"><strong>Abstimmung: Dafür / Dagegen / Enthaltung</strong></p></div>` : ""}
         ${topic.outcome ? `<div class="box"><div class="label">Ergebnis / Notiz</div><p>${escLines(topic.outcome)}</p></div>` : ""}
-        ${docs.length ? `<div class="docs"><div class="label">Freigegebene Sitzungsunterlagen</div><ul>${docs.map(doc => `<li>${esc(doc.filename)}</li>`).join("")}</ul></div>` : ""}
+        ${docs.length ? `<div class="docs"><div class="label">Freigegebene Sitzungsunterlagen</div><ul>${docs.map(doc => `<li>${doc.href ? `<a href="${esc(doc.href)}">${esc(doc.text)}</a>` : esc(doc.text)}</li>`).join("")}</ul></div>` : ""}
       </article>`;
       if (isChild) groups.at(-1)!.blocks.push(block);
       else groups.push({ mainId: topic.id, blocks: [block] });
@@ -134,7 +131,7 @@ async function legacyBuildMeetingAgendaPdf(user: User, id: number): Promise<Uint
       for(const part of wrapText(paragraph,font,size,WIDTH)) {
         if(y<65+size){page=pdf.addPage([W,H]);y=TOP;}
         page.drawText(part,{x:M,y,size,font,color:tone??(link?brand:ink)});
-        if(link&&part){const ref=pdf.context.register(pdf.context.obj({Type:"Annot",Subtype:"Link",Rect:[M,y-2,M+font.widthOfTextAtSize(part,size),y+size],Border:[0,0,0],A:{Type:"Action",S:"URI",URI:PDFString.of(link)}}));page.node.addAnnot(ref);}
+        if(link&&part){const ref=pdf.context.register(pdf.context.obj({Type:"Annot",Subtype:"Link",Rect:[M,y-2,M+font.widthOfTextAtSize(part,size),y+size],Border:[0,0,0],A:{Type:"Action",S:"URI",URI:PDFHexString.of(Buffer.from(link,"latin1").toString("hex"))}}));page.node.addAnnot(ref);}
         y-=size+5;
       }
     }
@@ -177,8 +174,8 @@ async function legacyBuildMeetingAgendaPdf(user: User, id: number): Promise<Uint
     if(topic.description)line(topic.description);
     if(topic.motion?.trim()){keep(70);line("Beschlussvorschlag",true);line(topic.motion);line("Abstimmung: Dafür / Dagegen / Enthaltung",true);}
     if(topic.outcome){keep(50);line("Ergebnis / Notiz",true);line(topic.outcome);}
-    const docs=await db.select({filename:meetingDocuments.filename}).from(meetingDocuments).where(trashAnd(activeRows.meetingDocuments, eq(meetingDocuments.topicId,topic.id)));
-    if(docs.length){keep(50);line("Freigegebene Sitzungsunterlagen",true);for(const doc of docs)line(doc.filename);}
+    const docs=await exportDocuments(topic.id);
+    if(docs.length){keep(50);line("Freigegebene Sitzungsunterlagen",true);for(const doc of docs)line(doc.text,false,11,doc.href);}
   }
   }
   if(!topics.length)line("Noch keine freigegebenen TOPs eingeplant.");

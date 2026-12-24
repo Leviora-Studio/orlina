@@ -50,11 +50,13 @@ async function assertMenuReachable(page) {
     assert.equal(await page.locator('input[name=committee]').count(),0);
     await page.getByRole('button',{name:'Beginn (Europe/Berlin): Datum',exact:true}).click();
     const calendar=page.getByRole('dialog',{name:'Beginn (Europe/Berlin): Datum: Kalender',exact:true});
-    for(let i=0;i<12;i++){if(await calendar.getByText('November 2026',{exact:true}).count())break;await calendar.getByRole('button',{name:'Nächster Monat',exact:true}).click();}
+    // Immer der Folgemonat, damit der Termin unabhängig vom Ausführungsdatum in der Zukunft liegt.
+    const now=new Date(),startDay=new Date(Date.UTC(now.getFullYear(),now.getMonth()+1,10));
+    await calendar.getByRole('button',{name:'Nächster Monat',exact:true}).click();await calendar.getByText(startDay.toLocaleDateString('de-DE',{month:'long',year:'numeric',timeZone:'UTC'}),{exact:true}).waitFor();
     await calendar.getByRole('button',{name:'10',exact:true}).click();
     await page.getByRole('button',{name:'Sitzung anlegen',exact:true}).click();await page.waitForURL(/\/intern\/sitzungen\/\d+$/);
     meetingId=Number(page.url().split('/').at(-1));
-    assert.equal((await query('select starts_at from meetings where id=$1',[meetingId])).rows[0].starts_at.toISOString(),'2026-11-10T17:00:00.000Z');
+    assert.equal((await query('select starts_at from meetings where id=$1',[meetingId])).rows[0].starts_at.toLocaleString('sv-SE',{timeZone:'Europe/Berlin'}),startDay.toISOString().slice(0,10)+' 18:00:00');
     await query("insert into meeting_area_access(area_id,user_id,access_level) values ($1,$2,'write')",[areaId,writer]);
     await page.getByRole('button',{name:'+ TOP anlegen',exact:true}).click();
     await page.getByLabel('TOP-Titel',{exact:true}).fill('Shared agenda topic');
@@ -82,6 +84,21 @@ async function assertMenuReachable(page) {
     await page.getByRole('button',{name:/Additional\.pdf/}).click();
     await page.locator('.react-pdf__Page canvas').first().waitFor({timeout:30000});
     await page.getByRole('button',{name:'Schließen',exact:true}).click();
+    await page.getByText('+ Link hinzufügen',{exact:true}).click();
+    await page.getByLabel('Bezeichnung',{exact:true}).fill('Entwurf in der Nextcloud');
+    await page.getByLabel('Link',{exact:true}).fill('ftp://cloud.example.org/f/1');await page.getByRole('button',{name:'Link hinzufügen',exact:true}).click();
+    assert.equal(await page.getByLabel('Link',{exact:true}).evaluate(el=>el.validity.patternMismatch),true,'only http(s) links');
+    await page.getByLabel('Link',{exact:true}).fill('https://cloud.example.org/f/4711');await page.getByRole('button',{name:'Link hinzufügen',exact:true}).click();
+    const cloudLink=page.getByRole('link',{name:/^Entwurf in der Nextcloud/});await cloudLink.waitFor();
+    assert.deepEqual(await cloudLink.evaluate(el=>[el.getAttribute('href'),el.target,el.rel]),['https://cloud.example.org/f/4711','_blank','noopener noreferrer']);
+    assert.equal(await page.getByLabel('Link',{exact:true}).inputValue(),'','form is empty after saving');
+    const linkId=(await query('select id from meeting_documents where topic_id=$1 and url is not null',[topicId])).rows[0].id;
+    assert.equal((await context.request.get(`${base}/api/meeting-document/${linkId}`)).status(),404,'links have no download');
+    for(const width of [1400,390]){await page.setViewportSize({width,height:1000});assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));await page.locator('#unterlagen').screenshot({path:join(output,`document-link-${width}.png`)});}
+    await page.setViewportSize({width:1400,height:1000});
+    await page.getByRole('button',{name:'Link entfernen',exact:true}).click();await page.getByRole('dialog').getByRole('textbox').fill('LÖSCHEN');await page.screenshot({path:join(output,'document-link-remove.png')});
+    await page.getByRole('dialog').getByRole('button',{name:'OK, löschen',exact:true}).click();await cloudLink.waitFor({state:'detached'});
+    assert.equal((await query('select count(*)::int n from meeting_documents where id=$1',[linkId])).rows[0].n,0);
     const imageRel=`meeting-test/${suffix}/image.png`;
     const imageBytes=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a5S8AAAAASUVORK5CYII=','base64');
     writeFileSync(join(output,'uploads',imageRel),imageBytes);

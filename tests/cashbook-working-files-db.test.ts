@@ -11,7 +11,8 @@ import * as s from "../lib/db/schema";
 import { defaultCashbookConfig } from "../lib/cashbook-types";
 import { absPath } from "../lib/attachments";
 import { moveToTrash, purgeTrashEntry } from "../lib/trash";
-import { addWorkingFile, addWorkingLink, listWorkingFiles, parseWorkingLink, removeWorkingFile } from "../lib/cashbook/working-files";
+import { addWorkingFile, addWorkingLink, listWorkingFiles, removeWorkingFile } from "../lib/cashbook/working-files";
+import { parseExternalLink } from "../lib/external-link";
 
 after(() => pool.end());
 const exists = (path: string | null) => access(absPath(path!)).then(() => true, () => false);
@@ -65,7 +66,7 @@ test("working files are informal attachments separate from the official document
       ["Fahrtkosten Mai.xlsx", "https://cloud.example.org/remote.php/dav/files/kasse/Fahrtkosten%20Mai.xlsx", null, null, null, null],
     ]);
     assert.deepEqual(await row(posted.id), posted, "links do not change the booking");
-    assert.equal(parseWorkingLink("http://nextcloud.local/f/1"), "http://nextcloud.local/f/1");
+    assert.equal(parseExternalLink("http://nextcloud.local/f/1"), "http://nextcloud.local/f/1");
     for (const bad of ["javascript:alert(1)", "ftp://cloud.example.org/x", "https://user:pw@cloud.example.org/x", "cloud.example.org/x", "", `https://x.org/${"a".repeat(2000)}`]) {
       await assert.rejects(addWorkingLink(writer, posted.id, bad, ""), /Link/, bad);
     }

@@ -434,6 +434,8 @@ Die Bereichsumstellung übernimmt bestehende Sitzungen jeweils in einen eigenen 
 
 PDF-Sitzungsunterlagen öffnen sich im vorhandenen In-App-PDF-Viewer (Leseansicht). Andere Dateitypen werden heruntergeladen. Beide Abrufwege prüfen weiterhin die aktuellen Bereichs-/TOP-Rechte.
 
+Statt einer Datei lässt sich am TOP unter **Sitzungsunterlagen → Link hinzufügen** auch ein Link hinterlegen, z. B. der interne Link zu einer Datei in der Nextcloud. Er öffnet sich in einem neuen Tab. Orlina speichert nur Bezeichnung und Adresse; ob jemand die Datei öffnen kann, entscheidet die Freigabe in der Nextcloud. In der Protokollvorlage (PDF und Word) sind diese Links anklickbar; bei öffentlichen Freigabelinks vor der Weitergabe den Empfängerkreis beachten.
+
 Unter-TOPs können durch Personen mit Schreibzugriff beim Einplanen zugeordnet oder direkt an einem eingeplanten Haupt-TOP angelegt werden. Vorschläge bleiben normale TOPs. Die Tagesordnung und ihr PDF nummerieren beispielsweise 2, 2.1 und 2.2. Haupt-TOPs lassen sich samt Unter-TOPs verschieben; innerhalb der Gruppe ist die Reihenfolge ebenfalls per Drag-and-drop änderbar. Zeiten werden addiert. Vertrauliche Haupt-TOPs schützen auch ihre Unterlagen und Unter-TOPs.
 
 ### SSO-Sitzungen und lokale Nutzersperre

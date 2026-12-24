@@ -207,7 +207,7 @@ async function purgeSnapshot(client:PoolClient,entry:TrashRow){
  if(entry.kind==="roadmap")scope.roadmap_goals=await ids("select id from roadmap_goals where roadmap_id=$1 order by id for update",[entry.entity_id]);
  if(scope.meetings?.length)paths.push(...(await client.query("select path from meeting_result_protocols where meeting_id=any($1)",[scope.meetings])).rows.map(row=>row.path));
  if(entry.kind==="meeting")paths.push(...(await client.query("select path from meeting_result_protocols where meeting_id=$1",[entry.entity_id])).rows.map(row=>row.path));
- if(scope.meeting_topics?.length)paths.push(...(await client.query("select path from meeting_documents where topic_id=any($1)",[scope.meeting_topics])).rows.map(row=>row.path));
+ if(scope.meeting_topics?.length)paths.push(...(await client.query("select path from meeting_documents where topic_id=any($1) and path is not null",[scope.meeting_topics])).rows.map(row=>row.path));
  if(scope.cards?.length||scope.boards?.length){
   const deletedFiles=(await client.query("select cleanup_paths from trash_entries where kind='attachment' and state in ('trashed','purging') and ((context->>'cardId')=any($1) or (context->>'boardId')=any($2))",[(scope.cards??[]).map(String),(scope.boards??[]).map(String)])).rows;
   for(const row of deletedFiles)paths.push(...row.cleanup_paths);
