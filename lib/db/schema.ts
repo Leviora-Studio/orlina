@@ -2,6 +2,7 @@ import type { CashbookConfig, CashbookPayment, CashbookFile, CashbookRole, Cashb
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Leviora Studio
 
+import type { InvoiceSummary } from "@/lib/e-invoice/summary";
 import type { DefaultTopic } from "@/lib/meetings/presets";
 import type { MeetingWordConfiguration } from "@/lib/meetings/word-template-types";
 import type { EmailPayload } from "@/lib/email-validation";
@@ -558,8 +559,18 @@ export const attachments = pgTable(
     uploadedBy: integer("uploaded_by").references(() => users.id, {
       onDelete: "set null",
     }),
+    // E-Rechnungen (Migration 0142): `path` ist immer das lesbare PDF; das unveränderte
+    // XML-Original liegt zusätzlich unter `originalPath`, `invoice` sind die Eckdaten.
+    invoice: jsonb("invoice").$type<InvoiceSummary>(),
+    invoiceKey: text("invoice_key"),
+    originalPath: text("original_path"),
+    originalSize: integer("original_size"),
+    originalSha256: text("original_sha256"),
   },
   (t) => ({
+    invoiceKeyIdx: index("attachments_invoice_key_idx").on(t.invoiceKey).where(sql`${t.invoiceKey} IS NOT NULL`),
+    originalComplete: check("attachments_original_complete", sql`num_nonnulls(${t.originalPath}, ${t.originalSize}, ${t.originalSha256}) IN (0, 3)`),
+    originalInvoice: check("attachments_original_invoice", sql`${t.originalPath} IS NULL OR ${t.invoice} IS NOT NULL`),
     slotUnique: uniqueIndex("attachments_slot_uq")
       .on(t.cardId, t.kind)
       .where(sql`${t.kind} NOT IN ('other', 'previous_version')`),

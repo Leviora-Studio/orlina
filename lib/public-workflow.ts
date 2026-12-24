@@ -5,7 +5,10 @@ import { and, eq, max, sql } from "drizzle-orm";
 import { db } from "@/lib/db";
 import { attachments, boards, boardStatuses, cards } from "@/lib/db/schema";
 import { MAX_PUBLIC_OTHER_FILES } from "@/lib/constants";
-import { nextReceiptIndex, receiptFileName, saveAntragFile, deleteStoredFile } from "@/lib/attachments";
+import { nextReceiptIndex, receiptFileName, deleteStoredFile, type StoredFile } from "@/lib/attachments";
+import { invoiceColumns, saveCardReceipt } from "@/lib/e-invoice/upload";
+import { originalFileDetails } from "@/lib/e-invoice/audit";
+import type { InvoiceSummary } from "@/lib/e-invoice/summary";
 import { doneSinceForStatus } from "@/lib/done-archive";
 import { isArchiveTriggerEnabled } from "@/lib/board-trigger-policy";
 import { cardFileFields, logFileEvent, PUBLIC_ACTOR, sha256OfStoredFile } from "@/lib/file-audit";
@@ -44,42 +47,53 @@ async function lockedWorkflow(tx: Tx, cardId: number) {
   return { card, board, gates, inReceiptSource: !!status?.isReceiptTrigger };
 }
 
+async function uploadContext(tx: Tx, cardId: number, purpose: UploadPurpose) {
+  const { card, gates } = await lockedWorkflow(tx, cardId);
+  if (card.lockedAt && purpose !== "receipt") throw new PublicWorkflowError("Dieser Antrag ist gesperrt. Nur Quittungen können ergänzt werden.");
+  if ((purpose === "receipt" && !gates.canReceipt) || (purpose === "resubmission" && !gates.canResubmit)) throw new PublicWorkflowError("Dieser Einreichungsbereich ist aktuell nicht freigeschaltet.");
+  const existing = await tx.select({ filename: attachments.filename, invoiceKey: attachments.invoiceKey }).from(attachments).where(trashAnd(activeRows.attachments, and(eq(attachments.cardId, cardId), eq(attachments.kind, "other"))));
+  if (existing.length >= MAX_PUBLIC_OTHER_FILES) throw new PublicWorkflowError("Maximale Anzahl an Dateien erreicht.");
+  return { card, existing };
+}
+/** Vorabprüfung, damit nur zulässige Uploads gespeichert und aufbereitet werden; maßgeblich bleibt die Prüfung beim Zuordnen. */
+export async function assertPublicUploadAllowed(cardId: number, purpose: UploadPurpose): Promise<void> {
+  await db.transaction(async (tx) => { await uploadContext(tx, cardId, purpose); });
+}
+
 /** `itemIds`: Kostenpositionen einer Quittung (Pflicht bei Portal-Anträgen, nur für Quittungen). */
-export async function insertPublicAttachment(cardId: number, purpose: UploadPurpose, saved: { filename: string; relPath: string; mime: string; size: number; sha256?: string }, itemIds: number[] = []) {
+export async function insertPublicAttachment(cardId: number, purpose: UploadPurpose, saved: SavedPublicFile, itemIds: number[] = []) {
   // Prüfsumme vor der Transaktion (normalerweise bereits beim Speichern berechnet).
   const sha256 = saved.sha256 ?? await sha256OfStoredFile(saved.relPath);
   return db.transaction(async (tx) => {
-    const { card, gates } = await lockedWorkflow(tx, cardId);
-    if (card.lockedAt && purpose !== "receipt") throw new PublicWorkflowError("Dieser Antrag ist gesperrt. Nur Quittungen können ergänzt werden.");
-    if ((purpose === "receipt" && !gates.canReceipt) || (purpose === "resubmission" && !gates.canResubmit)) throw new PublicWorkflowError("Dieser Einreichungsbereich ist aktuell nicht freigeschaltet.");
-    const existing = await tx.select({ filename: attachments.filename }).from(attachments).where(trashAnd(activeRows.attachments, and(eq(attachments.cardId, cardId), eq(attachments.kind, "other"))));
-    if (existing.length >= MAX_PUBLIC_OTHER_FILES) throw new PublicWorkflowError("Maximale Anzahl an Dateien erreicht.");
+    const { card, existing } = await uploadContext(tx, cardId, purpose);
     const filename = purpose === "receipt" ? receiptFileName(card.number, nextReceiptIndex(card.number, existing.map((a) => a.filename)), saved.filename) : saved.filename;
-    const [inserted] = await tx.insert(attachments).values({ cardId, kind: "other", uploadPurpose: purpose, filename, path: saved.relPath, mime: saved.mime, size: saved.size, uploadedBy: null }).returning();
+    const [inserted] = await tx.insert(attachments).values({ cardId, kind: "other", uploadPurpose: purpose, filename, path: saved.relPath, mime: saved.mime, size: saved.size, uploadedBy: null, ...invoiceColumns(saved) }).returning();
     // Kostenpositionen (Vorsortierung): nur bei Quittungen, Pflicht sobald der Antrag Positionen hat.
     let chosen: { position: number; label: string }[] = [];
     try { chosen = purpose === "receipt" ? await replaceReceiptItemsTx(tx, cardId, inserted.id, itemIds, true) : []; }
     catch (error) { throw error instanceof ReceiptItemError ? new PublicWorkflowError(error.message) : error; }
     await tx.update(cards).set({ updatedAt: new Date() }).where(eq(cards.id, cardId));
     await logFileEvent(tx, { ...cardFileFields(inserted), action: "upload", actor: PUBLIC_ACTOR, boardId: card.boardId, sha256,
-      details: { source: "public", purpose, ...(filename !== saved.filename ? { originalFilename: saved.filename } : {}) } });
-    return chosen.length ? `${filename} (zu ${chosen.map(itemCaption).join(", ")})` : filename;
+      details: { source: "public", purpose, ...(filename !== saved.filename ? { originalFilename: saved.filename } : {}), ...originalFileDetails(saved.original) } });
+    // Nur dieselbe Karte: Andere Anträge dürfen über den Status-Link nicht erkennbar werden.
+    const same = inserted.invoiceKey ? existing.filter((file) => file.invoiceKey === inserted.invoiceKey).map((file) => file.filename) : [];
+    return `${filename}${chosen.length ? ` (zu ${chosen.map(itemCaption).join(", ")})` : ""}${same.length ? `. Hinweis: Dieselbe Rechnung liegt an diesem Antrag bereits vor (${same.join(", ")}).` : ""}`;
   });
 }
 
 /** File IO precedes the short transaction. Any failed DB association removes
- * exactly that new file; existing attachments are never touched. */
-type SavedPublicFile = { filename: string; relPath: string; mime: string; size: number; sha256?: string };
+ * exactly the new file(s); existing attachments are never touched. */
+type SavedPublicFile = { filename: string; relPath: string; mime: string; size: number; sha256?: string; invoice?: InvoiceSummary | null; original?: StoredFile | null };
 export async function storePublicAttachment(cardId: number, purpose: UploadPurpose, file: File, itemIds: number[] = [], dependencies: {
   save: (cardId: number, file: File) => Promise<SavedPublicFile>;
   insert: (cardId: number, purpose: UploadPurpose, saved: SavedPublicFile, itemIds?: number[]) => Promise<string>;
   remove: (relPath: string) => Promise<void>;
 } = {
-  save: saveAntragFile, insert: insertPublicAttachment, remove: deleteStoredFile,
+  save: saveCardReceipt, insert: insertPublicAttachment, remove: deleteStoredFile,
 }) {
   const saved = await dependencies.save(cardId, file);
   try { return await dependencies.insert(cardId, purpose, saved, itemIds); }
-  catch (error) { await dependencies.remove(saved.relPath); throw error; }
+  catch (error) { await dependencies.remove(saved.relPath); if (saved.original) await dependencies.remove(saved.original.relPath); throw error; }
 }
 
 export async function submitPublicWorkflow(cardId: number, purpose: "receipt" | "resubmission") {

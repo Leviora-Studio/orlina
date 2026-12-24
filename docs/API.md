@@ -500,6 +500,8 @@ Gesperrte Karten erlauben ausschließlich einen begründeten Korrektureintrag f�
 
 Quittungen werden über den bestehenden Multipart-Upload mit `kind=other` und
 `uploadPurpose=receipt` ergänzt und automatisch nach dem Q-Schema benannt.
+Der Upload nimmt weiterhin nur PDF an; E-Rechnungen als XML werden über die
+Weboberfläche hochgeladen und hier mit ihrer lesbaren PDF-Fassung geliefert.
 `uploadPurpose` wird in der internen Anhangsliste mitgeliefert. Alle anderen
 Uploads, Kommentare, Zuweisungen und Löschungen gesperrter Karten werden
 abgewiesen; bestehende Dateien bleiben erhalten. Kombinierte Kartenänderungen

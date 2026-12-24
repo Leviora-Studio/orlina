@@ -11,17 +11,17 @@ import { redirect } from "next/navigation";
 import { requireAdmin, requireUser } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { cashbooks, cashbookEntries } from "@/lib/db/schema";
-import { deleteStoredFile, validateUpload, receiptFileName } from "@/lib/attachments";
-import { PDF_MIME } from "@/lib/constants";
-import type { CashbookConfig, CashbookRole } from "@/lib/cashbook-types";
+import { deleteStoredFile, receiptFileName } from "@/lib/attachments";
+import { EInvoiceError, prepareReceipt, validateReceiptUpload } from "@/lib/e-invoice/upload";
+import type { CashbookConfig, CashbookFile, CashbookRole } from "@/lib/cashbook-types";
 import { requireCashbook, requireCashbookEntry } from "@/lib/cashbook/access";
 import { cashbookCandidates } from "@/lib/cashbook/projection";
 import { currentVersion, versionPayload } from "@/lib/application-portal/versions";
 import { saveCashbookConfig, saveCashbookDraft, saveCashbookGrant, transitionCashbook, correctCashbookEntry, markCashbookInstructionIncorrect, activity } from "@/lib/cashbook/service";
 import { replaceInstructionFiles, removeReplacedInstructions } from "@/lib/cashbook/instruction-files";
-import { generateCashbookPdf, signCashbookPdf, prepareSecondCashbookSignature, storeCashbookFile } from "@/lib/cashbook/files";
+import { generateCashbookPdf, signCashbookPdf, prepareSecondCashbookSignature, storeCashbookReceipt } from "@/lib/cashbook/files";
 import { addWorkingFile, addWorkingLink, removeWorkingFile } from "@/lib/cashbook/working-files";
-import { MAX_INCOME_DOCUMENTS, postCashbookIncome, saveCashbookOpeningBalance } from "@/lib/cashbook/income";
+import { MAX_INCOME_DOCUMENTS, postCashbookIncome, type IncomeUpload, saveCashbookOpeningBalance } from "@/lib/cashbook/income";
 import { parseEuroToCents } from "@/lib/money";
 import type { SavePdfInput, SavePdfResult } from "@/app/intern/card/[id]/pdf-actions";
 export type CashbookActionState = {
@@ -69,10 +69,10 @@ catch (error) {
 } }
 export async function uploadBusinessReceiptAction(id: number, revision: number, _previous: CashbookActionState, data: FormData) { const user = await requireUser(); const { entry, book } = await requireCashbookEntry(user, id); await requireCashbook(user, book.id, "write"); if (entry.creatorId !== user.id || entry.state !== "draft" || !entry.data.business || entry.revision !== revision)
     return { error: "Der Geschäftsbedarfsentwurf ist nicht bearbeitbar." }; const file = data.get("file"); if (!(file instanceof File))
-    return { error: "Bitte eine Quittung auswählen." }; const invalid = validateUpload(file, PDF_MIME); if (invalid)
-    return { error: invalid }; const stored = await storeCashbookFile(book.id, id, Buffer.from(await file.arrayBuffer()), receiptFileName(entry.data.number, entry.files.filter(f => f.kind === "receipt").length + 1, file.name), "receipt"); const result = await run(async () => { await db.transaction(async (tx) => { await tx.select({id:cashbooks.id}).from(cashbooks).where(trashAnd(activeRows.cashbooks, eq(cashbooks.id,book.id))).for("share");await requireCashbook(user,book.id,"write");const [fresh] = await tx.select().from(cashbookEntries).where(trashAnd(activeRows.cashbookEntries, eq(cashbookEntries.id, id))).for("update"); if (fresh.state !== "draft" || fresh.revision !== revision)
-    throw new Error("Der Vorgang wurde geändert."); await tx.update(cashbookEntries).set({ files: [...replaceInstructionFiles(fresh.files), stored], firstSignedAt: null, secondSignedAt: null, revision: revision + 1 }).where(eq(cashbookEntries.id, id)); await activity(tx, user, book.id, id, "receipt_uploaded", { filename: stored.filename, sha256: stored.sha256 }); }); }); if (result.error)
-    await deleteStoredFile(stored.path); else await removeReplacedInstructions(entry.files); return result; }
+    return { error: "Bitte eine Quittung auswählen." }; const invalid = validateReceiptUpload(file); if (invalid)
+    return { error: invalid }; let stored: CashbookFile[]; try { const receipt = await prepareReceipt(file); stored = await storeCashbookReceipt(book.id, id, receipt, receiptFileName(entry.data.number, entry.files.filter(f => f.kind === "receipt").length + 1, receipt.filename)); } catch (error) { return { error: error instanceof EInvoiceError ? error.message : "Die Quittung konnte nicht gespeichert werden." }; } const result = await run(async () => { await db.transaction(async (tx) => { await tx.select({id:cashbooks.id}).from(cashbooks).where(trashAnd(activeRows.cashbooks, eq(cashbooks.id,book.id))).for("share");await requireCashbook(user,book.id,"write");const [fresh] = await tx.select().from(cashbookEntries).where(trashAnd(activeRows.cashbookEntries, eq(cashbookEntries.id, id))).for("update"); if (fresh.state !== "draft" || fresh.revision !== revision)
+    throw new Error("Der Vorgang wurde geändert."); await tx.update(cashbookEntries).set({ files: [...replaceInstructionFiles(fresh.files), ...stored], firstSignedAt: null, secondSignedAt: null, revision: revision + 1 }).where(eq(cashbookEntries.id, id)); await activity(tx, user, book.id, id, "receipt_uploaded", { filename: stored[0].filename, sha256: stored[0].sha256, ...(stored[1] ? { original: { filename: stored[1].filename, sha256: stored[1].sha256 } } : {}) }); }); }); if (result.error)
+    for (const file of stored) await deleteStoredFile(file.path); else await removeReplacedInstructions(entry.files); return result; }
 
 export async function removeBusinessReceiptAction(id: number, revision: number, fileId: string) {
   const user = await requireUser();
@@ -87,7 +87,7 @@ export async function removeBusinessReceiptAction(id: number, revision: number, 
       if (current.state !== "draft" || current.revision !== revision) throw new Error("Der Vorgang wurde geändert oder bereits vorgelegt.");
       const receipt = current.files.find(file => file.id === fileId && file.kind === "receipt" && !file.obsolete);
       if (!receipt) throw new Error("Die Quittung ist nicht mehr verfügbar.");
-      await tx.update(cashbookEntries).set({ files: replaceInstructionFiles(current.files).map(file => file.id === fileId ? { ...file, obsolete: true } : file), firstSignedAt: null, secondSignedAt: null, revision: revision + 1 }).where(eq(cashbookEntries.id, id));
+      await tx.update(cashbookEntries).set({ files: replaceInstructionFiles(current.files).map(file => file.id === fileId || file.originalOf === fileId ? { ...file, obsolete: true } : file), firstSignedAt: null, secondSignedAt: null, revision: revision + 1 }).where(eq(cashbookEntries.id, id));
       await activity(tx, user, book.id, id, "receipt_removed", { filename: receipt.filename, fileId });
     });
     await removeReplacedInstructions(entry.files);
@@ -152,9 +152,14 @@ export async function postIncomeAction(bookId: number, _previous: CashbookAction
     if (amount == null || amount < 1) return { error: "Bitte einen gültigen Betrag zwischen 0,01 € und 20.000.000,00 € eingeben." };
     const uploads = form.getAll("files").filter((file): file is File => file instanceof File && file.size > 0);
     if (uploads.length > MAX_INCOME_DOCUMENTS) return { error: `Bitte höchstens ${MAX_INCOME_DOCUMENTS} Belege hochladen.` };
-    for (const file of uploads) { const invalid = validateUpload(file, PDF_MIME); if (invalid) return { error: `${file.name}: ${invalid}` }; }
-    const documents: { name: string; bytes: Buffer }[] = [];
-    for (const file of uploads) documents.push({ name: file.name, bytes: Buffer.from(await file.arrayBuffer()) });
+    for (const file of uploads) { const invalid = validateReceiptUpload(file); if (invalid) return { error: `${file.name}: ${invalid}` }; }
+    // Vor dem Aufbereiten der Belege: Das Erzeugen lesbarer Fassungen soll nur Berechtigten offenstehen.
+    try { await requireCashbook(user, bookId, "write"); } catch (error) { return { error: userMessage(error, "Kein Zugriff auf dieses Kassenbuch.") }; }
+    const documents: IncomeUpload[] = [];
+    for (const file of uploads) {
+        try { const receipt = await prepareReceipt(file); documents.push({ name: receipt.filename, bytes: receipt.pdf, invoice: receipt.invoice, original: receipt.original }); }
+        catch (error) { return { error: `${file.name}: ${error instanceof EInvoiceError ? error.message : "Die Datei konnte nicht verarbeitet werden."}` }; }
+    }
     return run(() => postCashbookIncome(user, bookId, { amount, budgetTitle: text("budgetTitle"), holder: text("holder"), purpose: text("purpose") }, text("bookingDate"), text("confirmation"), documents));
 }
 /** Anfangsbestand (Übertrag aus dem Vorjahr) setzen oder entfernen; keine Buchung. */

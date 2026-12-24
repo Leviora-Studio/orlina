@@ -80,9 +80,9 @@ test("irreversible card freeze, two signatures, returns, office processing, corr
     await saveCashbookConfig(owner, bookId, 0, config);
     const payment: CashbookPayment = { cardId: card.id, business: false, number: "ignored", receiptIds: [receipt.id], amount: 2500, budgetTitle: "1200", holder: "Synthetic holder", iban: "DE89370400440532013000", bank: "Synthetic bank", purpose: "Materials", place: "Köthen", date: "2026-11-13" };
     const [sourceBook]=await db.select().from(s.cashbooks).where(eq(s.cashbooks.id,bookId));
-    assert.deepEqual((await cashbookCandidates(owner,sourceBook)).find(c=>c.id===card.id)?.receipts,[{id:receipt.id,filename:receipt.filename}]);
+    assert.deepEqual((await cashbookCandidates(owner,sourceBook)).find(c=>c.id===card.id)?.receipts,[{id:receipt.id,filename:receipt.filename,invoice:null}]);
     await db.update(s.boardCardFields).set({visible:false}).where(and(eq(s.boardCardFields.boardId,board.id),eq(s.boardCardFields.fieldKey,"other_pdfs")));
-    assert.deepEqual((await cashbookCandidates(owner,sourceBook)).find(c=>c.id===card.id)?.receipts,[{id:receipt.id,filename:receipt.filename}],"the independent receipt area does not depend on general files");
+    assert.deepEqual((await cashbookCandidates(owner,sourceBook)).find(c=>c.id===card.id)?.receipts,[{id:receipt.id,filename:receipt.filename,invoice:null}],"the independent receipt area does not depend on general files");
     await db.update(s.boardCardFields).set({visible:true}).where(and(eq(s.boardCardFields.boardId,board.id),eq(s.boardCardFields.fieldKey,"other_pdfs")));
     const firstCopies=await Promise.all(Array.from({length:3},()=>snapshotCashbookSources(owner,sourceBook,payment)));
     assert.deepEqual(firstCopies[0],firstCopies[1]);

@@ -1,14 +1,13 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
-import { PDF_MIME } from "@/lib/constants";
-import { validateUpload } from "@/lib/attachments";
+import { EInvoiceError, validateReceiptUpload } from "@/lib/e-invoice/upload";
 import { logActivity } from "@/lib/activity";
 import { maybeArchive } from "@/lib/archive";
 import { applyStatusTriggerAssignments, applyTriggerAssignments } from "@/lib/trigger-assignments";
 import { allowFormRequest } from "@/lib/rate-limit";
 import { resolveApplicationCardId } from "@/lib/public-status";
-import { storePublicAttachment, submitPublicWorkflow, PublicWorkflowError } from "@/lib/public-workflow";
+import { assertPublicUploadAllowed, storePublicAttachment, submitPublicWorkflow, PublicWorkflowError } from "@/lib/public-workflow";
 import { parseItemIds, ReceiptItemError } from "@/lib/application-portal/receipt-items";
 
 export type PublicUploadState = { error?: string; success?: string };
@@ -20,16 +19,16 @@ export async function addPublicFileAction(token: string, _prev: PublicUploadStat
   const purpose = formData.get("purpose") ?? "general";
   if (purpose !== "general" && purpose !== "resubmission" && purpose !== "receipt") return { error: "Ungültige Uploadart." };
   const file = formData.get("file");
-  if (!(file instanceof File) || !file.size) return { error: "Bitte eine PDF-Datei auswählen." };
-  const error = validateUpload(file, PDF_MIME);
+  if (!(file instanceof File) || !file.size) return { error: "Bitte eine PDF-Datei oder E-Rechnung auswählen." };
+  const error = validateReceiptUpload(file);
   if (error) return { error };
   let itemIds: number[] = [];
   try { itemIds = purpose === "receipt" ? parseItemIds(formData.getAll("itemId")) : []; }
   catch (e) { return { error: e instanceof ReceiptItemError ? e.message : "Ungültige Auswahl." }; }
   let filename: string;
-  try { filename = await storePublicAttachment(cardId, purpose, file, itemIds); }
+  try { await assertPublicUploadAllowed(cardId, purpose); filename = await storePublicAttachment(cardId, purpose, file, itemIds); }
   catch (e) {
-    return { error: e instanceof PublicWorkflowError ? e.message : "Datei konnte nicht zugeordnet werden. Bitte erneut versuchen." };
+    return { error: e instanceof PublicWorkflowError || e instanceof EInvoiceError ? e.message : "Datei konnte nicht zugeordnet werden. Bitte erneut versuchen." };
   }
   // Committed uploads remain successful even if ancillary activity logging fails.
   try { await logActivity(cardId, null, "attachment_added", `Datei eingereicht (öffentlich, ${purpose}): ${filename}`); } catch { /* upload remains successful */ }

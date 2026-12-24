@@ -10,6 +10,7 @@ import {and,eq,sql} from "drizzle-orm";
 import {db} from "@/lib/db";
 import {attachments,boards,cards,cashbookEntries,type User} from "@/lib/db/schema";
 import {absPath} from "@/lib/attachments";
+import {INVOICE_XML_MIME,originalInvoiceName} from "@/lib/e-invoice/files";
 import {getVisibleFieldKeys} from "@/lib/board-fields";
 import {isCardAttachmentVisible} from "@/lib/card-attachment-visibility";
 import type {CashbookFile,CashbookPayment} from "@/lib/cashbook-types";
@@ -40,7 +41,22 @@ export async function copyAttachment(bookId:number,cardId:number,source:typeof a
  const bytes=await readFile(absPath(source.path)),sha256=digest(bytes);
  const path=`cashbooks/${bookId}/${kind==="receipt"?"receipts":kind==="decision"?"decisions":"applications"}/${cardId}/${source.id}/${sha256}.pdf`;
  await publishCopy(path,bytes,sha256);
- return {id:`source-${source.id}-${sha256}`,filename:source.filename,path,mime:source.mime,sha256,kind,sourceCardId:cardId,sourceAttachmentId:source.id};
+ return {id:`source-${source.id}-${sha256}`,filename:source.filename,path,mime:source.mime,sha256,kind,sourceCardId:cardId,sourceAttachmentId:source.id,...(kind==="receipt"&&source.invoice?{invoice:source.invoice}:{})};
+}
+
+/** Quittung samt unveränderter Originalrechnung (E-Rechnung als XML); beide sind eigene Kopien des Kassenbuchs. */
+export async function copyReceipt(bookId:number,cardId:number,source:typeof attachments.$inferSelect):Promise<CashbookFile[]>{
+ const receipt=await copyAttachment(bookId,cardId,source,"receipt");
+ if(!source.originalPath||!source.originalSha256)return [receipt];
+ const sha256=source.originalSha256,path=`cashbooks/${bookId}/receipts/${cardId}/${source.id}/${sha256}.xml`;
+ const original:CashbookFile={id:`source-${source.id}-${sha256}`,filename:originalInvoiceName(receipt.filename),path,mime:INVOICE_XML_MIME,sha256,kind:"invoice_original",originalOf:receipt.id,sourceCardId:cardId,sourceAttachmentId:source.id};
+ try{await verifyCashbookFiles([original]);}
+ catch{
+  const bytes=await readFile(absPath(source.originalPath));
+  if(digest(bytes)!==sha256)throw new Error(`Die Originalrechnung zu „${receipt.filename}“ stimmt nicht mit der gespeicherten Prüfsumme überein.`);
+  await publishCopy(path,bytes,sha256);
+ }
+ return [receipt,original];
 }
 
 /** Called before acquiring database locks. All files are physical copies in the book's own storage. */
@@ -60,14 +76,14 @@ export async function snapshotCashbookSources(user:User,book:Cashbook,data:Cashb
  const decision=card.lockedAt?sourceFiles.find(file=>file.kind==="decision"&&file.mime==="application/pdf"):undefined;
  const snapshots=[...(decision?[await copyAttachment(book.id,card.id,decision,"decision")]:[]),await copyAttachment(book.id,card.id,application,"application")];
  for(const annex of sourceFiles.filter(file=>["annex_a","annex_b"].includes(file.kind)&&file.mime==="application/pdf"))snapshots.push(await copyAttachment(book.id,card.id,annex,annex.kind as "annex_a"|"annex_b"));
- for(const receipt of receipts)snapshots.push(await copyAttachment(book.id,card.id,receipt!,"receipt"));
+ for(const receipt of receipts)snapshots.push(...await copyReceipt(book.id,card.id,receipt!));
  return snapshots;
 }
 
 /** Retain earlier versions without duplicating the same shared snapshot in one entry. */
 export function mergeSourceSnapshots(existing:CashbookFile[],snapshots:CashbookFile[],preserveBusinessReceipts:boolean):CashbookFile[]{
  const selected=new Map(snapshots.map(file=>[file.id,file]));
- const result=existing.map(file=>{const active=selected.get(file.id);if(active){selected.delete(file.id);return {...active,obsolete:false};}return preserveBusinessReceipts&&file.kind==="receipt"&&!file.sourceAttachmentId?file:{...file,obsolete:true};});
+ const result=existing.map(file=>{const active=selected.get(file.id);if(active){selected.delete(file.id);return {...active,obsolete:false};}return preserveBusinessReceipts&&(file.kind==="receipt"||file.kind==="invoice_original")&&!file.sourceAttachmentId?file:{...file,obsolete:true};});
  return [...result,...selected.values()];
 }
 

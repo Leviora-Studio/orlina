@@ -375,6 +375,17 @@ Gruppenfreigabe gilt. Einstellungen/Freigaben bleiben Eigentümern und Admins
 vorbehalten; Finanz-Schreiber bearbeiten den Haushaltsplan über „Haushaltsplan
 bearbeiten“.
 
+### E-Rechnungen
+
+Überall, wo Quittungen als PDF hochgeladen werden (Karte, Status-Link, Kassenbuch), nimmt Orlina auch E-Rechnungen an:
+
+- **XRechnung (XML):** Orlina erzeugt eine lesbare PDF-Fassung und speichert die XML-Datei unverändert daneben. Beides zählt als ein Beleg und lässt sich herunterladen; rechtlich maßgeblich ist die XML-Datei.
+- **ZUGFeRD/Factur-X (PDF mit eingebetteter Rechnung):** Das PDF bleibt, wie es ist. Orlina zeigt die enthaltenen Rechnungsdaten daneben an.
+
+Beim Buchen füllt „Rechnungsdaten übernehmen“ Betrag, Kontoinhaber, IBAN und Verwendungszweck aus; geprüft und gespeichert wird von Hand. Ist dieselbe Rechnung schon hinterlegt, erscheint ein Hinweis. ZIP-Download, Kassenbuch und Nextcloud-Archiv enthalten PDF und Original.
+
+Nicht enthalten sind das Abrufen von Rechnungen aus E-Mail-Postfächern, das Erstellen eigener E-Rechnungen und eine formale Konformitätsprüfung. Es wird kein zusätzlicher Dienst benötigt.
+
 ### Bürokraft auf einem Board
 
 Unter Board-Einstellungen → **Bürokraft aktivieren** kann ein bereits lesend

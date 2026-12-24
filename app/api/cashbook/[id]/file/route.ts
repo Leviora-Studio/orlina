@@ -5,7 +5,7 @@ import { readFile } from "node:fs/promises";
 import { createHash } from "node:crypto";
 import { requireUser } from "@/lib/auth";
 import { requireCashbookEntry } from "@/lib/cashbook/access";
-import { absPath } from "@/lib/attachments";
+import { absPath, contentDisposition } from "@/lib/attachments";
 export async function GET(request: Request, { params }: {
     params: Promise<{
         id: string;
@@ -21,7 +21,7 @@ export async function GET(request: Request, { params }: {
         const bytes = await readFile(absPath(file.path));
         if (createHash("sha256").update(bytes).digest("hex") !== file.sha256)
             return new Response("Dateiprüfung fehlgeschlagen.", { status: 409 });
-        return new Response(new Uint8Array(bytes), { headers: { "Content-Type": file.mime, "Content-Disposition": `inline; filename*=UTF-8''${encodeURIComponent(file.filename)}`, "Cache-Control": "private, no-store", "Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff" } });
+        return new Response(new Uint8Array(bytes), { headers: { "Content-Type": file.mime, "Content-Disposition": contentDisposition(file.filename, file.kind === "invoice_original" ? "attachment" : "inline"), "Cache-Control": "private, no-store", "Referrer-Policy": "no-referrer", "X-Content-Type-Options": "nosniff" } });
     }
     catch {
         return new Response("Sie haben nicht die nötigen Rechte.", { status: 403 });

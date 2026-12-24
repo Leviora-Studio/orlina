@@ -18,7 +18,7 @@ export async function cashbookCandidates(user: User, book: Cashbook) {
         const result = [];
         for (const card of ids.length ? await db.select().from(cards).where(trashAnd(activeRows.cards, inArray(cards.id, ids))).orderBy(asc(cards.number), asc(cards.id)) : []) {
             const visible = await getVisibleFieldKeys(card.boardId);
-            const receipts = (await db.select({ id: attachments.id, filename: attachments.filename, kind:attachments.kind, uploadPurpose:attachments.uploadPurpose }).from(attachments).where(trashAnd(activeRows.attachments, and(eq(attachments.cardId, card.id), eq(attachments.kind,"other"), eq(attachments.mime,"application/pdf"), eq(attachments.uploadPurpose, "receipt")))).orderBy(asc(attachments.id))).filter(file => isCardAttachmentVisible(file, visible));
+            const receipts = (await db.select({ id: attachments.id, filename: attachments.filename, kind:attachments.kind, uploadPurpose:attachments.uploadPurpose, invoice:attachments.invoice }).from(attachments).where(trashAnd(activeRows.attachments, and(eq(attachments.cardId, card.id), eq(attachments.kind,"other"), eq(attachments.mime,"application/pdf"), eq(attachments.uploadPurpose, "receipt")))).orderBy(asc(attachments.id))).filter(file => isCardAttachmentVisible(file, visible));
             result.push({ id: card.id, label: [card.number, card.title].filter(Boolean).join(" · "), number: card.number ?? String(card.id), receipts, hasAnnexB: await hasAnnexBPayee(card.id) });
         }
         return result;
@@ -33,7 +33,7 @@ async function legacyCashbookCandidates(user: User, book: Cashbook) { const resu
     for (const card of await db.select().from(cards).where(trashAnd(activeRows.cards, eq(cards.boardId, boardId))).orderBy(asc(cards.id))) {
         if (!card.lockedAt)
             continue;
-        const receipts = (await db.select({ id: attachments.id, filename: attachments.filename, kind:attachments.kind, uploadPurpose:attachments.uploadPurpose }).from(attachments).where(trashAnd(activeRows.attachments, and(eq(attachments.cardId, card.id), eq(attachments.kind,"other"), eq(attachments.mime,"application/pdf"), eq(attachments.uploadPurpose, "receipt")))).orderBy(asc(attachments.id))).filter(file=>isCardAttachmentVisible(file,visible)).map(file=>({id:file.id,filename:file.filename}));
+        const receipts = (await db.select({ id: attachments.id, filename: attachments.filename, kind:attachments.kind, uploadPurpose:attachments.uploadPurpose, invoice:attachments.invoice }).from(attachments).where(trashAnd(activeRows.attachments, and(eq(attachments.cardId, card.id), eq(attachments.kind,"other"), eq(attachments.mime,"application/pdf"), eq(attachments.uploadPurpose, "receipt")))).orderBy(asc(attachments.id))).filter(file=>isCardAttachmentVisible(file,visible)).map(file=>({id:file.id,filename:file.filename,invoice:file.invoice}));
         result.push({ id: card.id, label: [card.number, card.title].filter(Boolean).join(" · "), number: card.number ?? String(card.id), receipts, hasAnnexB: await hasAnnexBPayee(card.id) });
     }
 } return result; }

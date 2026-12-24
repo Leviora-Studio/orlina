@@ -31,6 +31,8 @@ import { EntryControls, EntryDangerZone, EntryTaskBox } from "@/components/cashb
 import { EntryDocuments } from "@/components/cashbook/EntryDocuments";
 import { WorkingFiles } from "@/components/cashbook/WorkingFiles";
 import { canAddWorkingFiles, canRemoveWorkingFile, listWorkingFiles } from "@/lib/cashbook/working-files";
+import { cashbookInvoiceDuplicates } from "@/lib/e-invoice/duplicates";
+import { asInvoiceSummary } from "@/lib/e-invoice/summary";
 import { CopyValue } from "@/components/cashbook/CopyValue";
 
 const labels: Record<string, string> = { nextcloud_archived:"Nach Nextcloud archiviert",nextcloud_archive_failed:"Nextcloud-Archivierung fehlgeschlagen", income: "Einnahme gebucht", created: "Vorgang angelegt", edited: "Angaben bearbeitet", generated: "Anweisungsformular erstellt", signed: "Unterschrift gespeichert", signature_prepared: "Ort und Datum für die Unterschrift eingetragen", emergency_flag: "Anweisung im Notfall als falsch markiert", resolveFlag: "Rücksprache geklärt", submit: "Zur Unterschrift vorgelegt", return: "Zur Überarbeitung zurückgegeben", authorize: "Anweisung erteilt", office: "Bürostatus geändert", bookingDate: "Buchungstag eingetragen", correction: "Korrekturbuchung angelegt", receipt_uploaded: "Quittung hochgeladen", working_file_added: "Bearbeitungshilfe hochgeladen", working_file_removed: "Bearbeitungshilfe gelöscht", working_link_added: "Link als Bearbeitungshilfe hinzugefügt", working_link_removed: "Link aus den Bearbeitungshilfen entfernt",receipt_removed:"Quittung aus Entwurf entfernt", documents_added:"Buchungsunterlagen ergänzt",meeting_link:"Sitzung zugeordnet", year_move:"In ein anderes Kassenbuch übernommen" };
@@ -65,6 +67,7 @@ export default async function CashbookEntryPage({ params }: {
     const activities = await db.select({ event: cashbookActivity, name: users.name, username: users.username }).from(cashbookActivity).innerJoin(users, eq(users.id, cashbookActivity.userId)).where(trashAnd(activeRows.cashbookActivity, eq(cashbookActivity.entryId, entry.id))).orderBy(desc(cashbookActivity.createdAt), desc(cashbookActivity.id));
     const isIncome = entry.kind === "income";
     const budgetTitles = await getCashbookBudgetTitles(book, isIncome ? "income" : "expense");
+    const invoiceDuplicates = await cashbookInvoiceDuplicates(entry);
     const workingFiles = await listWorkingFiles(entry.id);
     const writers = writable ? await cashbookWriters(book) : [];
     const hasForm = entry.files.some(f => ["form", "prepared", "signed"].includes(f.kind) && !f.obsolete);
@@ -125,7 +128,7 @@ export default async function CashbookEntryPage({ params }: {
                     <div className="grid grid-cols-[minmax(0,1fr)] gap-6 lg:grid-cols-[minmax(0,1fr)_20rem] lg:grid-rows-[auto_1fr]">
                         <EntryTaskBox className="self-start lg:col-start-2 lg:row-start-1" />
                         <div className="min-w-0 space-y-6 lg:col-start-1 lg:row-span-2 lg:row-start-1">
-                            {canDraft ? <PaymentEditor title="Zahlung" budgetTitles={budgetTitles} hasForm={hasForm} bookId={book.id} entryId={entry.id} revision={entry.revision} initial={entry.data} role={book.config.speakerId === user.id ? "speaker" : book.config.financeId === user.id ? "finance" : entry.role} candidates={await cashbookCandidates(user, book)} previewNumber={buildCardNumber(book.config.numbering, book.nextNumber)}/> : <section className="card p-5">
+                            {canDraft ? <PaymentEditor title="Zahlung" businessInvoices={entry.files.flatMap(f => f.kind === "receipt" && !f.obsolete && !f.sourceAttachmentId && f.invoice ? [f.invoice] : [])} budgetTitles={budgetTitles} hasForm={hasForm} bookId={book.id} entryId={entry.id} revision={entry.revision} initial={entry.data} role={book.config.speakerId === user.id ? "speaker" : book.config.financeId === user.id ? "finance" : entry.role} candidates={await cashbookCandidates(user, book)} previewNumber={buildCardNumber(book.config.numbering, book.nextNumber)}/> : <section className="card p-5">
                                 <h2 className="mb-4 text-base font-semibold text-primary">{isIncome ? "Einnahme" : "Zahlung"}</h2>
                                 <div className="flex flex-wrap items-end gap-x-10 gap-y-4 border-b border-subtle pb-5">
                                     <div><p className="text-xs font-medium text-muted">Betrag</p><p className={`mt-0.5 text-2xl font-semibold tabular-nums tracking-tight ${isIncome ? "text-success-700" : "text-primary"}`}>{isIncome ? "+ " : ""}{formatCents(entry.data.amount)}</p></div>
@@ -155,7 +158,7 @@ export default async function CashbookEntryPage({ params }: {
                                     <MeetingLinkSelect embedded kind="cashbook" id={entry.id} revision={entry.documentState.revision} currentId={entry.documentState.overrideId} currentLabel={entry.meeting?`${entry.meeting.area} · ${entry.meeting.title}${entry.meeting.date?` · ${dateDe(entry.meeting.date)}`:""}`:null} options={writable?await meetingOptions(user):[]} canWrite={writable} hasProtocol={entry.files.some(f=>f.kind==="protocol"&&!f.obsolete)}/>
                                 </div>}
                             </section>
-                            <EntryDocuments files={entry.files.map(f => ({ id: f.id, filename: f.filename, mime: f.mime, obsolete: f.obsolete, kind: f.kind }))} notice={entry.documentState.error ? <p role="alert" className="rounded-lg border border-warning-200 bg-warning-50 px-4 py-3 text-sm text-warning-800">Unterlagen werden erneut vorbereitet: {entry.documentState.error}</p> : null}/>
+                            <EntryDocuments files={entry.files.map(f => ({ id: f.id, filename: f.filename, mime: f.mime, obsolete: f.obsolete, kind: f.kind, originalOf: f.originalOf, invoice: asInvoiceSummary(f.invoice), duplicates: invoiceDuplicates.get(f.id) }))} notice={entry.documentState.error ? <p role="alert" className="rounded-lg border border-warning-200 bg-warning-50 px-4 py-3 text-sm text-warning-800">Unterlagen werden erneut vorbereitet: {entry.documentState.error}</p> : null}/>
                             <WorkingFiles entryId={entry.id} canAdd={canAddWorkingFiles(permission, !!book.closedAt)} files={workingFiles.map(f => ({ id: f.id, filename: f.filename, size: f.size, url: f.url, uploadedAt: f.uploadedAt.toISOString(), uploader: f.uploadedBy != null ? people[String(f.uploadedBy)] ?? null : null, canRemove: canRemoveWorkingFile(permission, !!book.closedAt, user.id, f.uploadedBy) }))} />
                             <section className="card p-5">
                                 <h2 className="mb-4 text-base font-semibold text-primary">Aktivitätsverlauf</h2>

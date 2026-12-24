@@ -16,6 +16,8 @@ import { placeVisibleBox } from "@/lib/pdf-edit";
 import { getCashbookBudgetTitles } from "@/lib/budget-title-catalog";
 import { getReceiptBranding } from "@/lib/receipt-branding";
 import { CASHBOOK_SECOND_PLACE_DATE_FIELD, LEGACY_CASHBOOK_SECOND_PLACE_DATE_FIELD, type CashbookFile } from "@/lib/cashbook-types";
+import { INVOICE_XML_MIME, originalInvoiceName } from "@/lib/e-invoice/files";
+import type { InvoiceSummary } from "@/lib/e-invoice/summary";
 import { requireCashbook, requireCashbookEntry } from "./access";
 import { renderPurpose, validatePayment, signaturePlaceDateSchema } from "./validation";
 import { verifyCashbookFiles } from "./source-files";
@@ -24,7 +26,20 @@ import { activity } from "./service";
 import { replaceInstructionFiles, removeReplacedInstructions } from "./instruction-files";
 import { renderInstructionOrderPdf } from "./instruction-pdf";
 import { embedSignatureSlots } from "@/lib/pdf-render/signature-slots";
-export async function storeCashbookFile(bookId: number, entryId: number, bytes: Buffer, filename: string, kind: CashbookFile["kind"]): Promise<CashbookFile> { const saved = await saveNamedBuffer(`cashbooks/${bookId}/${entryId}`, filename, bytes, "application/pdf"); return { id: randomUUID(), filename, path: saved.relPath, mime: saved.mime, sha256: createHash("sha256").update(bytes).digest("hex"), kind }; }
+export async function storeCashbookFile(bookId: number, entryId: number, bytes: Buffer, filename: string, kind: CashbookFile["kind"], mime = "application/pdf"): Promise<CashbookFile> { const saved = await saveNamedBuffer(`cashbooks/${bookId}/${entryId}`, filename, bytes, mime); return { id: randomUUID(), filename, path: saved.relPath, mime: saved.mime, sha256: createHash("sha256").update(bytes).digest("hex"), kind }; }
+/** Hochgeladene Quittung im eigenen Bereich des Vorgangs speichern; bei einer XML-Rechnung zusätzlich das unveränderte Original. */
+export async function storeCashbookReceipt(bookId: number, entryId: number, receipt: { pdf: Buffer; invoice?: InvoiceSummary | null; original?: Buffer | null }, filename: string): Promise<CashbookFile[]> {
+    const file = await storeCashbookFile(bookId, entryId, receipt.pdf, filename, "receipt");
+    if (receipt.invoice) file.invoice = receipt.invoice;
+    if (!receipt.original) return [file];
+    try {
+        const original = await storeCashbookFile(bookId, entryId, receipt.original, originalInvoiceName(filename), "invoice_original", INVOICE_XML_MIME);
+        return [file, { ...original, originalOf: file.id }];
+    } catch (error) {
+        await deleteStoredFile(file.path);
+        throw error;
+    }
+}
 export async function generateCashbookPdf(user: User, id: number, revision: number, signature?: unknown) {
     const { entry, book } = await requireCashbookEntry(user, id);
     await requireCashbook(user, book.id, "write");
@@ -35,7 +50,7 @@ export async function generateCashbookPdf(user: User, id: number, revision: numb
     if (parsedDetails && !parsedDetails.success) throw new Error("Bitte Ort und ein gültiges Datum für die eigene Unterschrift eingeben.");
     const details = parsedDetails?.success ? parsedDetails.data : null;
     const signatureData = { ...data, place: details?.place ?? "", date: details?.date ?? "" };
-    await verifyCashbookFiles(entry.files.filter(f=>f.kind==="application"||f.kind==="receipt"));
+    await verifyCashbookFiles(entry.files.filter(f=>f.kind==="application"||f.kind==="receipt"||f.kind==="invoice_original"));
     if (data.business && !entry.files.some(f => f.kind === "receipt" && !f.obsolete))
         throw new Error("Bitte mindestens eine Quittung für den Geschäftsbedarf hochladen.");
     const receipts = entry.files.filter(f=>f.kind==="receipt"&&!f.obsolete);

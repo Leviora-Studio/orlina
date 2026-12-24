@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Leviora Studio
 
+import { withOriginals } from "@/lib/e-invoice/files";
 import { activeRows } from "@/lib/trash-visibility";
 import { and as trashAnd } from "drizzle-orm";
 import { readFile } from "node:fs/promises";
@@ -56,7 +57,7 @@ export async function GET(
   const folders = await db.select().from(attachmentFolders).where(trashAnd(activeRows.attachmentFolders, eq(attachmentFolders.cardId, cardId)));
   // Only include folders containing visible attachments; hidden fields stay hidden.
   const visibleFolders = folders.filter((folder) => atts.some((a) => a.folderId === folder.id));
-  const layout = attachmentArchiveLayout(visibleFolders, atts);
+  const layout = attachmentArchiveLayout(visibleFolders, withOriginals(atts));
   const files: { name: string; data: Buffer }[] = [];
   let total = 0;
   for (const { attachment: a, name } of layout.files) {

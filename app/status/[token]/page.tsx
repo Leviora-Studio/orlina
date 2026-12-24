@@ -5,6 +5,7 @@ import { Icon } from "@/components/ui/Icon";
 import { FilePlus2 } from "lucide-react";
 import { notFound } from "next/navigation";
 import { AttachmentLink } from "@/components/pdf/AttachmentLink";
+import { OriginalInvoiceLink } from "@/components/e-invoice/InvoiceInfo";
 import { publicBaseUrl } from "@/lib/public-api";
 import { formatDateTime } from "@/lib/dates";
 import { PublicUploadForm } from "@/components/PublicUploadForm";
@@ -155,6 +156,7 @@ export default async function StatusPage({
                 {d.kind !== "other" && (
                   <span className="text-muted"> — {d.filename}</span>
                 )}
+                {d.hasOriginal && <OriginalInvoiceLink href={`/api/status/${token}/attachment/${d.id}?original=1`} className="ml-3" />}
               </li>
             ))}
           </ul>
@@ -173,7 +175,7 @@ export default async function StatusPage({
         )}
           <PublicGate allowed={antrag.canUploadDocuments} className="space-y-4">
             <p className="text-sm text-slate-500">
-              Hier kannst du allgemeine Dateien und Nachträge als PDF hochladen. Bitte lade hier keine Quittungen hoch. Nutze dafür den Bereich ‚Quittung einreichen‘, sobald dieser freigeschaltet ist. Bereits hochgeladene Dateien bleiben erhalten und können hier nicht gelöscht werden.
+              Hier kannst du allgemeine Dateien und Nachträge als PDF hochladen, Rechnungen auch als E-Rechnung (XML). Bitte lade hier keine Quittungen hoch. Nutze dafür den Bereich ‚Quittung einreichen‘, sobald dieser freigeschaltet ist. Bereits hochgeladene Dateien bleiben erhalten und können hier nicht gelöscht werden.
             </p>
             <PublicUploadForm token={token} />
           </PublicGate>
@@ -182,7 +184,7 @@ export default async function StatusPage({
       {/* Einreichen — nur wenn die aktuelle Spalte ein Gate aktiviert hat */}
       <PublicGate allowed={canResubmit} className="card mt-6 space-y-4 p-6">
         <h2 className="text-lg font-semibold">Unterlagen nachreichen</h2>
-        <p className="text-sm text-slate-500">Lade die nachgeforderten Unterlagen als PDF hoch und reiche sie anschließend ein. Dein Antrag wird dann als nachgereicht markiert.</p>
+        <p className="text-sm text-slate-500">Lade die nachgeforderten Unterlagen als PDF hoch (Rechnungen auch als E-Rechnung im XML-Format) und reiche sie anschließend ein. Dein Antrag wird dann als nachgereicht markiert.</p>
         <PublicUploadForm token={token} purpose="resubmission" />
         <PublicSubmitForm token={token} purpose="resubmission" label="Nachreichung einreichen" />
       </PublicGate>
@@ -191,7 +193,7 @@ export default async function StatusPage({
             Quittung einreichen
           </h2>
           <p className="text-sm text-slate-500">
-            Lade hier die Quittung(en) als PDF hoch und reiche sie anschließend ein. Dein Antrag geht damit in den nächsten Schritt.
+            Lade hier die Quittung(en) als PDF hoch, Rechnungen auch als E-Rechnung (XML), und reiche sie anschließend ein. Dein Antrag geht damit in den nächsten Schritt.
           </p>
           {/* Benennungs-Hinweis nur beim Einreichen von Quittungen. */}
           {(
@@ -209,7 +211,7 @@ export default async function StatusPage({
                   erkennbar sein.
                 </li>
                 <li>
-                  Lade <strong>jede Quittung als eigene, einzelne PDF-Datei</strong>{" "}
+                  Lade <strong>jede Quittung als eigene, einzelne Datei</strong>{" "}
                   hoch — bitte nicht mehrere Quittungen in einem Dokument
                   zusammenfassen.
                 </li>

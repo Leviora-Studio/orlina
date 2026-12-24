@@ -29,6 +29,8 @@ import {
   priorities,
 } from "@/lib/db/schema";
 import { requireUser } from "@/lib/auth";
+import { EInvoiceError, invoiceColumns, removeStoredReceipt, saveCardReceipt, validateReceiptUpload, type StoredReceipt } from "@/lib/e-invoice/upload";
+import { originalFileDetails } from "@/lib/e-invoice/audit";
 import {
   canAccessBoard,
   canEditBoard,
@@ -42,7 +44,7 @@ import {
   PDF_MIME,
   type AttachmentKind,
 } from "@/lib/constants";
-import { deleteStoredFile, saveAntragFile, validateUpload } from "@/lib/attachments";
+import { saveAntragFile, validateUpload, type StoredFile } from "@/lib/attachments";
 import { sanitizeMultiLine, sanitizeSingleLine } from "@/lib/text";
 import { maybeArchive } from "@/lib/archive";
 import {
@@ -470,10 +472,13 @@ export async function uploadAttachmentAction(
   const file = formData.get("file");
   if (!(file instanceof File)) return { error: "Keine Datei ausgewählt." };
   const allowed = kind === "student_card" ? AUSWEIS_MIME : PDF_MIME;
-  const err = validateUpload(file, allowed);
+  // „Dateien (PDF)“ nimmt zusätzlich E-Rechnungen als XML an; die benannten Dokumente bleiben PDF/Bild.
+  const err = kind === "other" ? validateReceiptUpload(file) : validateUpload(file, allowed);
   if (err) return { error: err };
 
-  const saved = await saveAntragFile(card.id, file);
+  let saved: StoredFile & Partial<StoredReceipt>;
+  try { saved = kind === "other" ? await saveCardReceipt(card.id, file) : await saveAntragFile(card.id, file); }
+  catch (error) { return { error: error instanceof EInvoiceError ? error.message : "Upload fehlgeschlagen. Bitte erneut versuchen." }; }
   const label =
     CARD_FIELD_LABELS[
       CARD_ATTACHMENT_FIELD[kind] as keyof typeof CARD_FIELD_LABELS
@@ -519,6 +524,7 @@ export async function uploadAttachmentAction(
         mime: saved.mime,
         size: saved.size,
         uploadedBy: user.id,
+        ...invoiceColumns(saved),
       }).returning();
       await tx.update(cards).set({ updatedAt: new Date() }).where(eq(cards.id, card.id));
       await tx.insert(cardActivity).values({
@@ -528,11 +534,11 @@ export async function uploadAttachmentAction(
         detail: `${replaced.length ? "Datei ersetzt" : "Datei hinzugefügt"}: ${describeCardFile(inserted)}${replaced.length ? ` (vorher: ${replaced.map((r) => r.filename).join(", ")})` : ""}`,
       });
       await logFileEvent(tx, { ...cardFileFields(inserted), action: replaced.length ? "replace" : "upload", actor: userActor(user.id), boardId: board.id, sha256: saved.sha256,
-        details: { source: "web", area: label, ...(replaced.length ? { before: replaced.length === 1 ? replaced[0] : replaced } : {}) } });
+        details: { source: "web", area: label, ...originalFileDetails(saved.original), ...(replaced.length ? { before: replaced.length === 1 ? replaced[0] : replaced } : {}) } });
     });
   } catch (e) {
-    // Transaktion gescheitert → frisch geschriebene Datei wieder entfernen.
-    await deleteStoredFile(saved.relPath);
+    // Transaktion gescheitert → frisch geschriebene Datei(en) wieder entfernen.
+    await removeStoredReceipt(saved);
     if ((e as { code?: string }).code === "23505") {
       return {
         error: "In diesen Slot wird gerade eine Datei hochgeladen. Bitte erneut versuchen.",

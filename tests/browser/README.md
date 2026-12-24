@@ -576,3 +576,9 @@ timeline, history, goal details, entered percentages, PDF content choice, sharin
 PDF download, tasks/home integration, duplication and typed goal deletion. It needs
 a current separate production build, an isolated migrated `orlina_workflows_test_*`
 database and synthetic SSO, with the same environment variables as the workflows above.
+
+`e-invoice-production.cjs` uploads an XRechnung and a ZUGFeRD PDF through the
+public status link and the internal card at 1400 and 390 px, checks the readable
+PDF, the unchanged original download, the duplicate hint and that no invoice data
+appears publicly, then takes the invoice data over into a cashbook booking. Same
+environment as the workflows above; the example invoices are local fixtures.

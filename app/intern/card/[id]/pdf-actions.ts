@@ -100,6 +100,8 @@ export async function savePdfEditsAction(
     if (mode !== "replace" || !input.signature || input.edits?.texts?.length || input.edits?.fields?.length)
       return { ok: false, error: "Der Antragsbescheid kann nur signiert, nicht bearbeitet werden." };
   }
+  // E-Rechnung: Die gespeicherte Datei gehört zur Originalrechnung (bei ZUGFeRD ist sie das Original).
+  if (mode === "replace" && att.invoice) return { ok: false, error: "Diese Datei ist eine E-Rechnung und bleibt unverändert. Bitte als neue Datei speichern." };
   if (mode === "new" && !visible.has("other_pdfs")) {
     return {
       ok: false,

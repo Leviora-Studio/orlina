@@ -129,6 +129,8 @@ export function projectFileAudit(row: AuditRowLike, options: { isVisible: (file:
   if ("folderBefore" in d || "folderAfter" in d) lines.push(`Verschoben: ${folderLabel(d.folderBefore)} → ${folderLabel(d.folderAfter)}`);
   if (d.kindBefore != null) lines.push(`Bereich: ${cardFileAreaLabel(str(d.kindBefore))} → ${cardFileAreaLabel(str(d.kindAfter))}`);
   if (d.originalFilename != null) lines.push(`Ursprünglicher Dateiname: ${str(d.originalFilename)}`);
+  const original = d.originalInvoice as { sha256?: unknown; size?: unknown } | undefined;
+  if (original?.sha256) lines.push(`Originalrechnung (XML) mitgespeichert: ${typeof original.size === "number" ? `${formatFileSize(original.size)}, ` : ""}SHA-256 ${str(original.sha256)}`);
   const sourceFile = d.sourceFile as Record<string, unknown> | undefined;
   if (sourceFile?.filename != null) {
     // Ältere Zeilen ohne Quellart: Dateiname nur zeigen, wenn die Quelle bekannt sichtbar ist.

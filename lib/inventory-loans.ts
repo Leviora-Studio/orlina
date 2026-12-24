@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Leviora Studio
 
+import { withOriginals } from "@/lib/e-invoice/files";
 import { activeRows } from "@/lib/trash-visibility";
 import { and as trashAnd } from "drizzle-orm";
 import {
@@ -597,7 +598,7 @@ export async function deleteLoan(loanId: number, actorUserId: number | null = nu
         .select()
         .from(attachments)
         .where(trashAnd(activeRows.attachments, eq(attachments.cardId, loan.cardId)));
-      geloeschteDateien.push(...kartenDateien.map((a) => a.path));
+      geloeschteDateien.push(...withOriginals(kartenDateien).map((a) => a.path));
       // Die Karte verschwindet sofort; ihr bisheriges Dateiprotokoll bleibt erhalten
       // (card_id wird NULL), die Löschung ihrer Dateien steht im Protokoll des Gegenstands.
       const reason = "Leihvorgang samt Tracking-Karte gelöscht";

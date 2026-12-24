@@ -4,8 +4,10 @@
 
 import { useId, useState } from "react";
 import { PdfViewerModal } from "@/components/pdf/PdfViewerModal";
+import { invoiceLine } from "@/components/e-invoice/InvoiceInfo";
+import type { InvoiceSummary } from "@/lib/e-invoice/summary";
 
-type Receipt = { id: number; filename: string };
+type Receipt = { id: number; filename: string; invoice?: InvoiceSummary | null };
 
 export function ReceiptPicker({ receipts, selectedIds, onChange, hasApplication }: {
     receipts: Receipt[];
@@ -26,7 +28,7 @@ export function ReceiptPicker({ receipts, selectedIds, onChange, hasApplication 
             {receipts.map(receipt => <li key={receipt.id} className="flex items-center gap-3 px-4 py-3">
                 <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-3 text-sm">
                     <input type="checkbox" className="h-4 w-4 shrink-0 rounded border-slate-300 accent-brand-600" checked={selectedIds.includes(receipt.id)} onChange={event => onChange(event.target.checked ? [...selectedIds, receipt.id] : selectedIds.filter(selected => selected !== receipt.id))}/>
-                    <span className="min-w-0 break-all">{receipt.filename}</span>
+                    <span className="min-w-0"><span className="break-all">{receipt.filename}</span>{receipt.invoice && <span className="block text-xs text-muted [overflow-wrap:anywhere]">E-Rechnung: {invoiceLine(receipt.invoice)}</span>}</span>
                 </label>
                 <button type="button" className="btn-secondary btn-sm shrink-0" aria-label={`${receipt.filename} ansehen`} onClick={() => setPreview(receipt)}>Ansehen</button>
             </li>)}

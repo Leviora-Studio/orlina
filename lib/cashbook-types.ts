@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Leviora Studio
+import type { InvoiceSummary } from "./e-invoice/summary";
 import type { NumberingConfig } from "./numbering";
 // Feld für Ort/Datum der zweiten Unterschrift in neu erzeugten Anweisungsformularen.
 export const CASHBOOK_SECOND_PLACE_DATE_FIELD = "OrlinaSecondSignerPlaceDate";
@@ -46,7 +47,7 @@ export type CashbookFile = {
     path: string;
     mime: string;
     sha256: string;
-    kind: "application" | "decision" | "annex_a" | "annex_b" | "receipt" | "form" | "prepared" | "signed" | "voucher" | "protocol";
+    kind: "application" | "decision" | "annex_a" | "annex_b" | "receipt" | "invoice_original" | "form" | "prepared" | "signed" | "voucher" | "protocol";
     sourceMeetingId?: number;
     sourceProtocolId?: number;
     signatureDetails?: { place: string; date: string; userId: number };
@@ -62,6 +63,10 @@ export type CashbookFile = {
     /** Prefix containing the first signature; incremental PDF updates preserve these bytes. */
     firstSignature?: { byteLength: number; sha256: string };
     obsolete?: boolean;
+    /** Eckdaten einer E-Rechnung (nur `receipt`). */
+    invoice?: InvoiceSummary;
+    /** Nur `invoice_original`: ID der Quittung, deren unverändertes XML-Original diese Datei ist. */
+    originalOf?: string;
     role?: CashbookRole;
 };
 export const purposeFields = ["purpose", "number", "receipts", "amount", "budgetTitle", "holder", "iban", "bank", "place", "date"] as const;

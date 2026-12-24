@@ -45,7 +45,7 @@ export async function stageAttachmentTrash(tx: Tx, cardId: number, attachmentId:
   const [entry] = await tx.insert(trashEntries).values({
     kind: "attachment", entityId: file.id, label: file.filename, deletedBy: userId,
     deletedAt, expiresAt: new Date(deletedAt.getTime() + TRASH_RETENTION_MS),
-    context, cleanupPaths: [file.path],
+    context, cleanupPaths: file.originalPath ? [file.path, file.originalPath] : [file.path],
   }).returning({ id: trashEntries.id });
   await tx.delete(attachments).where(eq(attachments.id, file.id));
   await tx.update(cards).set({ updatedAt: new Date() }).where(eq(cards.id, cardId));
@@ -104,7 +104,7 @@ export async function restoreBoardAttachment(user: User, boardId: number, id: nu
   const initial = attachmentTrashContext(candidate.context);
   const board = await getBoardById(boardId);
   if (initial.boardId !== boardId || !board || !await canAccessBoard(user, board, "write") || !isCardAttachmentVisible(initial.attachment, await getVisibleFieldKeys(boardId))) throw new TrashError("Kein Zugriff auf diese Datei.");
-  try { await access(absPath(initial.attachment.path)); } catch { throw new TrashError("Die gespeicherte Datei fehlt. Wiederherstellung nicht möglich."); }
+  try { await access(absPath(initial.attachment.path)); if (initial.attachment.originalPath) await access(absPath(initial.attachment.originalPath)); } catch { throw new TrashError("Die gespeicherte Datei fehlt. Wiederherstellung nicht möglich."); }
   const hashes = await prehashStoredFiles([{ fileTable: "attachments", fileId: initial.attachment.id, path: initial.attachment.path }]);
   const client = await pool.connect();
   try {
@@ -121,7 +121,7 @@ export async function restoreBoardAttachment(user: User, boardId: number, id: nu
     // Deleted folders are not recreated implicitly; restore at the card root.
     const folder = file.folderId == null ? null : (await client.query("select id from attachment_folders where id=$1 and card_id=$2", [file.folderId, card.id])).rows[0];
     const uploader = file.uploadedBy == null ? null : (await client.query("select id from users where id=$1", [file.uploadedBy])).rows[0];
-    await client.query("insert into attachments(id,card_id,kind,upload_purpose,folder_id,filename,path,mime,size,uploaded_at,uploaded_by) values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)", [file.id, card.id, file.kind, file.uploadPurpose, folder?.id ?? null, file.filename, file.path, file.mime, file.size, file.uploadedAt, uploader?.id ?? null]);
+    await client.query("insert into attachments(id,card_id,kind,upload_purpose,folder_id,filename,path,mime,size,uploaded_at,uploaded_by,invoice,invoice_key,original_path,original_size,original_sha256) values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16)", [file.id, card.id, file.kind, file.uploadPurpose, folder?.id ?? null, file.filename, file.path, file.mime, file.size, file.uploadedAt, uploader?.id ?? null, file.invoice ? JSON.stringify(file.invoice) : null, file.invoiceKey ?? null, file.originalPath ?? null, file.originalSize ?? null, file.originalSha256 ?? null]);
     await client.query("update cards set updated_at=now() where id=$1", [card.id]);
     await client.query("insert into card_activity(card_id,user_id,type,detail) values($1,$2,'attachment_restored',$3)", [card.id, user.id, `Aus dem Papierkorb wiederhergestellt: ${describeCardFile(file)}`]);
     await logFileEvent(client, { ...cardFileFields({ ...file, cardId: card.id, folderId: folder?.id ?? null }), action: "restore", actor: userActor(user.id), boardId,

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Leviora Studio
 
+import { withOriginals } from "@/lib/e-invoice/files";
 import { retryCashbookDocuments } from "@/lib/cashbook/documents";
 import { retryCashbookArchives } from "@/lib/cashbook/archive";
 import { activeRows } from "@/lib/trash-visibility";
@@ -207,7 +208,7 @@ async function archiveLocked(cardId: number, connection: ArchiveDb): Promise<voi
       targetFolder: archive.targetFolder,
       subfolder,
       folders,
-      files: files.map((f) => ({ id: f.id, relPath: f.path, filename: f.filename, folderId: f.folderId })),
+      files: withOriginals(files).map((f) => ({ id: f.id, relPath: f.path, filename: f.filename, folderId: f.folderId })),
     });
     // Commit success, visible history and acknowledgement together. A crash
     // after remote PUT but before this commit leaves the job retryable.

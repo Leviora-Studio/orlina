@@ -15,7 +15,8 @@ import { validateCashbookBudgetTitle, getCashbookBudgetTitles } from "@/lib/budg
 import { cashbookBalance, type CashbookFile } from "@/lib/cashbook-types";
 import { requireCashbook, type Cashbook } from "./access";
 import { syncCashbookDocuments } from "./documents";
-import { storeCashbookFile } from "./files";
+import type { InvoiceSummary } from "@/lib/e-invoice/summary";
+import { storeCashbookReceipt } from "./files";
 import { activity } from "./service";
 import { validDate, validateIncome } from "./validation";
 
@@ -23,7 +24,8 @@ export const MAX_INCOME_DOCUMENTS = 10;
 /** Kontostände dürfen negativ sein; die Grenze entspricht dem DB-Check. */
 export const MAX_OPENING_BALANCE_CENTS = 2_000_000_000_000;
 
-export type IncomeUpload = { name: string; bytes: Buffer };
+/** `bytes` ist das lesbare PDF; bei E-Rechnungen kommen die Eckdaten und ggf. das XML-Original hinzu. */
+export type IncomeUpload = { name: string; bytes: Buffer; invoice?: InvoiceSummary | null; original?: Buffer | null };
 
 /** Books an income directly as a posted, dated entry. Returns the new entry id. */
 export async function postCashbookIncome(user: User, bookId: number, raw: unknown, bookingDate: unknown, confirmation: unknown, uploads: IncomeUpload[] = []) {
@@ -39,7 +41,7 @@ export async function postCashbookIncome(user: User, bookId: number, raw: unknow
     const entryId = Number(reserved.rows[0].id);
     const files: CashbookFile[] = [];
     try {
-        for (const [index, upload] of uploads.entries()) files.push(await storeCashbookFile(book.id, entryId, upload.bytes, `Einnahmebeleg${index + 1}_${displayFileName(upload.name)}`, "receipt"));
+        for (const [index, upload] of uploads.entries()) files.push(...await storeCashbookReceipt(book.id, entryId, { pdf: upload.bytes, invoice: upload.invoice, original: upload.original }, displayFileName(`Einnahmebeleg${index + 1}_${upload.name}`)));
         await db.transaction(async (tx) => {
             const [current] = await tx.select().from(cashbooks).where(and(activeRows.cashbooks, eq(cashbooks.id, bookId))).for("update");
             await requireCashbook(user, bookId, "write");

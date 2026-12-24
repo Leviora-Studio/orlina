@@ -130,6 +130,8 @@ export type PublicDocument = {
   label: string;
   filename: string;
   mime: string;
+  /** E-Rechnung mit eigener XML-Datei; nur Webansicht, nicht Teil der öffentlichen API. */
+  hasOriginal?: boolean;
 };
 
 /**
@@ -265,6 +267,7 @@ export async function getApplicationStatusByToken(
       label: a.filename,
       filename: a.filename,
       mime: a.mime,
+      hasOriginal: a.originalPath != null,
     });
   }
 

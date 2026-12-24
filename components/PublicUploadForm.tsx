@@ -4,6 +4,7 @@ import { clsx } from "clsx";
 import { UploadQueue } from "@/components/UploadQueue";
 import { usePublicUploads } from "@/components/PublicUploadScope";
 import { addPublicFileAction } from "@/app/status/[token]/actions";
+import { RECEIPT_ACCEPT } from "@/lib/e-invoice/files";
 import type { UploadPurpose } from "@/lib/public-workflow";
 
 /** Kostenposition zur Auswahl beim Quittungsupload (Portal-Anträge). */
@@ -17,7 +18,7 @@ export function PublicUploadForm({ token, purpose = "general", items = [] }: { t
   // Auswahl je Datei zum Zeitpunkt des Hinzufügens (spätere Änderungen gelten nur für neue Dateien).
   const chosen = useRef(new WeakMap<File, number[]>());
   const toggle = (itemId: number) => setSelected((list) => list.includes(itemId) ? list.filter((entry) => entry !== itemId) : [...list, itemId]);
-  const queue = <UploadQueue label={purpose === "receipt" ? "Quittungen hochladen" : "Dateien hochladen"}
+  const queue = <UploadQueue accept={RECEIPT_ACCEPT} label={purpose === "receipt" ? "Quittungen hochladen" : "Dateien hochladen"}
     disabled={choose && selected.length === 0}
     onBusy={(busy) => scope.change(id, busy)}
     beforeQueue={(files) => { for (const file of files) chosen.current.set(file, selected); }}

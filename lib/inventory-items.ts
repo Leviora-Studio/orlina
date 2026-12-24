@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Leviora Studio
 
+import { withOriginals } from "@/lib/e-invoice/files";
 import { activeRows } from "@/lib/trash-visibility";
 import { and as trashAnd } from "drizzle-orm";
 import { and, asc, eq, inArray, ne, or, sql } from "drizzle-orm";
@@ -538,7 +539,7 @@ export async function deleteInventoryItem(id: number, actorUserId: number | null
         .select()
         .from(attachments)
         .where(trashAnd(activeRows.attachments, inArray(attachments.cardId, leadCardIds)));
-      filePaths.push(...kartenDateien.map((a) => a.path));
+      filePaths.push(...withOriginals(kartenDateien).map((a) => a.path));
       const loanOfCard = new Map(leadLoans.map((loan) => [loan.cardId, loan.id]));
       for (const file of kartenDateien) await logFileEvent(tx, { ...cardFileFields(file), itemId: id, loanId: loanOfCard.get(file.cardId) ?? null, action: "delete", actor,
         sha256: await knownFileSha(tx, "attachments", file.id, file.path, hashes), details: { source: "web", reason: "Gegenstand samt Leihvorgang und Tracking-Karte gelöscht", trackingCardId: file.cardId, finallyDeleted: true } });

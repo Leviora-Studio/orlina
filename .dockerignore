@@ -20,3 +20,5 @@ Dockerfile
 README.md
 # Markenpaket (Quelle); die App nutzt die Kopien in public/ und app/
 orlina-assets
+# Testdaten (u. a. Beispielrechnungen der KoSIT) gehören nicht ins Image
+tests/fixtures/e-invoice

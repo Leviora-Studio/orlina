@@ -10,6 +10,7 @@ import { ConfirmFooter } from "@/components/ui/ConfirmParts";
 import type { BudgetTitleOption } from "@/lib/budget-title-catalog";
 import { cashbookDateBounds, defaultCashbookDate } from "@/lib/cashbook/calendar-year";
 import { formatCents, parseEuroToCents } from "@/lib/money";
+import { RECEIPT_ACCEPT } from "@/lib/e-invoice/files";
 import { postIncomeAction } from "@/app/intern/kassenbuch/actions";
 
 export const INCOME_TITLE_EMPTY = "Keine Einnahmetitel verfügbar. Bitte im Haushaltsplan der zugehörigen Finanzübersicht Einnahmen mit Titelnummer anlegen.";
@@ -56,7 +57,7 @@ export function IncomeEditor({ bookId, year, titles, maxDocuments }: { bookId: n
             <label className="min-w-0 text-sm">Erhalten von<input className="input mt-1" maxLength={200} placeholder="z. B. Hochschule Anhalt" value={holder} onChange={event => setHolder(event.target.value)}/></label>
             <div className="min-w-0 text-sm"><span>Buchungstag (Eingang auf dem Konto)</span><div className="mt-1"><DatePicker {...cashbookDateBounds(year)} portal ariaLabel="Buchungstag" value={bookingDate} onChange={setBookingDate}/></div></div>
             <label className="min-w-0 text-sm sm:col-span-2">Verwendungszweck (optional)<input className="input mt-1" maxLength={1000} placeholder="z. B. Semesterbeiträge Wintersemester" value={purpose} onChange={event => setPurpose(event.target.value)}/></label>
-            <div className="min-w-0 text-sm sm:col-span-2"><label htmlFor="income-files">Belege (optional, PDF, höchstens {maxDocuments})</label><input id="income-files" type="file" accept="application/pdf,.pdf" multiple className="mt-1 block w-full text-sm file:mr-3 file:rounded-lg file:border-0 file:bg-neutral-100 file:px-3 file:py-2 file:text-sm file:font-medium" onChange={event => setFiles([...(event.target.files ?? [])])}/><p className="mt-1 text-xs text-muted">Zum Beispiel der Kontoauszug. Belege gehören nach dem Buchen unveränderlich zum Vorgang.</p></div>
+            <div className="min-w-0 text-sm sm:col-span-2"><label htmlFor="income-files">Belege (optional, PDF oder E-Rechnung als XML, höchstens {maxDocuments})</label><input id="income-files" type="file" accept={RECEIPT_ACCEPT} multiple className="mt-1 block w-full text-sm file:mr-3 file:rounded-lg file:border-0 file:bg-neutral-100 file:px-3 file:py-2 file:text-sm file:font-medium" onChange={event => setFiles([...(event.target.files ?? [])])}/><p className="mt-1 text-xs text-muted">Zum Beispiel der Kontoauszug. Belege gehören nach dem Buchen unveränderlich zum Vorgang.</p></div>
         </fieldset>
         {error && !review && <p role="alert" className="text-sm text-red-700">{error}</p>}
         <div className="flex flex-wrap justify-end gap-2"><button type="button" className="btn-primary" disabled={pending} onClick={check}>Einnahme prüfen und buchen</button></div>

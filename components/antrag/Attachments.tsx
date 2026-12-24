@@ -19,8 +19,14 @@ import {
 
 import { createAttachmentFolderAction, organizeAttachmentAction } from "@/app/intern/card/[id]/attachment-actions";
 import type { AttachmentFolder } from "@/lib/attachment-organization";
+import { InvoiceInfo } from "@/components/e-invoice/InvoiceInfo";
+import { RECEIPT_ACCEPT } from "@/lib/e-invoice/files";
+import type { InvoiceDuplicate } from "@/lib/e-invoice/duplicates";
+import type { InvoiceSummary } from "@/lib/e-invoice/summary";
 
-type Att = { id: number; filename: string; mime: string; folderId?: number | null };
+/** Zusatzangaben eines Anhangs, der eine E-Rechnung ist. */
+export type AttachmentInvoice = { invoice?: InvoiceSummary | null; hasOriginal?: boolean; duplicates?: InvoiceDuplicate[] };
+type Att = { id: number; filename: string; mime: string; folderId?: number | null } & AttachmentInvoice;
 
 export function AttachmentFolders({ cardId, folders, canEdit = true }: { cardId: number; folders: AttachmentFolder[]; canEdit?: boolean }) {
   const [state, action, pending] = useActionState(createAttachmentFolderAction.bind(null, cardId), {} as State);
@@ -136,7 +142,8 @@ function FileLine({
           filename={att.filename}
           mime={att.mime}
           src={`/api/attachment/${att.id}`}
-          editable={canEdit}
+          // E-Rechnungen bleiben unverändert: Bearbeiten würde das Original bzw. seine lesbare Fassung überschreiben.
+          editable={canEdit && !att.invoice}
           hasCert={hasCert}
           className="min-w-0 truncate text-sm text-brand-600 hover:underline"
         />
@@ -150,6 +157,7 @@ function FileLine({
           message="Die Datei wird für 30 Tage in den Papierkorb dieses Boards verschoben und kann dort wiederhergestellt werden."
         />}
       </div>
+      {att.invoice && <InvoiceInfo invoice={att.invoice} originalHref={att.hasOriginal ? `/api/attachment/${att.id}?original=1` : null} duplicates={att.duplicates} />}
       {canEdit && <FileOrganization cardId={cardId} att={att} folders={folders} />}
     </div>
   );
@@ -256,7 +264,7 @@ export function WeitereAttachments({
         </details>
       ))}
       {canEdit && allowUpload && (
-        <UploadQueue upload={(file) => { const data = new FormData(); data.set("file", file); return uploadAttachmentAction(cardId, "other", {}, data); }} />
+        <UploadQueue accept={RECEIPT_ACCEPT} upload={(file) => { const data = new FormData(); data.set("file", file); return uploadAttachmentAction(cardId, "other", {}, data); }} />
       )}
     </div>
   );

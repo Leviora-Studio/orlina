@@ -23,6 +23,8 @@ const nextConfig = {
   // /api/public/docs/assets/[file]). Ohne diesen Hinweis nimmt der
   // Standalone-Output sie nicht mit, weil sie nirgends importiert werden.
   outputFileTracingIncludes: {
+    // Liest die in PDF-Rechnungen (ZUGFeRD) eingebettete XML; Uploads laufen über Server Actions vieler Seiten.
+    "/**": ["./scripts/e-invoice-worker.mjs", "./node_modules/pdf-lib/package.json", "./node_modules/pdf-lib/dist/pdf-lib.min.js", "./node_modules/pdfjs-dist/legacy/build/*.mjs", "./node_modules/pdfjs-dist/package.json"],
     // Worker threads load the PDF parser and bundled font/CMap assets at runtime.
     "/api/mcp": ["./scripts/pdf-text-worker.mjs", "./node_modules/pdfjs-dist/legacy/build/*.mjs", "./node_modules/pdfjs-dist/package.json", "./node_modules/pdfjs-dist/cmaps/**/*", "./node_modules/pdfjs-dist/standard_fonts/**/*", "./node_modules/@napi-rs/canvas*/**/*"],
     "/api/v1/cards/*/attachments/*/text": ["./scripts/pdf-text-worker.mjs", "./node_modules/pdfjs-dist/legacy/build/*.mjs", "./node_modules/pdfjs-dist/package.json", "./node_modules/pdfjs-dist/cmaps/**/*", "./node_modules/pdfjs-dist/standard_fonts/**/*", "./node_modules/@napi-rs/canvas*/**/*"],

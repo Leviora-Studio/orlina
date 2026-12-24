@@ -9,10 +9,13 @@ import { FileInput } from "@/components/FileInput";
 import { UPLOAD_ROW } from "@/components/ui/action-row";
 import { AttachmentLink } from "@/components/pdf/AttachmentLink";
 import { uploadReceiptAction } from "@/app/intern/card/[id]/lock-actions";
+import { InvoiceInfo } from "@/components/e-invoice/InvoiceInfo";
+import { RECEIPT_ACCEPT } from "@/lib/e-invoice/files";
+import type { AttachmentInvoice } from "@/components/antrag/Attachments";
 import { setReceiptItemsAction } from "@/app/intern/card/[id]/receipt-item-actions";
 
 type ItemOption = { id: number; number: number; annex: "A" | "B"; label: string; productName: string | null };
-type Receipt = { id: number; filename: string; mime: string; itemIds?: number[] };
+type Receipt = { id: number; filename: string; mime: string; itemIds?: number[] } & AttachmentInvoice;
 
 /** Kostenpositionen einer Quittung: Vorsortierung der Antragstellenden, hier änderbar. */
 function ReceiptItems({ cardId, receipt, options, canAssign }: { cardId: number; receipt: Receipt; options: ItemOption[]; canAssign: boolean }) {
@@ -64,11 +67,13 @@ export function ReceiptSection({ cardId, canUpload, canEdit = false, canAssign =
     <h2 className="text-lg font-semibold">Quittungen</h2>
     {items.map((a) => <div key={a.id} className="rounded-lg border border-subtle p-3">
       <AttachmentLink id={a.id} filename={a.filename} mime={a.mime} src={`/api/attachment/${a.id}`} editable={false} />
+      {a.invoice && <InvoiceInfo invoice={a.invoice} originalHref={a.hasOriginal ? `/api/attachment/${a.id}?original=1` : null} duplicates={a.duplicates} />}
       {itemOptions.length > 0 && <ReceiptItems cardId={cardId} receipt={a} options={itemOptions} canAssign={canAssign} />}
       {canEdit && <div className="mt-2"><DeleteConfirm action={deleteAttachmentAction.bind(null, cardId, a.id)} requireWord={false} buttonLabel="Quittung entfernen" title="Quittung entfernen" message="Diese Quittung für 30 Tage in den Papierkorb des Boards verschieben? Du kannst sie dort wiederherstellen." /></div>}
     </div>)}
     {!items.length && <p className="text-sm text-muted">Noch keine Quittungen vorhanden.</p>}
-    {canUpload && <form noValidate action={action} className={UPLOAD_ROW}><FileInput name="file" accept="application/pdf,.pdf" required /><button disabled={pending} className="btn-secondary shrink-0">{pending ? "Wird hochgeladen …" : "Neue Quittung hinzufügen"}</button></form>}
+    {canUpload && <form noValidate action={action} className={UPLOAD_ROW}><FileInput name="file" accept={RECEIPT_ACCEPT} required /><button disabled={pending} className="btn-secondary shrink-0">{pending ? "Wird hochgeladen …" : "Neue Quittung hinzufügen"}</button></form>}
+    {canUpload && <p className="text-xs text-muted">PDF oder E-Rechnung (XML). Aus einer XML-Rechnung erzeugt Orlina eine lesbare PDF-Fassung; das Original bleibt gespeichert.</p>}
     {state.error && <p role="alert" className="text-sm text-red-700">{state.error}</p>}
     {state.success && <p role="status" className="text-sm text-success-700">{state.success}</p>}
   </section>;

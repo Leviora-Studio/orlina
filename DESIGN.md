@@ -1202,7 +1202,13 @@ Reihenfolge (Module frei sortierbar wie bisher):
 - Gesamtdokument erhält Deckblatt (wie Report, Faktenraster: Anzahl Anträge, Summe beantragt/genehmigt, Sitzung bzw. Finanzübersicht) und Inhaltsverzeichnis.
 - **Antrags-Übersichtsseite** je Antrag (bisher „Übersicht pro Antrag“): Kopf mit Antragsnummer (mono 14) und Titel (H1), Faktenraster (Antragsteller, Board, Status, Beträge, Haushaltstitel/Konten, Sitzung), Liste der folgenden Unterlagen mit Seitenzahlen. Bilder (Studierendenausweis) auf generierter Seite zentriert mit Bildunterschrift.
 
-### 9.11 Excel
+### 9.11 Lesbare Fassung einer E-Rechnung (`lib/e-invoice/pdf.ts`)
+
+- A4 hochkant im gemeinsamen Seitenrahmen, Kopfzeile „E-Rechnung (lesbare Fassung)“. Titel „Rechnung {Nummer}“, darunter der Hinweis, dass die XML-Datei maßgeblich ist; rechts die Kerndaten im abgesetzten Kasten.
+- Reihenfolge: Rechnungssteller/-empfänger, Positionen und Summen, Umsatzsteuer, Zahlung, Hinweise, weitere Angaben, Anlagen. Leere Abschnitte entfallen, kein Wert der Rechnung wird weggelassen.
+- Eingebettete PDFs folgen ungestempelt am Ende.
+
+### 9.12 Excel
 
 Keine Gestaltungsänderung über Kopfzeilen-Formatierung hinaus: Kopfzeile fett, Hintergrund `#EDF0F4`, fixierte erste Zeile. Schutzlogik unverändert.
 

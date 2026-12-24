@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 Leviora Studio
 
+import { originalInvoiceResponse } from "@/lib/e-invoice/download";
 import { activeRows } from "@/lib/trash-visibility";
 import { and as trashAnd } from "drizzle-orm";
 import { readFile } from "node:fs/promises";
@@ -22,7 +23,7 @@ const PUBLIC = new Set<string>(PUBLIC_ATTACHMENT_KINDS);
  * (b) ein öffentlich sichtbarer Typ sind (kein Studierendenausweis).
  */
 export async function GET(
-  _request: Request,
+  request: Request,
   { params }: { params: Promise<{ token: string; id: string }> },
 ) {
   const { token, id } = await params;
@@ -47,6 +48,8 @@ export async function GET(
   if ((await resolveApplicationCardId(token)) == null) {
     return new Response("Not found", { status: 404 });
   }
+
+  if (new URL(request.url).searchParams.has("original")) return originalInvoiceResponse(row.att);
 
   let buf: Buffer;
   try {

@@ -64,6 +64,8 @@ import { instructionTemplateVersion } from "@/lib/instruction-form";
 import { loadReview } from "@/lib/application-portal/review";
 import { ApplicationReviewPanel, ApplicationVersions } from "@/components/portal/ApplicationReviewPanel";
 import { itemPlanTitles, resolveDavonLabels } from "@/lib/application-portal/item-plan-db";
+import { cardInvoiceDuplicates } from "@/lib/e-invoice/duplicates";
+import { asInvoiceSummary } from "@/lib/e-invoice/summary";
 import { receiptItemMap } from "@/lib/application-portal/receipt-items";
 import { History, Undo2 } from "lucide-react";
 
@@ -141,6 +143,8 @@ export default async function AntragDetailPage({
     const a = visibleAtts.find((x) => x.kind === k);
     return a ? { id: a.id, filename: a.filename, mime: a.mime, folderId: a.folderId } : null;
   };
+  const invoiceDuplicates = await cardInvoiceDuplicates(user, card.id, visibleAtts);
+  const invoiceProps = (a: (typeof visibleAtts)[number]) => ({ invoice: asInvoiceSummary(a.invoice), hasOriginal: a.originalPath != null, duplicates: invoiceDuplicates.get(a.id) ?? [] });
   const otherVisible = visibleAtts
     .filter((a) => a.kind === "other" && a.uploadPurpose !== "receipt")
     .map((a) => ({
@@ -149,6 +153,7 @@ export default async function AntragDetailPage({
       mime: a.mime,
       uploadPurpose: a.uploadPurpose,
       folderId: a.folderId,
+      ...invoiceProps(a),
     }));
   // Hat der eingeloggte Nutzer ein Signatur-Zertifikat? (für den Signieren-Button)
   const hasCert = !!user.certP12Enc;
@@ -473,7 +478,7 @@ export default async function AntragDetailPage({
         )}
       </section>
 
-      {hasReceipts && <ReceiptSection cardId={card.id} canEdit={canEdit} canUpload={canMove} canAssign={canMove && !board.closedAt} itemOptions={receiptItemOptions} items={visibleAtts.filter(a => a.uploadPurpose === "receipt").map(a => ({id:a.id,filename:a.filename,mime:a.mime,itemIds:receiptLinks.get(a.id) ?? []}))} />}
+      {hasReceipts && <ReceiptSection cardId={card.id} canEdit={canEdit} canUpload={canMove} canAssign={canMove && !board.closedAt} itemOptions={receiptItemOptions} items={visibleAtts.filter(a => a.uploadPurpose === "receipt").map(a => ({id:a.id,filename:a.filename,mime:a.mime,itemIds:receiptLinks.get(a.id) ?? [],...invoiceProps(a)}))} />}
 
       {/* Kommentare */}
       <section className="card space-y-4 p-5">
